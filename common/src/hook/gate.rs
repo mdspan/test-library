@@ -5,11 +5,11 @@
 //! already there, so the read skips the hook and takes the keeper's answer. Per thread, because the
 //! hook of one thread says nothing about another's.
 //!
-//! A thread is named by the id the kernel gives it rather than by thread-local storage. Storage is
-//! libc's, reached through the thread pointer, and a runtime that makes its own threads without
-//! libc sets that pointer to something of its own: the Go runtime does, and a thread-local read on
-//! such a thread reads somebody else's memory. The id costs one call that neither allocates nor
-//! locks, and only a session with a hook ever pays it.
+//! A thread is named by [`thread_id`], which reads no thread-local storage. Storage is libc's,
+//! reached through the thread pointer, and a runtime that makes its own threads without libc sets
+//! that pointer to something of its own: the Go runtime does, and a thread-local read on such a
+//! thread reads somebody else's memory. On `x86_64` Linux the name is one register read where the
+//! kernel allows it; elsewhere it is the kernel's thread id. Only a session with a hook ever asks.
 //!
 //! The claims live in a fixed set of slots walked by linear probing, like every other table this
 //! library keeps for objects it must recognise again. A thread that finds no free slot in its
@@ -23,7 +23,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::platform::thread_id;
+use crate::platform::{self, thread_id};
 
 /// How many slots the table has. A thread is refused once the [`PROBES`] slots from the one it
 /// hashes to are all held, which with a thousand threads inside the hook is about one claim in a
@@ -33,7 +33,7 @@ const SLOTS: usize = 4096;
 /// How far a claim walks from the slot a thread hashes to before it gives up.
 const PROBES: usize = 8;
 
-/// A slot nobody holds. No thread id is zero, so a slot says free by holding one.
+/// A slot nobody holds. Zero names no thread, so a slot says free by holding it.
 const FREE: u64 = 0;
 
 /// Who is inside the hook. The operations take the gate they work on, so a case can exercise one of
@@ -87,8 +87,9 @@ impl Gate {
         None
     }
 
-    /// The slot a thread's `probe`th try lands in. Multiplicative hashing, because thread ids come
-    /// out of the kernel in a run and neighbouring ones would otherwise share a window.
+    /// The slot a thread's `probe`th try lands in. Multiplicative hashing, because names come in
+    /// runs, kernel ids counting up and FS bases a stack apart, and neighbouring ones would otherwise
+    /// share a window.
     fn slot(&self, thread: u64, probe: usize) -> Option<&AtomicU64> {
         let mixed = thread.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let at = usize::try_from(mixed >> 32).ok()?.wrapping_add(probe) % SLOTS;
@@ -160,13 +161,25 @@ extern "C" fn after_fork_in_child() {
     INSIDE.clear();
 }
 
+/// Settles how a thread is named. Runs where a hook is loaded, before any call can reach the gate,
+/// so a thread's outer call and its nested one are named alike.
+pub(super) fn prime() {
+    platform::prime_thread_id();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A gate of the case's own, with naming settled first, the order loading a hook keeps.
+    fn new_gate() -> Gate {
+        prime();
+        Gate::new()
+    }
+
     #[test]
     fn the_gate_is_free_until_it_is_taken_and_free_again_afterwards() {
-        let gate = Gate::new();
+        let gate = new_gate();
         assert!(!gate.held());
         {
             let _inside = gate.take().expect("a free gate lets the first caller in");
@@ -181,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_nested_call_is_refused_and_the_outer_one_keeps_the_gate() {
-        let gate = Gate::new();
+        let gate = new_gate();
         let outer = gate.take().expect("the outer call takes the gate");
         assert!(gate.take().is_none(), "a nested call runs the keeper alone");
         assert!(gate.held());
@@ -191,7 +204,7 @@ mod tests {
 
     #[test]
     fn one_thread_inside_the_hook_leaves_every_other_thread_free() {
-        let gate = Gate::new();
+        let gate = new_gate();
         let outer = gate.take().expect("the outer call takes the gate");
         let elsewhere = std::thread::scope(|scope| {
             scope
@@ -213,7 +226,7 @@ mod tests {
     /// A hook leaving by `longjmp` skips the release, which is documented rather than prevented.
     #[test]
     fn a_gate_that_is_never_released_keeps_that_thread_on_the_keeper() {
-        let gate = Gate::new();
+        let gate = new_gate();
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -236,6 +249,7 @@ mod tests {
     /// The gate the process shares is the one the hook takes, and it starts free.
     #[test]
     fn the_process_gate_lets_a_call_in_and_refuses_the_one_inside_it() {
+        prime();
         let held = enter().expect("the gate is free");
         assert!(enter().is_none(), "a nested call runs the keeper alone");
         drop(held);
@@ -244,6 +258,7 @@ mod tests {
     /// Every thread has a name of its own, which is what the table keys on.
     #[test]
     fn a_thread_is_named_by_something_no_other_thread_answers() {
+        prime();
         let mine = thread_id();
         assert_ne!(mine, FREE);
         let theirs = std::thread::spawn(thread_id).join().expect("it ran");
@@ -306,7 +321,7 @@ mod tests {
     /// Threads crowding one window take the keeper rather than the hook twice.
     #[test]
     fn more_threads_than_a_window_holds_leaves_the_rest_on_the_keeper() {
-        let gate = Gate::new();
+        let gate = new_gate();
         let me = thread_id();
         for probe in 0..PROBES {
             // A claim of somebody else's, which is what a crowded window is full of.

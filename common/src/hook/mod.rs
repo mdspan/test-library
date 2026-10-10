@@ -167,6 +167,7 @@ unsafe impl Sync for Hook {}
 /// # Errors
 /// The [`HookError`] naming what the library could not do.
 pub fn load(path: &Path) -> Result<Hook, HookError> {
+    gate::prime();
     if path.as_os_str().len() >= HOOK_PATH_MAX {
         return Err(HookError::PathTooLong);
     }
@@ -369,6 +370,7 @@ impl Hook {
     /// A hook around `answer` in this process, for the cases that exercise the seam itself without a
     /// library on disk.
     fn stub(answer: Answer, arena: Option<NonNull<c_void>>, size: u64) -> Self {
+        gate::prime();
         Self {
             answer,
             initialize: None,

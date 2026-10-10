@@ -118,6 +118,13 @@ pub fn thread_id() -> u64 {
     id
 }
 
+/// Nothing to settle: [`thread_id`] answers the same way from the first call.
+#[expect(
+    clippy::missing_const_for_fn,
+    reason = "a seam item the hook loader calls at run time, which only Linux on `x86_64` fills"
+)]
+pub fn prime_thread_id() {}
+
 /// Sets this thread's `errno`, which is how a refused call reports itself in libc's convention.
 pub fn set_errno(value: libc::c_int) {
     // Safety: `__error` answers this thread's own `errno`, taking nothing.

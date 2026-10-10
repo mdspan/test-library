@@ -20,7 +20,8 @@
 //! | `settimeofday_takes_one` | Whether libc's `settimeofday` refuses a time and a timezone handed to it together, as glibc has since 2.31. |
 //! | `CLOCKS_PER_SEC` | The units `clock` answers in, which the platform's headers fix. |
 //! | `set_errno` | Sets this thread's `errno`, which is how a refused call reports itself. |
-//! | `thread_id` | The id the kernel gives the calling thread, taking no thread-local storage to answer. |
+//! | `thread_id` | A number naming the calling thread among the live threads of this process, read without thread-local storage, or zero when the thread cannot be named. |
+//! | `prime_thread_id` | Settles how `thread_id` names a thread, from the code that loads a hook. Only Linux on `x86_64` has anything to settle. |
 //! | `hold_signals` | Runs a closure that may overwrite the register a Go runtime's signal handler takes its goroutine pointer from, with every signal held back where that handler can be reached through a synthetic vDSO entry: Linux on aarch64. Elsewhere it runs the closure as it stands. |
 //! | `take_write_lock` | Takes the write lock on a descriptor, blocking. libc's convention. |
 //! | `drop_write_lock` | Gives up the write lock the description behind a descriptor owns, whichever descriptors still name that description. libc's convention. |

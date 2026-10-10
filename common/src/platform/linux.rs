@@ -1,6 +1,8 @@
 //! Linux.
 
 use std::io;
+#[cfg(target_arch = "x86_64")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::elf::Genuine;
@@ -192,15 +194,112 @@ fn in_libc_convention(answered: libc::c_long) -> libc::c_long {
     answered
 }
 
+/// A number naming the calling thread among the live threads of this process, never zero.
+///
+/// Read without thread-local storage: a runtime that makes its own threads without libc points the
+/// thread pointer at something of its own, so what it points at is not libc's. Once
+/// [`prime_thread_id`] has found `rdfsbase` allowed, a thread is named by the pointer itself, its FS
+/// base: each libc thread keeps its own control block there, and the Go runtime clones each of its
+/// threads with a TLS block of its own. A thread cloned without one keeps its creator's base, so
+/// while either of the two is inside the hook, the other's calls run the keeper alone. A thread
+/// with a zero base, and every thread in a process where the instruction is not allowed, is named
+/// by the kernel's thread id with [`KERNEL_ID_NAME`] set.
+#[cfg(target_arch = "x86_64")]
+#[must_use]
+#[inline]
+pub fn thread_id() -> u64 {
+    let base = if FS_BASE_READABLE.load(Ordering::Relaxed) {
+        // Safety: the flag is set only where `AT_HWCAP2` says user code may run `rdfsbase`.
+        unsafe { fs_base() }
+    } else {
+        0
+    };
+    named_by(base)
+}
+
+/// A number naming the calling thread among the live threads of this process, never zero: the id
+/// the kernel gives it.
+///
+/// Read without thread-local storage, because a runtime that makes its own threads without libc
+/// leaves the thread pointer holding something of its own.
+#[cfg(not(target_arch = "x86_64"))]
+#[must_use]
+#[inline]
+pub fn thread_id() -> u64 {
+    kernel_thread_id()
+}
+
+/// Settles how [`thread_id`] names a thread, from the code that loads a hook, before any call can
+/// reach it. Only `x86_64` has anything to settle: whether user code may read the FS base.
+///
+/// `getauxval` writes `errno` for a tag it does not find, and a thread a runtime made without libc
+/// may have no `errno` to write, so [`thread_id`] reads only the answer kept here.
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only `x86_64` has an answer to settle, and it comes from `getauxval`"
+    )
+)]
+pub fn prime_thread_id() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Safety: `getauxval` takes a tag and answers a number, touching nothing of ours.
+        let hwcap2 = unsafe { libc::getauxval(libc::AT_HWCAP2) };
+        FS_BASE_READABLE.store(hwcap2 & HWCAP2_FSGSBASE != 0, Ordering::Relaxed);
+    }
+}
+
+/// Whether [`thread_id`] names a thread by its FS base: set by [`prime_thread_id`] where the
+/// kernel lets user code run `rdfsbase`, and false until then.
+#[cfg(target_arch = "x86_64")]
+static FS_BASE_READABLE: AtomicBool = AtomicBool::new(false);
+
+/// The `AT_HWCAP2` bit that says the kernel lets user code run `rdfsbase`.
+#[cfg(target_arch = "x86_64")]
+const HWCAP2_FSGSBASE: libc::c_ulong = 1 << 1;
+
+/// Set in every name built from the kernel's thread id, so none can equal an FS base: no user
+/// address on `x86_64` carries bit 63.
+#[cfg(target_arch = "x86_64")]
+const KERNEL_ID_NAME: u64 = 1 << 63;
+
+/// The name of a thread whose FS base is `base`: the base itself, or for a zero base the kernel's
+/// thread id with [`KERNEL_ID_NAME`] set.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn named_by(base: u64) -> u64 {
+    if base == 0 {
+        kernel_thread_id() | KERNEL_ID_NAME
+    } else {
+        base
+    }
+}
+
+/// This thread's FS base, read from the register without touching memory.
+///
+/// # Safety
+/// The kernel must let user code run `rdfsbase`, which `AT_HWCAP2` reports.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn fs_base() -> u64 {
+    let base: u64;
+    // Safety: the caller guarantees the instruction is allowed, and it reads one register.
+    unsafe {
+        std::arch::asm!(
+            "rdfsbase {}",
+            out(reg) base,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    base
+}
+
 /// The id the kernel gives this thread.
 ///
-/// What names a thread where thread-local storage cannot: a runtime that makes its own threads
-/// without libc leaves the thread pointer holding something of its own.
-///
 /// The raw system call, because libc's wrapper reports a failure in `errno`, which is the storage
-/// this exists to avoid. `gettid` cannot fail.
-#[must_use]
-pub fn thread_id() -> u64 {
+/// [`thread_id`] reads without. `gettid` cannot fail.
+fn kernel_thread_id() -> u64 {
     // Safety: `gettid` takes nothing, writes nothing, and answers this thread's own id.
     let id = unsafe { raw_syscall(libc::SYS_gettid, [0; SYSCALL_ARGS]) };
     u64::try_from(id).unwrap_or(0)
@@ -1158,5 +1257,68 @@ mod tests {
         // Safety: a null buffer goes to the system call, which refuses it without writing.
         let refused = unsafe { kernel_clock_gettime(clock::MONOTONIC, std::ptr::null_mut()) };
         assert_eq!(refused, -libc::c_long::from(libc::EFAULT));
+    }
+
+    /// Whether the kernel lets user code run `rdfsbase` here, asked afresh.
+    #[cfg(target_arch = "x86_64")]
+    fn fs_base_readable() -> bool {
+        // Safety: `getauxval` takes a tag and answers a number.
+        let hwcap2 = unsafe { libc::getauxval(libc::AT_HWCAP2) };
+        hwcap2 & HWCAP2_FSGSBASE != 0
+    }
+
+    /// This thread's FS base as the kernel reports it, through `arch_prctl(ARCH_GET_FS)`.
+    #[cfg(target_arch = "x86_64")]
+    fn fs_base_by_number() -> u64 {
+        const ARCH_GET_FS: libc::c_long = 0x1003;
+        let mut base: u64 = 0;
+        // Safety: the kernel writes the base into a live word and reads nothing.
+        let read = unsafe {
+            raw_syscall(
+                libc::SYS_arch_prctl,
+                [ARCH_GET_FS, as_arg(&raw mut base), 0, 0, 0, 0],
+            )
+        };
+        assert_eq!(read, 0);
+        base
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_register_holds_the_fs_base_the_kernel_reports() {
+        // A kernel that keeps the instruction from user code leaves no register reading to compare.
+        if !fs_base_readable() {
+            return;
+        }
+        // Safety: `AT_HWCAP2` says user code may run the instruction.
+        let base = unsafe { fs_base() };
+        assert_ne!(base, 0);
+        assert_eq!(base, fs_base_by_number());
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_zero_base_names_the_thread_by_its_kernel_id_with_bit_63_set() {
+        // Safety: `gettid` takes nothing and answers this thread's own id.
+        let id = u64::try_from(unsafe { libc::gettid() }).unwrap();
+        assert_eq!(named_by(0), id | KERNEL_ID_NAME);
+        assert_eq!(named_by(0x7f12_3456_7000), 0x7f12_3456_7000);
+    }
+
+    #[test]
+    fn a_thread_keeps_one_name_that_no_other_thread_answers() {
+        prime_thread_id();
+        let mine = thread_id();
+        assert_ne!(mine, 0);
+        assert_eq!(thread_id(), mine, "the name moved within one thread");
+        let theirs = std::thread::spawn(thread_id).join().unwrap();
+        assert_ne!(theirs, 0);
+        assert_ne!(theirs, mine);
+        #[cfg(target_arch = "x86_64")]
+        if fs_base_readable() {
+            assert_eq!(mine, fs_base_by_number());
+        } else {
+            assert_eq!(mine & KERNEL_ID_NAME, KERNEL_ID_NAME);
+        }
     }
 }
