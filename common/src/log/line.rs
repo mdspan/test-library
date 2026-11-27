@@ -11,6 +11,9 @@ pub const CAPACITY: usize = 512;
 pub struct Line {
     bytes: [u8; CAPACITY],
     len: usize,
+    /// Whether a piece of the message has been left out, after which nothing more goes in: a line
+    /// that is cut is a prefix of its message.
+    cut: bool,
 }
 
 impl Line {
@@ -20,6 +23,7 @@ impl Line {
         Self {
             bytes: [0; CAPACITY],
             len: 0,
+            cut: false,
         }
     }
 
@@ -58,6 +62,9 @@ impl fmt::Debug for Line {
 
 impl fmt::Write for Line {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        if self.cut {
+            return Ok(());
+        }
         // One byte is held back for the newline `finish` appends, so it can never be crowded out.
         let mut take = CAPACITY
             .saturating_sub(1)
@@ -66,6 +73,7 @@ impl fmt::Write for Line {
         while take > 0 && !s.is_char_boundary(take) {
             take -= 1;
         }
+        self.cut = take < s.len();
         if let (Some(slot), Some(head)) = (
             self.bytes.get_mut(self.len..self.len.saturating_add(take)),
             s.get(..take),

@@ -228,6 +228,20 @@ fn a_cut_never_lands_inside_a_character() {
 }
 
 #[test]
+fn a_cut_line_is_a_prefix_of_its_message() {
+    let mut line = Line::new();
+    // Two bytes short of full, so a three-byte character does not fit and a one-byte piece
+    // written after it would.
+    let head = "x".repeat(line::CAPACITY - 3);
+    for piece in [head.as_str(), "€", "y"] {
+        let _ = line.write_str(piece);
+    }
+
+    assert_eq!(line.text(), head, "something past the cut went in");
+    assert_eq!(line.finish().len(), line::CAPACITY - 2);
+}
+
+#[test]
 fn a_line_that_fits_is_left_whole() {
     let mut line = Line::new();
     let _ = write!(line, "one {} three", 2);
