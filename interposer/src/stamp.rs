@@ -40,11 +40,12 @@ use common::time::Nanos;
 use crate::wait::unsupported;
 use crate::{genuine, state};
 
-/// The `struct stat` version `__xstat` is asked for, as this architecture's glibc headers name it.
+/// The `struct stat` version `__xstat` is asked for, as this architecture's glibc headers name it:
+/// glibc refuses every other one with `EINVAL`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const STAT_VER: c_int = 1;
-#[cfg(all(target_os = "linux", not(target_arch = "x86_64")))]
-const STAT_VER: c_int = 3;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const STAT_VER: c_int = 0;
 
 /// What the session shows for a genuine file timestamp, or `None` when it stands as the filesystem
 /// recorded it: this process runs on genuine time, or the session keeps none.
@@ -983,4 +984,20 @@ pub(crate) unsafe fn futimens(fd: c_int, times: *const libc::timespec) -> c_int 
     let times = converted.as_ref().map_or(times, |pair| pair.as_ptr());
     // Safety: `times` is either the caller's or the copy just built.
     unsafe { genuine::futimens(fd, times) }.unwrap_or_else(unsupported)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_versioned_stat_takes_the_version_this_architecture_names() {
+        let mut buf = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        // Safety: the path is NUL-terminated and the buffer is live and writable.
+        let result = unsafe { genuine::__xstat(STAT_VER, c"/".as_ptr(), buf.as_mut_ptr()) };
+        assert_eq!(result, Some(0), "libc refused the version");
+        // Safety: the call above filled the buffer.
+        let mode = unsafe { buf.assume_init() }.st_mode;
+        assert_eq!(mode & libc::S_IFMT, libc::S_IFDIR);
+    }
 }
