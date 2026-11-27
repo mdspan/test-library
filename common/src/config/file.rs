@@ -262,9 +262,16 @@ fn convert(kind: Kind, value: &DeValue<'_>) -> Option<String> {
                 .ok()
                 .map(|number| number.to_string())
         }
-        (Kind::Duration | Kind::Rate, DeValue::Float(number)) => Some(number.as_str().to_owned()),
+        (Kind::Rate, DeValue::Float(number)) => Some(number.as_str().to_owned()),
+        (Kind::Duration, DeValue::Float(number)) => Some(in_decimal(number.as_str())),
         // A date-time with no offset names no instant until a time zone is picked for it.
         (Kind::Time, DeValue::Datetime(when)) if when.date.is_some() && when.offset.is_some() => {
+            // RFC 3339 always carries the seconds. TOML lets a document leave them out, and they
+            // are zero when it does.
+            let mut when = *when;
+            if let Some(time) = &mut when.time {
+                time.second.get_or_insert(0);
+            }
             Some(when.to_string())
         }
         (Kind::Flag, DeValue::Boolean(on)) => Some(if *on { "1" } else { "0" }.to_owned()),
@@ -277,6 +284,21 @@ fn convert(kind: Kind, value: &DeValue<'_>) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// A float as the plain decimal a duration is written in.
+///
+/// TOML lets a float carry an exponent, `1e3`, which the duration grammar has no spelling for, so
+/// one written that way is written out. Any other float goes through as the document spells it,
+/// with every digit it has.
+fn in_decimal(float: &str) -> String {
+    if !float.contains(['e', 'E']) {
+        return float.to_owned();
+    }
+    // `Display` writes a float out in full, with no exponent however large or small it is.
+    float
+        .parse::<f64>()
+        .map_or_else(|_| float.to_owned(), |value| value.to_string())
 }
 
 /// The line, numbered from 1, that byte `offset` of `text` is on.
@@ -386,6 +408,54 @@ mod tests {
         assert_eq!(parsed("shift = -7200").get(ENV_SHIFT), Some("-7200".into()));
         assert_eq!(parsed("shift = 1.5").get(ENV_SHIFT), Some("1.5".into()));
         assert_eq!(parsed("shift = 0x10").get(ENV_SHIFT), Some("16".into()));
+    }
+
+    #[test]
+    fn a_duration_with_an_exponent_is_written_out_in_decimal() {
+        assert_eq!(parsed("shift = 1e3").get(ENV_SHIFT), Some("1000".into()));
+        assert_eq!(parsed("shift = -2.5E2").get(ENV_SHIFT), Some("-250".into()));
+        assert_eq!(
+            parsed("shift = 1.5e-3").get(ENV_SHIFT),
+            Some("0.0015".into())
+        );
+        // A rate takes the exponent as it stands, and a float without one keeps its own digits.
+        assert_eq!(parsed("rate = 1e1").get(ENV_RATE), Some("1e1".into()));
+        assert_eq!(
+            parsed("shift = 0.123456789").get(ENV_SHIFT),
+            Some("0.123456789".into())
+        );
+        // Every one of them is a duration the grammar reads.
+        for text in [
+            "shift = 1e3",
+            "shift = 1.5e-3",
+            "shift = 1e-40",
+            "shift = -2.5E2",
+        ] {
+            let shown = parsed(text).get(ENV_SHIFT).unwrap();
+            assert!(
+                crate::config::parse_duration(&shown.to_string_lossy()).is_ok(),
+                "{text} became {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_time_without_its_seconds_is_on_the_minute() {
+        assert_eq!(
+            parsed("time = 2020-01-01T00:00Z").get(ENV_TIME),
+            Some("2020-01-01T00:00:00Z".into())
+        );
+        assert_eq!(
+            parsed("time = 2020-01-01 02:30+02:00").get(ENV_TIME),
+            Some("2020-01-01T02:30:00+02:00".into())
+        );
+        for text in ["time = 2020-01-01T00:00Z", "time = 2020-01-01T00:00:00.5Z"] {
+            let shown = parsed(text).get(ENV_TIME).unwrap();
+            assert!(
+                crate::config::parse_timestamp(&shown.to_string_lossy()).is_ok(),
+                "{text} became {shown:?}"
+            );
+        }
     }
 
     #[test]

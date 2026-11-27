@@ -342,6 +342,9 @@ const M: i128 = 60 * S;
 const H: i128 = 60 * M;
 const D: i128 = 24 * H;
 
+/// How many digits of a duration's fraction are read.
+const FRACTION_DIGITS: usize = 24;
+
 /// Parses a duration into nanoseconds: one number, an optional fraction after a dot, and one unit
 /// out of `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. A bare number means seconds.
 ///
@@ -383,6 +386,9 @@ pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
     };
     let mut nanos = whole.checked_mul(multiplier).ok_or(ParseError)?;
 
+    // The longest unit is under 1e14 nanoseconds, so nothing past the digits kept here reaches a
+    // whole nanosecond, and the ones kept cannot overflow the product below.
+    let fraction = fraction.get(..FRACTION_DIGITS).unwrap_or(fraction);
     if !fraction.is_empty() {
         let scale = u32::try_from(fraction.len())
             .ok()
@@ -448,6 +454,16 @@ mod tests {
         assert_eq!(parse_duration("0.5s"), Ok(500_000_000));
         assert_eq!(parse_duration("-1.25s"), Ok(-1_250_000_000));
         assert_eq!(parse_duration(".5s"), Ok(500_000_000));
+    }
+
+    #[test]
+    fn a_fraction_longer_than_a_nanosecond_can_show_is_cut_there() {
+        let long = format!("0.{}1s", "0".repeat(60));
+        assert_eq!(parse_duration(&long), Ok(0));
+        let long = format!("1.5{}9d", "0".repeat(60));
+        assert_eq!(parse_duration(&long), Ok(36 * 3_600 * 1_000_000_000));
+        assert_eq!(parse_duration("0.9999999999999999999999999999ns"), Ok(0));
+        assert_eq!(parse_duration("1.9999999999999999999999999999ns"), Ok(1));
     }
 
     #[test]
