@@ -288,11 +288,14 @@ fn line_of(text: &[u8], offset: usize) -> u32 {
     u32::try_from(lines.count()).unwrap_or(u32::MAX)
 }
 
-/// A file's bytes, or `None` when there is no file at `path`.
+/// A file's bytes, or `None` when there is no file at `path`: nothing by that name, or a path
+/// through something that is not a directory, which is where `HOME=/dev/null` puts the user's file.
 fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, FileReason> {
     match std::fs::read(path) {
         Ok(text) => Ok(Some(text)),
-        Err(why) if why.kind() == ErrorKind::NotFound => Ok(None),
+        Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
         Err(_) => Err(FileReason::Unreadable),
     }
 }
@@ -529,6 +532,21 @@ mod tests {
             ConfigFile::load(&env).map(|file| file.get(ENV_RATE)),
             Ok(Some("5".into()))
         );
+    }
+
+    #[test]
+    fn a_config_home_that_is_no_directory_holds_no_file() {
+        // What `HOME=/dev/null` comes to: the user's file would sit under something that is not a
+        // directory, which is a file that is not there and no file that cannot be read.
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("not-a-directory");
+        std::fs::write(&plain, "").unwrap();
+        for variable in ["XDG_CONFIG_HOME", "HOME"] {
+            let at = plain.clone();
+            let env = move |name: &str| (name == variable).then(|| at.clone().into());
+            let loaded = ConfigFile::load(&env);
+            assert!(loaded.is_ok(), "{variable}: {loaded:?}");
+        }
     }
 
     #[test]

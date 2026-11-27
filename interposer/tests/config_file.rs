@@ -74,6 +74,27 @@ fn the_user_file_is_read_from_the_config_home() {
 }
 
 #[test]
+fn a_home_that_is_no_directory_has_no_file_and_the_environment_still_sets_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("timewarp.log");
+    // What a service account's `HOME=/dev/null` is: the user's file would sit under a path that
+    // runs through something other than a directory.
+    let report = Run::prog("probe")
+        .session_dir(dir.path())
+        .env("HOME", "/dev/null")
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .env("LIBTIMEWARP_LOG", log.to_string_lossy())
+        .run();
+
+    report.assert_wall_clock("probe", -2 * HOUR);
+    assert_eq!(
+        harness::log_of(&log),
+        "",
+        "a file that is not there was reported"
+    );
+}
+
+#[test]
 fn the_file_can_place_the_session_directory() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path().join("sessions");
