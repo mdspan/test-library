@@ -776,6 +776,94 @@ fn every_timer_reaches_the_hook_as_an_arm_or_a_query_with_its_familys_clock() {
 // test whether it still knows it when they are armed. Each is armed for an absolute expiry on its
 // own clock, which a clock of the wrong family reads decades off or at once.
 
+/// One run of the program that sets deadlines either side of the epoch, its first ones
+/// `ahead_millis` past the wall clock, under the library with `env` or with no library at all.
+#[cfg(not(target_os = "macos"))]
+fn before_epoch(ahead_millis: i64, env: Option<&[(&str, &str)]>) -> Report {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Run::new(harness::program_with("before_epoch", &["-pthread", "-lrt"]))
+        .session_dir(dir.path())
+        .arg(ahead_millis.to_string())
+        .within(std::time::Duration::from_secs(60));
+    match env {
+        Some(env) => {
+            for (name, value) in env {
+                run = run.env(name, value);
+            }
+        }
+        None => run = run.without_library(),
+    }
+    run.run()
+}
+
+/// The absolute timers a platform has, by the key `before_epoch` reports each under.
+#[cfg(target_os = "linux")]
+const ABSOLUTE_TIMERS: &[&str] = &["timer", "timerfd"];
+#[cfg(target_os = "freebsd")]
+const ABSOLUTE_TIMERS: &[&str] = &["timer"];
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_wall_clock_set_before_1970_times_its_absolute_deadlines_and_timers() {
+    const AHEAD_MS: i64 = 200;
+    let report = before_epoch(
+        AHEAD_MS,
+        Some(&[("LIBTIMEWARP_TIME", "1960-01-01T00:00:00Z")]),
+    );
+    assert!(report.nanos("wall") < 0, "the wall clock reads past 1970");
+
+    // Every deadline here is an instant before the epoch, which is where this clock reads.
+    let expected = AHEAD_MS * MILLI;
+    let on_time = expected * 3 / 5..=expected * 2 + 60 * MILLI;
+    assert_eq!(report.nanos("ahead.sleep.rc"), 0, "{}", report.stdout);
+    assert_eq!(report.nanos("ahead.cond.timed_out"), 1, "{}", report.stdout);
+    for wait in ["sleep", "cond"] {
+        let blocked = report.nanos(&format!("ahead.{wait}.blocked"));
+        assert!(
+            on_time.contains(&blocked),
+            "{wait} blocked {} ms for a deadline {AHEAD_MS} ms ahead",
+            blocked / MILLI
+        );
+    }
+    for timer in ABSOLUTE_TIMERS {
+        assert_eq!(
+            report.nanos(&format!("ahead.{timer}.rc")),
+            0,
+            "{timer} refused a deadline ahead of its clock with errno {}",
+            report.get(&format!("ahead.{timer}.errno"))
+        );
+        let left = report.nanos(&format!("ahead.{timer}.left"));
+        assert!(
+            left > 0 && left <= expected,
+            "{timer} has {left} ns left of {expected}"
+        );
+        // A second before 1970 is a decade ahead of this clock, so the arm stands.
+        assert_eq!(report.nanos(&format!("past.{timer}.rc")), 0, "{timer}");
+        assert!(report.nanos(&format!("past.{timer}.left")) > expected);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_deadline_before_the_epoch_gets_the_answer_the_platform_gives_it() {
+    let genuine = before_epoch(20, None);
+    let faked = before_epoch(20, Some(&[]));
+    assert!(faked.nanos("wall") > 0, "the wall clock reads before 1970");
+
+    let mut answers = vec!["past.sleep.rc".to_owned()];
+    for timer in ABSOLUTE_TIMERS {
+        answers.push(format!("past.{timer}.rc"));
+        answers.push(format!("past.{timer}.errno"));
+    }
+    for key in answers {
+        assert_eq!(
+            faked.get(&key),
+            genuine.get(&key),
+            "{key} answers otherwise under the library"
+        );
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn a_timer_created_after_hundreds_were_deleted_fires_on_its_own_clock() {

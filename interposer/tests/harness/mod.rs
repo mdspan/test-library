@@ -122,6 +122,13 @@ pub(crate) fn program(name: &str) -> PathBuf {
     compile(name, &[])
 }
 
+/// The same, with the libraries a program needs beyond libc and without the library under test,
+/// so one binary runs preloaded and with no library at all.
+pub(crate) fn program_with(name: &str, libraries: &[&str]) -> PathBuf {
+    let extra: Vec<String> = libraries.iter().map(|flag| (*flag).to_owned()).collect();
+    compile(name, &extra)
+}
+
 /// The same, linked against the library instead of preloading it. That is how a program reaches
 /// the library's own public symbols, and it interposes just the same: our `DT_NEEDED` entry comes
 /// before libc's, so the loader finds our definitions first, and on macOS dyld applies the

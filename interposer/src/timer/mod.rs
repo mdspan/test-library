@@ -355,15 +355,25 @@ unsafe fn armed_itimerspec(
     }
     // Safety: `new_value` is non-null, so the caller's guarantee makes it valid for this read.
     let asked = unsafe { &*new_value };
-    // The kernel refuses the same pairs for an absolute expiry as for a relative one, so an
-    // absolute expiry is read by the same rule and used as the instant it is.
-    let expiry = duration_of(&asked.it_value)?;
+    let expiry = expiry_of(&asked.it_value, absolute)?;
     let interval = duration_of(&asked.it_interval)?;
     let (expiry, interval) = armed(func, clock, expiry, interval, absolute)?;
     Some(libc::itimerspec {
         it_interval: interval.to_timespec(),
         it_value: expiry.to_timespec(),
     })
+}
+
+/// What an expiry's `timespec` names, or `None` when the pair is one the genuine call would refuse:
+/// a duration for a relative arm, which is never negative, and an instant for an absolute one,
+/// which sits before the epoch where the timer's clock has been set there.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn expiry_of(value: &libc::timespec, absolute: bool) -> Option<Nanos> {
+    if absolute {
+        wait::instant_of(value)
+    } else {
+        duration_of(value)
+    }
 }
 
 /// The relative arm an absolute one becomes on a timer whose clock is unknown, or `None` when the
@@ -389,13 +399,13 @@ unsafe fn armed_unrecorded(
     }
     // Safety: `new_value` is non-null, so the caller's guarantee makes it valid for this read.
     let asked = unsafe { &*new_value };
-    let expiry = duration_of(&asked.it_value)?;
+    let expiry = expiry_of(&asked.it_value, absolute)?;
     let interval = duration_of(&asked.it_interval)?;
     if expiry.0 == 0 {
         return None;
     }
     let (clock, showing) = wait::nearest(func, &clocks::LIKELIEST, expiry)?;
-    let remaining = Nanos(expiry.saturating_sub(showing).0.max(0));
+    let remaining = wait::remaining_until(expiry, showing)?;
     let expiry = still_set(wait::genuine_duration(func, clock, remaining)?);
     let interval = genuine_interval(func, clock, interval)?;
     Some(libc::itimerspec {

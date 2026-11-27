@@ -51,6 +51,12 @@ Each wait follows the family of the clock it measures:
 - `setitimer` follows Realtime for `ITIMER_REAL`, and Cpu for the other
   two.
 
+**A wall clock set before 1970 still times its deadlines.** A program
+under such a clock names deadlines before 1970, and its waits and timers
+come due when the faked clock reaches them. Under a clock at 1970 or later,
+a deadline before 1970 gets the answer the system gives it, an error from
+some calls and an immediate timeout from others.
+
 **A wait is converted once, when it starts.** A change you make while a
 program sleeps reaches that sleep's end only if the program sleeps again.
 Timers behave the same way: a timer is converted when it is armed.

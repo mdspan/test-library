@@ -188,10 +188,26 @@ pub(crate) fn deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> Option<
 /// The same, from a reading of `clock` the caller already took.
 #[inline]
 fn deadline_from(func: Func, clock: libc::clockid_t, at: Nanos, showing: Nanos) -> Option<Nanos> {
-    let remaining = Nanos(at.saturating_sub(showing).0.max(0));
-    let wait = converted(func, clock, remaining)?;
+    let wait = converted(func, clock, remaining_until(at, showing)?)?;
     let genuine_now = platform::genuine_nanos(clock)?;
     Some(genuine_now.saturating_add(wait.genuine))
+}
+
+/// The fake duration a clock showing `showing` still has to advance to reach the deadline `at`,
+/// which is nothing once it has, or `None` when the deadline goes to the genuine function as the
+/// program wrote it.
+///
+/// A deadline before the epoch is one no kernel's clock can reach, and each genuine function has
+/// an answer of its own for it: a refusal from some, a timeout on sight from others. A program
+/// whose clock reads at or past the epoch gets that answer. A session may set the wall clock before
+/// 1970, and a program reading that clock writes its deadlines there, so under such a clock they
+/// convert like any other.
+#[inline]
+pub(crate) fn remaining_until(at: Nanos, showing: Nanos) -> Option<Nanos> {
+    if at.0 < 0 && showing.0 >= 0 {
+        return None;
+    }
+    Some(Nanos(at.saturating_sub(showing).0.max(0)))
 }
 
 /// The clock among `candidates` whose reading, as the program sees it, lies nearest `at`, with
@@ -213,10 +229,10 @@ pub(crate) fn nearest(
         .min_by_key(|&(_, showing)| at.0.abs_diff(showing.0))
 }
 
-/// The instant a deadline's `timespec` names, or `None` when the pair is one the genuine function
-/// would refuse. A deadline already past converts to a wait of nothing, which is what the genuine
-/// function makes of one too.
-fn instant_of(ts: &libc::timespec) -> Option<Nanos> {
+/// The instant a deadline's `timespec` names, or `None` when its fraction is one the genuine
+/// function would refuse. The seconds may be negative: [`remaining_until`] is what decides whether
+/// an instant before the epoch is a deadline this session can reach.
+pub(crate) fn instant_of(ts: &libc::timespec) -> Option<Nanos> {
     (0..Nanos::SECOND)
         .contains(&ts.tv_nsec)
         .then(|| Nanos::from_timespec(ts))
@@ -1461,8 +1477,34 @@ mod tests {
         assert_eq!(duration_of(&pair(0, Nanos::SECOND)), None);
         assert_eq!(duration_of(&pair(0, -1)), None);
 
-        // A deadline may sit before the epoch; the wait it names is simply over already.
+        // A deadline may sit before the epoch, which is where a clock set before 1970 reads.
         assert_eq!(instant_of(&pair(-1, 0)), Some(Nanos(-Nanos::SECOND)));
         assert_eq!(instant_of(&pair(0, Nanos::SECOND)), None);
+    }
+
+    #[test]
+    fn a_deadline_before_the_epoch_is_one_only_a_clock_set_there_can_reach() {
+        let decade = Nanos(-315_619_200 * Nanos::SECOND);
+        let before = Nanos(-Nanos::SECOND);
+        // Under a clock at or past the epoch the pair is the genuine function's to answer.
+        assert_eq!(remaining_until(before, Nanos::ZERO), None);
+        assert_eq!(
+            remaining_until(before, Nanos(1_700_000_000 * Nanos::SECOND)),
+            None
+        );
+        // Under a clock set before 1970 it is a deadline like any other, ahead or already past.
+        assert_eq!(
+            remaining_until(before, decade),
+            Some(Nanos(before.0 - decade.0))
+        );
+        assert_eq!(remaining_until(decade, before), Some(Nanos::ZERO));
+        // And a deadline at or past the epoch converts whatever the clock shows.
+        assert_eq!(remaining_until(Nanos(5), Nanos(2)), Some(Nanos(3)));
+        assert_eq!(remaining_until(Nanos(2), Nanos(5)), Some(Nanos::ZERO));
+        assert_eq!(remaining_until(Nanos::ZERO, decade), Some(Nanos(-decade.0)));
+        assert_eq!(
+            remaining_until(Nanos(i64::MAX), Nanos(i64::MIN)),
+            Some(Nanos(i64::MAX))
+        );
     }
 }
