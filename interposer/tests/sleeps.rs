@@ -715,6 +715,37 @@ fn a_wait_asked_for_nothing_answers_at_once_on_a_frozen_clock() {
     assert_answered_at_once(&report);
 }
 
+#[test]
+fn a_hook_that_answers_a_wait_with_less_than_nothing_ends_the_wait_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let nothing = waits(dir.path(), 0, &[]);
+
+    // Long enough that a wait left to run its fake duration out, or left waiting for good, shows.
+    let dir = tempfile::tempdir().unwrap();
+    let hook = harness::hook_library("waits_less_than_nothing");
+    let report = Run::new(waits_program())
+        .without_library()
+        .session_dir(dir.path())
+        .arg("2000")
+        .env("LIBTIMEWARP_HOOK", hook.display().to_string())
+        .within(std::time::Duration::from_secs(60))
+        .run();
+
+    assert_answered_at_once(&report);
+    // And it answers what a wait of nothing answers, where a duration handed on as it came would
+    // have been refused.
+    for key in MONOTONIC_WAITS.iter().chain(REALTIME_WAITS) {
+        if report.nanos(&format!("{key}.available")) == 0 {
+            continue;
+        }
+        assert_eq!(
+            report.get(&format!("{key}.rc")),
+            nothing.get(&format!("{key}.rc")),
+            "{key} did not end as a wait of nothing ends"
+        );
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn a_condition_variable_among_more_live_ones_than_the_library_keeps_times_out_on_its_own_clock() {

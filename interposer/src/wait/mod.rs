@@ -146,7 +146,9 @@ impl Wait {
 /// hook took it.
 ///
 /// The hook goes first, in the fake-to-genuine duration shape, and the keeper answers what it
-/// declines.
+/// declines. A hook may answer less than nothing, which no call can be asked to wait: a negative
+/// `timespec` is refused and a negative count of milliseconds waits without end. Such an answer is
+/// a wait of nothing.
 #[inline]
 fn converted(func: Func, clock: libc::clockid_t, fake: Nanos) -> Option<Wait> {
     let keeper = wait_duration(state::session()?, clock, fake);
@@ -162,7 +164,7 @@ fn converted(func: Func, clock: libc::clockid_t, fake: Nanos) -> Option<Wait> {
     })?;
     Some(Wait {
         asked: fake,
-        genuine,
+        genuine: Nanos(genuine.0.max(0)),
     })
 }
 

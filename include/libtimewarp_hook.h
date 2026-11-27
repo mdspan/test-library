@@ -55,7 +55,8 @@ enum libtimewarp_kind {
     LIBTIMEWARP_INSTANT_TO_GENUINE = 2,
     /* A fake duration becomes the genuine one: sleeps, timeouts, timer arms.
        A timer arm answered with 0 or less fires at once rather than being
-       disarmed. */
+       disarmed, and a sleep or timeout answered with less than 0 returns at
+       once. */
     LIBTIMEWARP_DURATION_TO_GENUINE = 3,
     /* A genuine remaining becomes the fake one: timer queries. */
     LIBTIMEWARP_DURATION_TO_FAKE = 4

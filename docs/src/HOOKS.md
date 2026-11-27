@@ -106,6 +106,9 @@ everything, and a hook can still look at `func` for special cases. A wait
 with an absolute deadline arrives as a clock read for the faked now,
 followed by a duration.
 
+A sleep or timeout the hook answers with less than 0 returns at once, as one
+answered with 0 does.
+
 A timer arm the hook answers with 0 or less fires at once, and an interval
 answered that way repeats as often as the system allows: a timer the program
 armed stays armed whatever the hook answers. An answer for `setitimer`,
