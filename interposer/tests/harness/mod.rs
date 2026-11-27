@@ -174,6 +174,20 @@ pub(crate) fn copy_named(source: &Path, name: &str) -> PathBuf {
 /// link time. A loader that binds lazily leaves such a name to the process it lands in; dyld wants
 /// to be told, which is what the last flag does.
 pub(crate) fn hook_library(name: &str) -> PathBuf {
+    hook_library_from(name, &format!("{name}.so"), &[])
+}
+
+/// The same hook built as strict ISO C of the given standard, `c99` for one, where the compiler
+/// leaves out of the system headers everything that standard does not name.
+pub(crate) fn hook_library_in_standard(name: &str, standard: &str) -> PathBuf {
+    hook_library_from(
+        name,
+        &format!("{name}-{standard}.so"),
+        &[format!("-std={standard}"), "-pedantic-errors".to_owned()],
+    )
+}
+
+fn hook_library_from(name: &str, output: &str, extra: &[String]) -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/hooks")
         .join(format!("{name}.c"));
@@ -188,11 +202,10 @@ pub(crate) fn hook_library(name: &str) -> PathBuf {
     if cfg!(target_os = "macos") {
         flags.push("-Wl,-U,_libtimewarp_genuine_clock_gettime".to_owned());
     }
+    flags.extend_from_slice(extra);
     build(
         &source,
-        &target_dir()
-            .join("timewarp-tests")
-            .join(format!("{name}.so")),
+        &target_dir().join("timewarp-tests").join(output),
         &flags,
     )
 }

@@ -218,6 +218,15 @@ fn a_hook_that_hands_back_the_keepers_answer_changes_nothing() {
     assert!(report.nanos("probe.monotonic") > 0);
 }
 
+#[test]
+fn the_shipped_header_builds_as_strict_iso_c() {
+    // A strict standard takes `clockid_t` out of `<time.h>`, and C99 takes `struct timespec` out
+    // of it too. The hook built here includes the header and nothing that would bring them back.
+    for standard in ["c99", "c11"] {
+        harness::hook_library_in_standard("no_answer", standard);
+    }
+}
+
 /// Every way a hook can fail to be put in front of the keeper, with the value that does it.
 fn each_broken_hook(dir: &Path) -> Vec<(&'static str, String)> {
     vec![

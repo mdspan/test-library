@@ -21,6 +21,7 @@
 #define LIBTIMEWARP_HOOK_H
 
 #include <stdint.h>
+#include <sys/types.h>
 #include <time.h>
 
 #ifdef __cplusplus
@@ -208,7 +209,12 @@ int32_t libtimewarp_hook_init(void *arena, uint64_t size);
  * touched. Every other clock in the process is faked, so this is the only way
  * back to what the operating system says. libc's convention: 0, or -1 with
  * errno set.
+ *
+ * struct timespec is named first because <time.h> declares it only from C11
+ * or POSIX on, and <sys/types.h> is where clockid_t comes from under a strict
+ * ISO C standard.
  */
+struct timespec;
 int libtimewarp_genuine_clock_gettime(clockid_t clock, struct timespec *ts);
 
 #ifdef __cplusplus
