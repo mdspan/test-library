@@ -174,13 +174,22 @@ where
     }
 }
 
-/// A variable's value was not in the shape its parser accepts.
+/// Why a value's parser did not take it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ParseError;
+pub enum ParseError {
+    /// Not in the shape the parser accepts, or a number its variable has no use for.
+    Invalid,
+    /// A duration or an instant in the right shape, too far out for the nanoseconds either is
+    /// counted in.
+    OutOfRange,
+}
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("not a valid value")
+        f.write_str(match self {
+            Self::Invalid => "not a valid value",
+            Self::OutOfRange => "outside the range an instant can hold",
+        })
     }
 }
 
@@ -200,7 +209,7 @@ pub enum Reason {
     UnreadableClock,
     /// Another variable already says this, and saying it twice cannot be honoured once.
     SaidTwice(&'static str),
-    /// A wall-clock value outside the range an instant can hold.
+    /// A wall-clock value or a duration outside the range an instant can hold.
     OutOfRange,
     /// A move that would put a nondecreasing family below zero.
     BelowZero,
@@ -229,8 +238,11 @@ impl std::fmt::Display for Reason {
 }
 
 impl From<ParseError> for Reason {
-    fn from(_: ParseError) -> Self {
-        Self::Parse
+    fn from(error: ParseError) -> Self {
+        match error {
+            ParseError::Invalid => Self::Parse,
+            ParseError::OutOfRange => Self::OutOfRange,
+        }
     }
 }
 
@@ -349,7 +361,8 @@ const FRACTION_DIGITS: usize = 24;
 /// out of `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. A bare number means seconds.
 ///
 /// # Errors
-/// [`ParseError`] when the text is not that shape, or when the value does not fit an `i64`.
+/// [`ParseError::Invalid`] when the text is not that shape, and [`ParseError::OutOfRange`] when it
+/// is and the value does not fit an `i64` of nanoseconds.
 pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
     let text = text.trim();
     let negative = text.starts_with('-');
@@ -368,23 +381,26 @@ pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
         "m" => M,
         "h" => H,
         "d" => D,
-        _ => return Err(ParseError),
+        _ => return Err(ParseError::Invalid),
     };
 
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     if whole.is_empty() && fraction.is_empty() {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
     if fraction.contains('.') {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
 
+    // Both runs hold digits alone by now, so a number that will not read is one too long to hold.
     let whole: i128 = if whole.is_empty() {
         0
     } else {
-        whole.parse().map_err(|_| ParseError)?
+        whole.parse().map_err(|_| ParseError::OutOfRange)?
     };
-    let mut nanos = whole.checked_mul(multiplier).ok_or(ParseError)?;
+    let mut nanos = whole
+        .checked_mul(multiplier)
+        .ok_or(ParseError::OutOfRange)?;
 
     // The longest unit is under 1e14 nanoseconds, so nothing past the digits kept here reaches a
     // whole nanosecond, and the ones kept cannot overflow the product below.
@@ -393,17 +409,22 @@ pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
         let scale = u32::try_from(fraction.len())
             .ok()
             .and_then(|digits| 10i128.checked_pow(digits))
-            .ok_or(ParseError)?;
-        let numerator: i128 = fraction.parse().map_err(|_| ParseError)?;
+            .ok_or(ParseError::Invalid)?;
+        let numerator: i128 = fraction.parse().map_err(|_| ParseError::Invalid)?;
         nanos = nanos
-            .checked_add(numerator.checked_mul(multiplier).ok_or(ParseError)? / scale)
-            .ok_or(ParseError)?;
+            .checked_add(
+                numerator
+                    .checked_mul(multiplier)
+                    .ok_or(ParseError::OutOfRange)?
+                    / scale,
+            )
+            .ok_or(ParseError::OutOfRange)?;
     }
 
     if negative {
         nanos = -nanos;
     }
-    i64::try_from(nanos).map_err(|_| ParseError)
+    i64::try_from(nanos).map_err(|_| ParseError::OutOfRange)
 }
 
 /// Parses a rate: how many fake seconds pass in one second of the timebase. `10` is ten times real
@@ -413,11 +434,11 @@ pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
 /// lands in the library's 32.32 fixed point from there.
 ///
 /// # Errors
-/// [`ParseError`] when the text is not a number, or when it is negative, not finite, or at or past
-/// the ceiling the fixed point can hold.
+/// [`ParseError::Invalid`] when the text is not a number, or when it is negative, not finite, or at
+/// or past the ceiling the fixed point can hold.
 pub fn parse_rate(text: &str) -> Result<Rate, ParseError> {
-    let value: f64 = text.trim().parse().map_err(|_| ParseError)?;
-    Rate::from_f64(value).ok_or(ParseError)
+    let value: f64 = text.trim().parse().map_err(|_| ParseError::Invalid)?;
+    Rate::from_f64(value).ok_or(ParseError::Invalid)
 }
 
 /// Parses a flag whose only meaning is on or off. `0` is off, anything else is on.
@@ -483,29 +504,50 @@ mod tests {
         ] {
             assert_eq!(
                 parse_duration(bad),
-                Err(ParseError),
+                Err(ParseError::Invalid),
                 "{bad} should be refused"
             );
         }
     }
 
     #[test]
-    fn out_of_range_is_refused() {
-        assert_eq!(parse_duration("1000000000d"), Err(ParseError));
+    fn a_duration_too_long_to_count_is_out_of_range_and_not_malformed() {
+        for long in [
+            "1000000000d",
+            "-1000000000d",
+            "9223372037s",
+            "99999999999999999999999999999999999999999999999999",
+            "170141183460469231731687303715884105727d",
+        ] {
+            assert_eq!(parse_duration(long), Err(ParseError::OutOfRange), "{long}");
+        }
+        // The widest that fits, either way.
+        assert_eq!(parse_duration("9223372036854775807ns"), Ok(i64::MAX));
+        assert_eq!(parse_duration("-9223372036854775807ns"), Ok(-i64::MAX));
     }
 
     #[test]
     fn rates_parse_as_decimals() {
         assert_eq!(parse_rate("1"), Ok(Rate::UNITY));
         assert_eq!(parse_rate("0"), Ok(Rate::FROZEN));
-        assert_eq!(parse_rate("10"), Rate::from_f64(10.0).ok_or(ParseError));
-        assert_eq!(parse_rate(" 0.5 "), Rate::from_f64(0.5).ok_or(ParseError));
+        assert_eq!(
+            parse_rate("10"),
+            Rate::from_f64(10.0).ok_or(ParseError::Invalid)
+        );
+        assert_eq!(
+            parse_rate(" 0.5 "),
+            Rate::from_f64(0.5).ok_or(ParseError::Invalid)
+        );
     }
 
     #[test]
     fn a_rate_the_fixed_point_cannot_hold_is_refused() {
         for bad in ["-1", "fast", "", "nan", "inf", "4.3e9"] {
-            assert_eq!(parse_rate(bad), Err(ParseError), "{bad} should be refused");
+            assert_eq!(
+                parse_rate(bad),
+                Err(ParseError::Invalid),
+                "{bad} should be refused"
+            );
         }
     }
 

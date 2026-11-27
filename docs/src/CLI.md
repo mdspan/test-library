@@ -152,6 +152,14 @@ $ libtimewarp shift monotonic -1d
 libtimewarp: would_go_backwards: Monotonic refuses a move to a value it has already shown
 ```
 
+A date or a duration too far out for the clock to hold is refused the same
+way, as a `bad_argument`:
+
+```console
+$ libtimewarp set-time realtime 2300-01-01T00:00:00Z
+libtimewarp: bad_argument: the value is outside the range an instant can hold, which runs from about 1678 to 2262
+```
+
 Any other failure, such as a value that does not parse, prints the reason
 alone:
 

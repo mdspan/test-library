@@ -1,7 +1,7 @@
 //! Changes to a session: operations parsed from their text, staged in order on one transaction,
 //! and committed once.
 
-use common::config::{parse_duration, parse_timestamp};
+use common::config::{ParseError, parse_duration, parse_timestamp};
 use common::time::{Family, Nanos};
 use controller::{Controller, Transaction};
 
@@ -105,12 +105,23 @@ pub(crate) fn touched(steps: &[Step]) -> Vec<Touched> {
     all
 }
 
+/// What a well-formed duration or time too far out to count in nanoseconds is refused with, the
+/// way the controller refuses a move that would leave the same range.
+const OUT_OF_RANGE: &str =
+    "the value is outside the range an instant can hold, which runs from about 1678 to 2262";
+
 fn duration(text: &str) -> Result<Nanos, Failure> {
-    parse_duration(text).map(Nanos).map_err(|_| {
-        Failure::Other(format!(
+    parse_duration(text).map(Nanos).map_err(|why| match why {
+        ParseError::Invalid => Failure::Other(format!(
             "{text:?} is not a duration: one number and one unit out of ns, us, ms, s, m, h, d"
-        ))
+        )),
+        ParseError::OutOfRange => out_of_range(),
     })
+}
+
+/// The refusal of a value that parses and names something past the range.
+const fn out_of_range() -> Failure {
+    Failure::Refused(controller::Error::BadArgument(OUT_OF_RANGE))
 }
 
 /// A timestamp for text starting with `@` or with a date, else a duration: time since the epoch
@@ -122,11 +133,12 @@ fn time(text: &str) -> Result<Nanos, Failure> {
     } else {
         parse_duration(trimmed).map(Nanos)
     };
-    parsed.map_err(|_| {
-        Failure::Other(format!(
+    parsed.map_err(|why| match why {
+        ParseError::Invalid => Failure::Other(format!(
             "{text:?} is not a time: an RFC 3339 timestamp with an offset such as \
              2020-01-01T00:00:00Z, @ and Unix seconds, or a duration"
-        ))
+        )),
+        ParseError::OutOfRange => out_of_range(),
     })
 }
 
@@ -188,6 +200,30 @@ mod tests {
         for text in ["2020-01-01T00:00:00", "2020-01-01", "noon", "", "@"] {
             assert!(change(Kind::SetTime, text).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_value_past_the_range_is_a_refusal_and_not_a_value_that_does_not_parse() {
+        for (kind, value) in [
+            (Kind::SetTime, "2300-01-01T00:00:00Z"),
+            (Kind::SetTime, "1600-01-01T00:00:00Z"),
+            (Kind::SetTime, "@99999999999"),
+            (Kind::SetTime, "200000d"),
+            (Kind::Shift, "200000d"),
+            (Kind::Shift, "-1000000000d"),
+        ] {
+            assert!(
+                matches!(
+                    step(kind, "realtime", value),
+                    Err(Failure::Refused(controller::Error::BadArgument(_)))
+                ),
+                "{value}"
+            );
+        }
+        assert!(matches!(
+            step(Kind::Shift, "realtime", "2x"),
+            Err(Failure::Other(_))
+        ));
     }
 
     #[test]

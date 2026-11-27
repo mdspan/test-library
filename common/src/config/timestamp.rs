@@ -7,8 +7,8 @@ use crate::time::Nanos;
 /// followed by Unix seconds, `@1577836800`.
 ///
 /// # Errors
-/// [`ParseError`] when the text is neither shape, when a field is out of range, or when the
-/// instant does not fit the nanoseconds an instant is counted in.
+/// [`ParseError::Invalid`] when the text is neither shape or a field names no date or time, and
+/// [`ParseError::OutOfRange`] when the instant does not fit the nanoseconds one is counted in.
 pub fn parse_timestamp(text: &str) -> Result<Nanos, ParseError> {
     let text = text.trim();
     // A bare number means seconds to the duration grammar, which is what the `@` form is.
@@ -21,20 +21,20 @@ pub fn parse_timestamp(text: &str) -> Result<Nanos, ParseError> {
 /// One `date-time` of RFC 3339: a date, a separator, a time with an optional fraction, and an
 /// offset. The offset is not optional; a timestamp without one names no instant.
 fn parse_rfc3339(text: &str) -> Result<Nanos, ParseError> {
-    let (date, rest) = text.split_at_checked(10).ok_or(ParseError)?;
+    let (date, rest) = text.split_at_checked(10).ok_or(ParseError::Invalid)?;
     let (year, month, day) = parse_date(date)?;
 
-    let separator = rest.chars().next().ok_or(ParseError)?;
+    let separator = rest.chars().next().ok_or(ParseError::Invalid)?;
     if !matches!(separator, 'T' | 't' | ' ') {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
-    let rest = rest.get(1..).ok_or(ParseError)?;
+    let rest = rest.get(1..).ok_or(ParseError::Invalid)?;
 
     let split = rest
         .find(['Z', 'z', '+'])
         .or_else(|| rest.rfind('-'))
-        .ok_or(ParseError)?;
-    let (time, zone) = rest.split_at_checked(split).ok_or(ParseError)?;
+        .ok_or(ParseError::Invalid)?;
+    let (time, zone) = rest.split_at_checked(split).ok_or(ParseError::Invalid)?;
     let (hour, minute, second, nanos) = parse_time(time)?;
     let offset = parse_offset(zone)?;
 
@@ -45,13 +45,13 @@ fn parse_rfc3339(text: &str) -> Result<Nanos, ParseError> {
         .and_then(|s| s.checked_add(i64::from(minute) * 60))
         .and_then(|s| s.checked_add(i64::from(second)))
         .and_then(|s| s.checked_sub(offset))
-        .ok_or(ParseError)?;
+        .ok_or(ParseError::OutOfRange)?;
 
     seconds
         .checked_mul(Nanos::SECOND)
         .and_then(|ns| ns.checked_add(i64::from(nanos)))
         .map(Nanos)
-        .ok_or(ParseError)
+        .ok_or(ParseError::OutOfRange)
 }
 
 /// `YYYY-MM-DD`, with the day checked against the month's own length.
@@ -65,7 +65,7 @@ fn parse_date(text: &str) -> Result<(i64, u32, u32), ParseError> {
         || day < 1
         || day > days_in(year, month)
     {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
     Ok((year, month, day))
 }
@@ -75,7 +75,7 @@ fn parse_date(text: &str) -> Result<(i64, u32, u32), ParseError> {
 fn parse_time(text: &str) -> Result<(u32, u32, u32, u32), ParseError> {
     let (clock, fraction) = match text.split_once('.') {
         Some((clock, fraction)) if !fraction.is_empty() => (clock, Some(fraction)),
-        Some(_) => return Err(ParseError),
+        Some(_) => return Err(ParseError::Invalid),
         None => (text, None),
     };
     let mut fields = clock.split(':');
@@ -83,14 +83,14 @@ fn parse_time(text: &str) -> Result<(u32, u32, u32, u32), ParseError> {
     let minute = field(fields.next(), 2)?;
     let second = field(fields.next(), 2)?;
     if fields.next().is_some() || hour > 23 || minute > 59 || second > 60 {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
 
     let nanos = match fraction {
         None => 0,
         Some(fraction) => {
             if !fraction.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(ParseError);
+                return Err(ParseError::Invalid);
             }
             // Nine digits is the resolution we count in: anything short of it is padded and
             // anything past it dropped, so `.5` is half a second, not five nanoseconds.
@@ -99,7 +99,7 @@ fn parse_time(text: &str) -> Result<(u32, u32, u32, u32), ParseError> {
                 .chain(std::iter::repeat('0'))
                 .take(9)
                 .collect();
-            digits.parse().map_err(|_| ParseError)?
+            digits.parse().map_err(|_| ParseError::Invalid)?
         }
     };
     Ok((hour, minute, second, nanos))
@@ -113,28 +113,28 @@ fn parse_offset(text: &str) -> Result<i64, ParseError> {
     let sign = match text.as_bytes().first() {
         Some(b'+') => 1,
         Some(b'-') => -1,
-        _ => return Err(ParseError),
+        _ => return Err(ParseError::Invalid),
     };
     let (hours, minutes) = text
         .get(1..)
-        .ok_or(ParseError)?
+        .ok_or(ParseError::Invalid)?
         .split_once(':')
-        .ok_or(ParseError)?;
+        .ok_or(ParseError::Invalid)?;
     let hours = field(Some(hours), 2)?;
     let minutes = field(Some(minutes), 2)?;
     if hours > 23 || minutes > 59 {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
     Ok(sign * (i64::from(hours) * 3_600 + i64::from(minutes) * 60))
 }
 
 /// One fixed-width run of ASCII digits. RFC 3339 pads every field, so a short one is a typo.
 fn field(text: Option<&str>, width: usize) -> Result<u32, ParseError> {
-    let text = text.ok_or(ParseError)?;
+    let text = text.ok_or(ParseError::Invalid)?;
     if text.len() != width || !text.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(ParseError);
+        return Err(ParseError::Invalid);
     }
-    text.parse().map_err(|_| ParseError)
+    text.parse().map_err(|_| ParseError::Invalid)
 }
 
 const fn is_leap(year: i64) -> bool {
@@ -162,7 +162,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Result<i64, ParseError> {
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era.checked_mul(146_097)
         .and_then(|days| days.checked_add(day_of_era - 719_468))
-        .ok_or(ParseError)
+        .ok_or(ParseError::OutOfRange)
 }
 
 #[cfg(test)]
@@ -210,10 +210,19 @@ mod tests {
     #[test]
     fn leap_years_and_month_lengths_are_kept() {
         assert!(parse_timestamp("2020-02-29T00:00:00Z").is_ok());
-        assert_eq!(parse_timestamp("2021-02-29T00:00:00Z"), Err(ParseError));
-        assert_eq!(parse_timestamp("1900-02-29T00:00:00Z"), Err(ParseError));
+        assert_eq!(
+            parse_timestamp("2021-02-29T00:00:00Z"),
+            Err(ParseError::Invalid)
+        );
+        assert_eq!(
+            parse_timestamp("1900-02-29T00:00:00Z"),
+            Err(ParseError::Invalid)
+        );
         assert!(parse_timestamp("2000-02-29T00:00:00Z").is_ok());
-        assert_eq!(parse_timestamp("2020-04-31T00:00:00Z"), Err(ParseError));
+        assert_eq!(
+            parse_timestamp("2020-04-31T00:00:00Z"),
+            Err(ParseError::Invalid)
+        );
     }
 
     #[test]
@@ -245,15 +254,28 @@ mod tests {
         ] {
             assert_eq!(
                 parse_timestamp(bad),
-                Err(ParseError),
+                Err(ParseError::Invalid),
                 "{bad} should be refused"
             );
         }
     }
 
     #[test]
-    fn an_instant_outside_the_range_is_refused() {
-        assert_eq!(parse_timestamp("2300-01-01T00:00:00Z"), Err(ParseError));
-        assert_eq!(parse_timestamp("1600-01-01T00:00:00Z"), Err(ParseError));
+    fn an_instant_outside_the_range_is_out_of_range_and_not_malformed() {
+        for far in [
+            "2300-01-01T00:00:00Z",
+            "1600-01-01T00:00:00Z",
+            "9999-12-31T23:59:59Z",
+            "@99999999999",
+            "@-99999999999",
+        ] {
+            assert_eq!(parse_timestamp(far), Err(ParseError::OutOfRange), "{far}");
+        }
+        // The last second the range holds, and the first past it.
+        assert!(parse_timestamp("2262-04-11T23:47:16Z").is_ok());
+        assert_eq!(
+            parse_timestamp("2262-04-11T23:47:17Z"),
+            Err(ParseError::OutOfRange)
+        );
     }
 }

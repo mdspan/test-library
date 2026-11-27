@@ -179,6 +179,21 @@ fn values_that_do_not_parse_change_nothing() {
 }
 
 #[test]
+fn a_value_past_the_range_is_refused_as_a_bad_argument() {
+    let session = frozen();
+
+    for args in [
+        ["set-time", "realtime", "2300-01-01T00:00:00Z"],
+        ["set-time", "realtime", "1600-01-01T00:00:00Z"],
+        ["set-time", "realtime", "@99999999999"],
+        ["shift", "realtime", "200000d"],
+    ] {
+        let run = unchanged_by(&session, &args, 1, "libtimewarp: bad_argument: ");
+        assert!(run.stderr.contains("range"), "{}", run.stderr);
+    }
+}
+
+#[test]
 fn a_refused_operation_applies_none_of_the_sequence() {
     let session = frozen();
 
