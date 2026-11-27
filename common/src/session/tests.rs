@@ -773,6 +773,28 @@ fn a_realtime_value_outside_the_range_an_instant_holds_is_refused() {
 }
 
 #[test]
+fn a_shift_past_the_range_is_blamed_on_the_variable_that_set_it() {
+    // About 273 years, which no wall clock of this century can be moved by.
+    let far = "100000d";
+    for (pairs, blamed) in [
+        (vec![(ENV_SHIFT, far)], ENV_SHIFT),
+        (vec![(ENV_REALTIME_SHIFT, far)], ENV_REALTIME_SHIFT),
+        // The family's own variable wins, so it is the one whose value was used.
+        (
+            vec![(ENV_SHIFT, "1h"), (ENV_REALTIME_SHIFT, far)],
+            ENV_REALTIME_SHIFT,
+        ),
+    ] {
+        let setup = setup_from(&pairs).unwrap();
+        assert_eq!(
+            setup.plan(&readings).unwrap_err(),
+            BadValue::new(blamed, Reason::OutOfRange),
+            "{pairs:?}"
+        );
+    }
+}
+
+#[test]
 fn a_timebase_the_kernel_refuses_is_a_bad_value() {
     let mut setup = setup_in(Path::new("/d"));
     setup.monotonic.timebase = 0x7fff_ffff;

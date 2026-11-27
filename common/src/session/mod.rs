@@ -132,6 +132,9 @@ pub struct Setup {
     pub hook: Option<Spec>,
     /// An absolute value for the Realtime family, from `LIBTIMEWARP_TIME`, in place of a shift.
     pub realtime_at: Option<Nanos>,
+    /// The variable the Realtime shift came from, which is the one a shift the family cannot take
+    /// is blamed on: the family's own, or the bare one that moves Realtime alone.
+    pub realtime_shift_from: &'static str,
     /// The wall clock.
     pub realtime: FamilySetup,
     /// The clocks that stop across suspend.
@@ -156,6 +159,7 @@ impl Setup {
             keeper: Keeper::Affine,
             hook: None,
             realtime_at: None,
+            realtime_shift_from: ENV_REALTIME_SHIFT,
             realtime: FamilySetup::tracking(line_timebase(Family::Realtime)),
             monotonic: FamilySetup::tracking(line_timebase(Family::Monotonic)),
             boottime: FamilySetup::tracking(line_timebase(Family::Boottime)),
@@ -208,10 +212,12 @@ impl Setup {
         let bare_rate = rate_var(env, ENV_RATE)?;
         let realtime_at = timestamp_var(env, ENV_TIME)?;
 
-        let said_twice = [ENV_REALTIME_SHIFT, ENV_SHIFT]
+        // The family's own variable wins over the bare one, so it is the first of the two looked
+        // for, here and where the shift itself is read.
+        let shift_from = [ENV_REALTIME_SHIFT, ENV_SHIFT]
             .into_iter()
             .find(|name| env.nonempty(name).is_some());
-        if let (Some(_), Some(shift)) = (realtime_at, said_twice) {
+        if let (Some(_), Some(shift)) = (realtime_at, shift_from) {
             return Err(BadValue::new(ENV_TIME, Reason::SaidTwice(shift)));
         }
 
@@ -221,6 +227,7 @@ impl Setup {
             boottime: FamilySetup::from_env(env, Family::Boottime, None, bare_rate)?,
             cpu_rate: rate_var(env, ENV_CPU_RATE)?.unwrap_or(Rate::UNITY),
             realtime_at,
+            realtime_shift_from: shift_from.unwrap_or(ENV_REALTIME_SHIFT),
             ..session
         };
         Ok(session)
@@ -255,7 +262,7 @@ impl Setup {
                 .0
                 .checked_add(self.realtime.shift.0)
                 .map(Nanos)
-                .ok_or_else(|| BadValue::new(ENV_REALTIME_SHIFT, Reason::OutOfRange))?,
+                .ok_or_else(|| BadValue::new(self.realtime_shift_from, Reason::OutOfRange))?,
         };
 
         Ok(Plan {
