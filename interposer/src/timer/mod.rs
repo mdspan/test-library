@@ -272,6 +272,15 @@ pub(crate) unsafe fn getitimer(
     result
 }
 
+/// What `alarm` answers when the interval timer under it refuses the arm, which is what the
+/// platform's libc answers then: the `-1` of the refused call on FreeBSD and macOS, and no alarm
+/// pending in glibc and musl.
+const ALARM_REFUSED: libc::c_uint = if cfg!(any(target_os = "freebsd", target_os = "macos")) {
+    libc::c_uint::MAX
+} else {
+    0
+};
+
 /// Whole seconds of wall-clock alarm, which is the one `ITIMER_REAL` timer under another name, as
 /// it is in libc.
 ///
@@ -279,7 +288,7 @@ pub(crate) unsafe fn getitimer(
 /// under a ten-times clock is a tenth of a genuine one, which no whole count of genuine seconds
 /// could name. The answer is the seconds the alarm it replaced still had, rounded up, because a
 /// fraction of a second left is a second the program has not had, and zero is what says there was
-/// no alarm at all.
+/// no alarm at all. An arm the interval timer refuses answers [`ALARM_REFUSED`].
 #[inline]
 pub(crate) fn alarm(seconds: libc::c_uint) -> libc::c_uint {
     let request = libc::itimerval {
@@ -301,7 +310,7 @@ pub(crate) fn alarm(seconds: libc::c_uint) -> libc::c_uint {
         )
     };
     if result != 0 {
-        return 0;
+        return ALARM_REFUSED;
     }
     let left = Nanos::from_timeval(&previous.it_value)
         .0

@@ -669,6 +669,25 @@ fn a_hook_that_answers_an_arm_with_nothing_fires_the_timer_at_once() {
     assert_still_armed(&report, &["alarm"]);
 }
 
+#[test]
+fn an_alarm_longer_than_the_platform_takes_gets_the_answer_the_platform_gives_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let native = Run::new(harness::program_with("long_alarm", &[]))
+        .without_library()
+        .run();
+    // A shift alone, so a second of alarm is a second of the kernel's timer.
+    let faked = Run::new(harness::program_with("long_alarm", &[]))
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .run();
+
+    // Linux arms it and hands every second back at the cancel. FreeBSD and macOS refuse that many
+    // seconds, and their `alarm` answers the refusal itself.
+    for key in ["alarm", "left"] {
+        assert_eq!(faked.get(key), native.get(key), "{key}");
+    }
+}
+
 /// Every arm of the timers group, the number the ABI gives it, and the clock the timer was created
 /// on, which is the one the program named.
 fn arm_calls() -> Vec<(&'static str, i64, i64)> {
