@@ -3,7 +3,7 @@
 pub mod layout;
 pub mod naming;
 
-use std::ffi::{CString, OsStr, c_void};
+use std::ffi::{CStr, CString, OsStr, c_void};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -710,7 +710,6 @@ pub fn create_named(
     let mut build = Build::new(setup, fault)?;
 
     let (path, tmp) = naming::session_paths(&dir, name);
-    let len = build.len;
 
     let c_tmp = cstring(&tmp)?;
     // Safety: `c_tmp` is a live NUL-terminated path.
@@ -724,79 +723,77 @@ pub fn create_named(
     if fd < 0 {
         return Err(io::Error::last_os_error().into());
     }
-    let guard = FdGuard(fd);
+    let published = publish(FdGuard(fd), &c_tmp, path, setup, &plan, &mut build);
+    // The private name goes whichever way the build went: a session that was published has a name
+    // of its own by now, and one that was not leaves nothing behind.
+    // Safety: `c_tmp` names the temporary file created above.
+    unsafe { libc::unlink(c_tmp.as_ptr()) };
+    published
+}
 
+/// Builds the session in the file open at `file`, which sits under the private name `tmp`, and
+/// links it into place at `path`.
+///
+/// The mapping is held by the [`Session`] from the moment it exists, so every way out but the last
+/// unmaps it.
+fn publish(
+    file: FdGuard,
+    tmp: &CStr,
+    path: PathBuf,
+    setup: &Setup,
+    plan: &Plan,
+    build: &mut Build,
+) -> Result<Session, SessionError> {
+    let len = build.len;
     // `len` is a handful of pages, so the conversion cannot fail.
     let file_len = libc::off_t::try_from(len).unwrap_or(libc::off_t::MAX);
-    // Safety: `fd` is open for writing.
-    if unsafe { libc::ftruncate(fd, file_len) } != 0 {
-        let err = io::Error::last_os_error();
-        // Safety: `c_tmp` is a live path we just created.
-        unsafe { libc::unlink(c_tmp.as_ptr()) };
-        return Err(err.into());
+    // Safety: the descriptor is open for writing.
+    if unsafe { libc::ftruncate(file.0, file_len) } != 0 {
+        return Err(io::Error::last_os_error().into());
     }
-
-    let base = match map(fd, len) {
-        Ok(base) => base,
-        Err(err) => {
-            // Safety: `c_tmp` is a live path we just created.
-            unsafe { libc::unlink(c_tmp.as_ptr()) };
-            return Err(err);
-        }
+    let base = map(file.0, len)?;
+    drop(file);
+    let mut session = Session {
+        base,
+        len,
+        path,
+        hook: None,
     };
-    drop(guard);
 
     // Safety: nothing else can reach this file: it is under a private name and not yet linked.
-    unsafe { initialize(header_ptr(base), setup, &plan, &build) };
+    unsafe { initialize(header_ptr(base), setup, plan, build) };
 
-    // Safety: the mapping is a header long and holds the header just written.
-    let header = unsafe { &*header_ptr(base) };
     // The hook's `init` fills the arena here, while the file is still under its private name, so it
     // has run before any other process can see the arena.
-    let (arena, arena_size) = arena_in(base, len, header);
-    let opened = build
+    let (arena, arena_size) = arena_in(base, len, session.header());
+    session.hook = build
         .hook
         .take()
         .map(|hook| hook.open_arena(arena, arena_size, Init::Run))
-        .transpose();
-    let hook = match opened {
-        Ok(hook) => hook,
-        Err(why) => {
-            // Safety: the mapping is ours and unaliased.
-            unsafe { libc::munmap(base.as_ptr().cast(), len) };
-            // Safety: `c_tmp` names the temporary file we created.
-            unsafe { libc::unlink(c_tmp.as_ptr()) };
-            return Err(BadValue::new(ENV_HOOK, Reason::Hook(why)).into());
-        }
-    };
+        .transpose()
+        .map_err(|why| BadValue::new(ENV_HOOK, Reason::Hook(why)))?;
 
     // The lock file carries no data, so it is made here and never touched again: writers take the
     // lock on it and readers probe it, whichever generation of the state the session file holds. It
     // comes after the session file, so a creator that gives up leaves neither behind.
-    sync::install(header, &naming::lock_path(&path))?;
+    let lock = naming::lock_path(&session.path);
+    sync::install(session.header(), &lock)?;
 
-    let c_path = cstring(&path)?;
-    // Safety: `c_tmp` and `c_path` are live NUL-terminated paths.
-    if unsafe { libc::link(c_tmp.as_ptr(), c_path.as_ptr()) } != 0 {
+    let c_path = cstring(&session.path)?;
+    // Safety: `tmp` and `c_path` are live NUL-terminated paths.
+    if unsafe { libc::link(tmp.as_ptr(), c_path.as_ptr()) } != 0 {
         let err = io::Error::last_os_error();
-        // Safety: the mapping is ours and unaliased.
-        unsafe { libc::munmap(base.as_ptr().cast(), len) };
-        // Safety: `c_tmp` names the temporary file we created.
-        unsafe { libc::unlink(c_tmp.as_ptr()) };
-        return Err(match err.kind() {
-            io::ErrorKind::AlreadyExists => SessionError::Collision(path),
-            _ => SessionError::Io(err),
-        });
+        if err.kind() == io::ErrorKind::AlreadyExists {
+            // The name is taken, and so the lock file beside it is that session's.
+            return Err(SessionError::Collision(session.path.clone()));
+        }
+        if let Ok(c_lock) = cstring(&lock) {
+            // Safety: `c_lock` names the lock file made above for a session that never appeared.
+            unsafe { libc::unlink(c_lock.as_ptr()) };
+        }
+        return Err(SessionError::Io(err));
     }
-    // Safety: `c_tmp` names the link we just duplicated.
-    unsafe { libc::unlink(c_tmp.as_ptr()) };
-
-    Ok(Session {
-        base,
-        len,
-        path,
-        hook,
-    })
+    Ok(session)
 }
 
 /// What a creator settles before it touches the disk: the file's shape, the hook path to record,

@@ -245,6 +245,28 @@ fn a_name_that_collides_fails_instead_of_landing_on_a_live_session() {
 }
 
 #[test]
+fn a_creator_that_cannot_make_its_lock_file_leaves_nothing_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let setup = setup_in(tmp.path());
+    ensure_dir(&setup.dir).unwrap();
+    // Something that is no file, where the lock file of this name goes.
+    fs::create_dir(setup.dir.join("pid-1-fixed.lock")).unwrap();
+
+    let err = create_named(&setup, "pid-1-fixed", None).unwrap_err();
+    assert!(matches!(err, SessionError::Io(_)), "{err:?}");
+
+    let names: Vec<String> = fs::read_dir(&setup.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["pid-1-fixed.lock"],
+        "the build left something behind"
+    );
+}
+
+#[test]
 fn attaching_applies_the_same_directory_checks_as_creating() {
     let tmp = tempfile::tempdir().unwrap();
     let setup = setup_in(tmp.path());
