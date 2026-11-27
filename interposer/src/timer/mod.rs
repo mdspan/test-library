@@ -47,7 +47,7 @@ use common::time::Nanos;
 use crate::clocks;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::wait::duration_of;
-use crate::wait::{self, Longest, MICROS_PER_SECOND, NANOS_PER_MICRO, takes, unsupported, within};
+use crate::wait::{self, Longest, MICROS_PER_SECOND, takes, unsupported, up_to_micros, within};
 use crate::{genuine, state};
 
 /// The clock of the family an interval timer follows, or `None` for a `which` the genuine call
@@ -112,11 +112,7 @@ const fn still_set(genuine: Nanos) -> Nanos {
 /// conversion says, and a field with anything in it never comes out as the nothing that disarms,
 /// on the way to the kernel or back from it.
 fn timeval_of(field: Nanos) -> libc::timeval {
-    let micros = field
-        .0
-        .saturating_add(NANOS_PER_MICRO - 1)
-        .div_euclid(NANOS_PER_MICRO);
-    Nanos(micros.saturating_mul(NANOS_PER_MICRO)).to_timeval()
+    up_to_micros(field).to_timeval()
 }
 
 /// What a timer's genuine remaining becomes in the program's own units, or `None` when it stands as
@@ -609,6 +605,7 @@ mod tests {
     use common::time::Rate;
 
     use super::*;
+    use crate::wait::NANOS_PER_MICRO;
 
     fn timeval(sec: libc::time_t, usec: libc::suseconds_t) -> libc::timeval {
         libc::timeval {

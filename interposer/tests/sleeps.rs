@@ -779,6 +779,46 @@ fn a_condition_variable_given_its_clock_again_and_then_the_default_times_out_on_
     }
 }
 
+#[test]
+fn select_leaves_in_its_timeout_what_the_platform_leaves_there() {
+    const BASE_MS: i64 = 30;
+    const SECOND: i64 = 1_000 * MILLI;
+    let native = Run::prog("select_timeout")
+        .without_library()
+        .arg(BASE_MS.to_string())
+        .run();
+    // A rate no whole count of microseconds divides by, so a timeout converted there and back
+    // comes out as it went in only if both directions round the same way.
+    let dir = tempfile::tempdir().unwrap();
+    let faked = Run::prog("select_timeout")
+        .session_dir(dir.path())
+        .arg(BASE_MS.to_string())
+        .arg("kept")
+        .env("LIBTIMEWARP_RATE", "3")
+        .run();
+
+    for report in [&native, &faked] {
+        assert_eq!(report.nanos("ready.rc"), 1, "{}", report.stdout);
+        assert_eq!(report.nanos("ran_out.rc"), 0, "{}", report.stdout);
+    }
+    // A timeout the call leaves as it found it is not written, so one kept where nothing can be
+    // written still waits.
+    assert_eq!(faked.nanos("kept.rc"), 0, "{}", faked.stdout);
+    // A timeout that ran out holds nothing where the platform writes the time left, and what
+    // the program wrote where it does not.
+    assert_eq!(faked.nanos("ran_out.left"), native.nanos("ran_out.left"));
+    // A call that returned at once has all but an instant of its second left, in the program's
+    // own units, and the whole of it where the platform leaves the timeout alone.
+    let left = faked.nanos("ready.left");
+    assert!(
+        (SECOND - 100 * MILLI..=SECOND).contains(&left),
+        "a call that returned at once left {left} ns of its second"
+    );
+    if native.nanos("ready.left") == SECOND {
+        assert_eq!(left, SECOND, "the timeout was written where it never is");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn every_spelling_of_select_refuses_what_it_refuses_without_the_library() {

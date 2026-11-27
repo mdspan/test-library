@@ -139,6 +139,27 @@ impl Wait {
             genuine: within(longest, self.genuine),
         }
     }
+
+    /// The same conversion with the genuine side as a `timeval` carries it, rounded up to the
+    /// microsecond, so the wait never ends before the clock has advanced as far as it was asked
+    /// to, and a remainder is reported in the proportion of what the call actually blocked in.
+    const fn in_micros(self) -> Self {
+        Self {
+            asked: self.asked,
+            genuine: up_to_micros(self.genuine),
+        }
+    }
+}
+
+/// A duration rounded up to the microsecond, the unit a `timeval` counts in.
+pub(crate) const fn up_to_micros(duration: Nanos) -> Nanos {
+    Nanos(
+        duration
+            .0
+            .saturating_add(NANOS_PER_MICRO - 1)
+            .div_euclid(NANOS_PER_MICRO)
+            .saturating_mul(NANOS_PER_MICRO),
+    )
 }
 
 /// The genuine duration a fake one becomes, or `None` when the wait belongs to the genuine clock:
@@ -663,15 +684,15 @@ pub(crate) unsafe fn select(
         None
     } else {
         // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this read.
-        let tv = unsafe { &*timeout };
+        let tv = unsafe { *timeout };
         (tv.tv_sec >= 0
             && (0..MICROS_PER_SECOND).contains(&tv.tv_usec)
             && takes(SELECT_LONGEST, tv.tv_sec))
-        .then(|| Nanos::from_timeval(tv))
+        .then(|| Nanos::from_timeval(&tv))
         .and_then(|fake| converted(Func::Select, monotonic_timebase(), fake))
-        .map(|wait| wait.within(SELECT_LONGEST))
+        .map(|wait| (tv, wait.within(SELECT_LONGEST).in_micros()))
     };
-    let Some(wait) = asked else {
+    let Some((written, wait)) = asked else {
         // Safety: every argument is the caller's, passed on unchanged.
         return unsafe { spelling(nfds, readfds, writefds, exceptfds, timeout) }
             .unwrap_or_else(unsupported);
@@ -680,11 +701,17 @@ pub(crate) unsafe fn select(
     // Safety: the sets are the caller's and the timeout is our own live buffer.
     let result = unsafe { spelling(nfds, readfds, writefds, exceptfds, &raw mut request) }
         .unwrap_or_else(unsupported);
-    // Linux leaves the time not waited in the caller's own struct, and ours holds it in genuine
-    // time, so the program gets the fake duration that stands for. FreeBSD and macOS leave the
-    // struct as they found it, so what goes back there is the duration the program itself wrote.
-    // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this write.
-    unsafe { *timeout = wait.remaining(Nanos::from_timeval(&request)).to_timeval() };
+    // glibc leaves the time not waited in the struct it was handed, and ours holds it in genuine
+    // time, so the program gets the fake duration that stands for. musl, FreeBSD and macOS leave
+    // the struct as they found it, which comes back as the duration the program itself wrote.
+    let left = wait.remaining(Nanos::from_timeval(&request)).to_timeval();
+    // Written only where it differs from what is there. A platform that leaves the timeout as it
+    // found it never writes one, and a program there may keep its timeout where nothing can be
+    // written.
+    if left.tv_sec != written.tv_sec || left.tv_usec != written.tv_usec {
+        // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this write.
+        unsafe { *timeout = left };
+    }
     result
 }
 
@@ -1447,6 +1474,32 @@ mod tests {
             assert!(!takes(longest, libc::time_t::MAX));
         }
         assert!(takes(None, libc::time_t::MAX));
+    }
+
+    #[test]
+    fn a_wait_a_timeval_carries_rounds_up_and_reports_back_what_was_asked() {
+        // Three times as fast: a second asked for is a third of a second genuine, which no whole
+        // count of microseconds names.
+        let wait = converting(Nanos::SECOND, Nanos::SECOND / 3).in_micros();
+        assert_eq!(wait.genuine, Nanos(333_334 * NANOS_PER_MICRO));
+        // A kernel that leaves the timeout as it found it leaves all of it there, and all of it
+        // is all of what the program asked for.
+        let untouched = Nanos::from_timeval(&wait.genuine.to_timeval());
+        assert_eq!(wait.remaining(untouched), Nanos(Nanos::SECOND));
+        assert_eq!(wait.remaining(Nanos::ZERO), Nanos::ZERO);
+
+        // A wait shorter than the struct can name still blocks, for the least it can.
+        let short = converting(500 * NANOS_PER_MICRO, 500).in_micros();
+        assert_eq!(short.genuine, Nanos(NANOS_PER_MICRO));
+        // Nothing asked for is still nothing, and a whole count stays as it is.
+        assert_eq!(up_to_micros(Nanos::ZERO), Nanos::ZERO);
+        assert_eq!(up_to_micros(Nanos(7_000)), Nanos(7_000));
+        assert_eq!(up_to_micros(Nanos(7_001)), Nanos(8_000));
+        // A frozen family's longest duration stays the longest a `timeval` holds.
+        assert_eq!(
+            up_to_micros(Nanos(i64::MAX)).to_timeval().tv_sec,
+            i64::MAX / Nanos::SECOND
+        );
     }
 
     #[test]
