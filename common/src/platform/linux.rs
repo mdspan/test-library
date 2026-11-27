@@ -312,14 +312,46 @@ const ABSENT: usize = 1;
 /// half of the return register the callee's to leave as it likes.
 type VdsoClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
 
-/// Finds the kernel's vDSO clock now, while the auxiliary vector still names the kernel's object.
+/// Finds the kernel's vDSO clock now, while the auxiliary vector still names the kernel's object,
+/// and has libc find its own.
 ///
 /// The interposer points that entry at a synthetic vDSO of its own once a session is installed. A
 /// lookup made after that refuses the synthetic object's entries, which call back into us, and
 /// settles on the system call for good, so the constructor looks first.
 pub fn prime_genuine() {
     let _found = vdso_clock_gettime();
+    bind_libc_clock();
 }
+
+/// Has libc read its own clock once, which ties a libc that looks the vDSO up at its first read to
+/// the kernel's object.
+///
+/// musl walks the auxiliary vector the first time its `clock_gettime` runs and keeps the entry it
+/// finds for good. Its timed waits read that clock to turn a deadline into a timeout, and the
+/// deadlines the interposer hands them are genuine ones, so a libc bound to the synthetic object
+/// would measure each of them against the faked clock. glibc binds while the loader starts, and the
+/// read costs it nothing.
+///
+/// The definition past ours, because the interposer exports the name. A lookup takes the loader's
+/// lock, which is why this belongs to the constructor.
+fn bind_libc_clock() {
+    // Safety: the name is NUL-terminated.
+    let Some(found) = (unsafe { super::genuine_symbol(b"clock_gettime\0") }) else {
+        return;
+    };
+    // Safety: libc declares this name with this signature.
+    let read =
+        unsafe { std::mem::transmute::<*mut libc::c_void, LibcClockGettime>(found.as_ptr()) };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // Safety: `ts` is a live, correctly typed buffer.
+    let _read = unsafe { read(clock::REALTIME, &raw mut ts) };
+}
+
+/// What libc's `clock_gettime` is called through.
+type LibcClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
 
 /// The kernel's vDSO `clock_gettime`, or `None` when this process has none to call.
 ///
