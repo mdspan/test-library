@@ -402,6 +402,16 @@ pub(crate) fn wall_clock_funcs(program: &Path, args: &[&str]) -> i64 {
         .expect("the arena holds the word the hook keeps")
 }
 
+/// A running target, killed and reaped once the case is done with it, a case that fails included.
+pub(crate) struct Reaped(pub(crate) Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
 /// What the `clock_group` hook recorded: one triple per call, in the order they arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Seen {

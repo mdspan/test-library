@@ -29,7 +29,7 @@ mod harness;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ use common::session::layout::Keeper;
 use common::time::{Family, Nanos};
 use controller::Controller;
 
-use harness::{HOUR, Run, only_session};
+use harness::{HOUR, Reaped, Run, only_session};
 
 const SECOND: i64 = Nanos::SECOND;
 const DAY: i64 = 24 * HOUR;
@@ -411,16 +411,6 @@ fn pairing(program: &Path, dir: &Path) -> (Reaped, mpsc::Receiver<[i64; 2]>) {
         }
     });
     (Reaped(child), printed)
-}
-
-/// A running target, killed and reaped once the case is done with it, a case that fails included.
-struct Reaped(Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        drop(self.0.kill());
-        drop(self.0.wait());
-    }
 }
 
 /// Every `.lease` file beside the sessions in `dir`.

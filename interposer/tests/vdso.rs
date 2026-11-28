@@ -24,16 +24,18 @@
 
 mod harness;
 
-use std::io::Read;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use common::hook::Func;
 use common::platform::{clock, genuine_nanos};
 use common::time::{Family, Nanos};
 use controller::Controller;
 
-use harness::{HOUR, Run};
+use harness::{HOUR, Reaped, Run};
 
 const SECOND: i64 = Nanos::SECOND;
 const DAY: i64 = 24 * HOUR;
@@ -45,6 +47,13 @@ const TOGETHER_NS: i64 = 50 * 1_000_000;
 /// The most readings the ticking program spends reaching its deadline. Generous, because the
 /// budget is what a failure runs out of rather than what a pass uses.
 const BUDGET: i64 = 200_000;
+
+/// How many pairs of readings the live-change case takes before it makes its change.
+const BEFORE: usize = 20;
+
+/// How long the live-change case waits for those readings. The first arrive only once the program
+/// has filled the buffer its output leaves through, which a machine under load takes a while over.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 #[test]
 fn a_target_reading_through_the_vdso_sees_the_faked_clock() {
@@ -167,58 +176,91 @@ fn sets(variable: &str) -> Vec<String> {
 #[test]
 fn a_live_change_reaches_the_vdso_reader_and_the_libc_reader_together() {
     let dir = tempfile::tempdir().unwrap();
+    // Built before the deadline is taken, so that however long a build runs, the deadline is a
+    // day ahead of the program's first reading.
+    let program = harness::program("vdso");
+    let library = harness::library();
     // A day ahead, so nothing but the transaction below reaches it and the program stops exactly
     // when that one lands. The program stops only when both of its readers have passed it.
     let deadline = harness::genuine_now() + DAY;
 
-    let mut child = Command::new(harness::program("vdso"))
+    let mut child = Command::new(program)
         .arg(deadline.to_string())
         .arg(BUDGET.to_string())
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("LD_PRELOAD", harness::library())
+        .env("LD_PRELOAD", library)
         .env("LIBTIMEWARP_SESSION_DIR", dir.path())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // Drained as it is printed, so the program keeps reading the clock instead of blocking on a
-    // full pipe while the transaction below runs.
-    let mut printing = child.stdout.take().unwrap();
-    let drained = std::thread::spawn(move || {
-        let mut text = String::new();
-        printing.read_to_string(&mut text).unwrap();
-        text
+    // Handed over as it is printed, so the program keeps reading the clock instead of blocking on
+    // a full pipe, and the change below waits for readings taken before it.
+    let printing = BufReader::new(child.stdout.take().unwrap());
+    let mut child = Reaped(child);
+    let (sender, printed) = mpsc::channel();
+    std::thread::spawn(move || {
+        for pair in printing
+            .lines()
+            .map_while(Result::ok)
+            .filter_map(|line| tick(&line))
+        {
+            if sender.send(pair).is_err() {
+                break;
+            }
+        }
     });
 
+    let mut pairs = Vec::new();
+    while pairs.len() < BEFORE {
+        let Ok(pair) = printed.recv_timeout(PATIENCE) else {
+            panic!(
+                "the program printed {} readings within {PATIENCE:?}",
+                pairs.len()
+            );
+        };
+        pairs.push(pair);
+    }
+    assert!(
+        pairs.iter().flatten().all(|&nanos| nanos < deadline),
+        "a reading taken before the change carried it",
+    );
+
     let controller = Controller::attach(&wait_for_session(dir.path())).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(30));
     let mut transaction = controller.begin().unwrap();
     transaction
         .set_time(Family::Realtime, Nanos(deadline + SECOND))
         .unwrap();
     transaction.commit().unwrap();
 
-    let status = child.wait().unwrap();
-    let printed = drained.join().unwrap();
+    // Everything up to the end of the stream, which the program closes on leaving.
+    pairs.extend(printed.iter());
+    let status = child.0.wait().unwrap();
     assert!(
         status.success(),
-        "a reader never saw the wall clock the transaction set:\n{printed}",
+        "a reader never saw the wall clock the transaction set: the last readings are {:?}",
+        pairs.last(),
     );
 
-    let ticks = ticks(&printed);
-    assert!(ticks.len() > 20, "only {} readings", ticks.len());
-    for &[through_vdso, through_libc] in &ticks {
+    // Laid out in the order they were taken, each pair's vDSO reading before its libc one, the
+    // readings carry the change from the first that does onward.
+    let readings: Vec<i64> = pairs.iter().flatten().copied().collect();
+    let landed = readings
+        .iter()
+        .position(|&nanos| nanos >= deadline)
+        .expect("the program left without a reading past the deadline");
+    assert!(
+        readings[landed..].iter().all(|&nanos| nanos >= deadline),
+        "a reading after the change went back before it",
+    );
+    // The two readers never disagree: both reach the one read path, so a change is published to
+    // both at once. The one pair it may land between has only its libc reading past it.
+    for &[through_vdso, through_libc] in &pairs {
         let gap = through_libc - through_vdso;
+        let straddles = through_vdso < deadline && deadline <= through_libc;
         assert!(
-            gap.abs() < TOGETHER_NS,
+            straddles || gap.abs() < TOGETHER_NS,
             "the two readers are {gap} ns apart",
-        );
-    }
-    let (first, last) = (ticks[0], ticks[ticks.len() - 1]);
-    for index in 0..2 {
-        assert!(
-            last[index] - first[index] >= DAY,
-            "reader {index} never got there",
         );
     }
 }
@@ -463,7 +505,7 @@ fn signalled(library: PathBuf, env: &[(&str, &str)]) {
         .arg(SIGNALLED_READS)
         .session_dir(dir.path())
         .env("LIBTIMEWARP_SHIFT", "-2h")
-        .within(std::time::Duration::from_secs(120));
+        .within(Duration::from_secs(120));
     for (name, value) in env {
         run = run.env(name, value);
     }
@@ -499,16 +541,14 @@ fn a_go_program_takes_signals_while_reading_through_a_release_build() {
     signalled(harness::release_library(), &[]);
 }
 
-/// The pairs of readings the ticking mode printed.
-fn ticks(printed: &str) -> Vec<[i64; 2]> {
-    printed
-        .lines()
-        .filter_map(|line| line.strip_prefix("tick="))
-        .filter_map(|values| {
-            let mut numbers = values.split_whitespace().map(str::parse::<i64>);
-            Some([numbers.next()?.ok()?, numbers.next()?.ok()?])
-        })
-        .collect()
+/// The pair of readings on one line the ticking mode printed: what the program read through the
+/// vDSO, and what libc answered beside it.
+fn tick(line: &str) -> Option<[i64; 2]> {
+    let mut numbers = line
+        .strip_prefix("tick=")?
+        .split_whitespace()
+        .map(str::parse::<i64>);
+    Some([numbers.next()?.ok()?, numbers.next()?.ok()?])
 }
 
 fn wait_for_session(dir: &Path) -> PathBuf {
@@ -518,7 +558,7 @@ fn wait_for_session(dir: &Path) -> PathBuf {
             return path;
         }
         assert!(now() < until, "the program never created a session");
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
