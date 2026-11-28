@@ -24,9 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::hook::Func;
 use common::platform::clock;
-use common::time::Nanos;
 
-use super::Ratio;
+use super::{MachTimespec, Ratio};
 use crate::{clocks, genuine, interpose, wait};
 
 /// What a Mach routine answers when it worked.
@@ -59,31 +58,6 @@ unsafe extern "C" {
     /// The ratio a program converts a count of ticks with. Not a name we stand in front of: faking
     /// it would leave the program converting our ticks with a ratio the counter never ran at.
     fn mach_timebase_info(info: *mut TimebaseInfo) -> libc::kern_return_t;
-}
-
-/// The buffer `clock_get_time` fills: Mach's own pair, narrower than a `timespec`.
-///
-/// The seconds are unsigned and 32 bits wide, so a reading this carries cannot name an instant
-/// before 1970 or after 2106 whatever the session shows. A faked clock outside that range is
-/// clamped into it here, which is the same wall this call has without us.
-#[derive(Debug)]
-#[repr(C)]
-pub(crate) struct MachTimespec {
-    /// Whole seconds.
-    tv_sec: libc::c_uint,
-    /// Nanoseconds past that second.
-    tv_nsec: libc::c_int,
-}
-
-impl MachTimespec {
-    /// The instant `now` in the pair this carries.
-    fn of(now: Nanos) -> Self {
-        let nanos = now.0.rem_euclid(Nanos::SECOND);
-        Self {
-            tv_sec: u32::try_from(now.seconds().clamp(0, i64::from(u32::MAX))).unwrap_or(0),
-            tv_nsec: libc::c_int::try_from(nanos).unwrap_or(0),
-        }
-    }
 }
 
 /// The ratio packed into one word, or zero before anyone has asked for it. No pair the kernel
@@ -284,6 +258,8 @@ pub(crate) unsafe fn clock_get_time(
 
 #[cfg(test)]
 mod tests {
+    use common::time::Nanos;
+
     use super::*;
 
     #[test]
@@ -321,17 +297,5 @@ mod tests {
         assert_eq!(ports.kept(key(0x707)), Some(clock::REALTIME));
         assert_eq!(ports.kept(key(0x903)), Some(clock::MONOTONIC));
         assert_eq!(ports.kept(key(0x111)), None);
-    }
-
-    #[test]
-    fn an_instant_outside_what_machs_own_pair_holds_is_clamped_into_it() {
-        let stamped = MachTimespec::of(Nanos(1_577_836_800 * Nanos::SECOND + 250));
-        assert_eq!(stamped.tv_sec, 1_577_836_800);
-        assert_eq!(stamped.tv_nsec, 250);
-        // Before the epoch and past 2106, the two ends the narrower pair has.
-        assert_eq!(MachTimespec::of(Nanos(-Nanos::SECOND)).tv_sec, 0);
-        assert_eq!(MachTimespec::of(Nanos(i64::MAX)).tv_sec, u32::MAX);
-        // The fraction stays inside its second either way, as it does in a `timespec`.
-        assert!(MachTimespec::of(Nanos(-1)).tv_nsec >= 0);
     }
 }

@@ -21,6 +21,52 @@ pub(crate) use entries::*;
 
 use common::time::Nanos;
 
+/// The buffer `clock_get_time` fills: Mach's own pair, narrower than a `timespec`.
+///
+/// The seconds are unsigned and 32 bits wide, so a reading this carries cannot name an instant
+/// before 1970 or after 2106 whatever the session shows. A faked clock outside that range reads as
+/// the end of the range nearest it, which is the same wall this call has without us.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub(crate) struct MachTimespec {
+    /// Whole seconds.
+    tv_sec: libc::c_uint,
+    /// Nanoseconds past that second.
+    tv_nsec: libc::c_int,
+}
+
+impl MachTimespec {
+    /// The first instant the pair holds, which every instant before 1970 reads as.
+    const FIRST: Self = Self {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+
+    /// The last instant the pair holds, which every later one reads as.
+    const LAST: Self = Self {
+        tv_sec: libc::c_uint::MAX,
+        tv_nsec: 999_999_999,
+    };
+
+    /// The instant `now` in the pair this carries, or the end of the pair's range nearest it. The
+    /// whole instant stops at an end, its fraction included, so a clock running up to either one
+    /// never reads later than it does on arriving there.
+    pub(crate) fn of(now: Nanos) -> Self {
+        let seconds = now.seconds();
+        if seconds < 0 {
+            return Self::FIRST;
+        }
+        let Ok(tv_sec) = libc::c_uint::try_from(seconds) else {
+            return Self::LAST;
+        };
+        let nanos = now.0.rem_euclid(Nanos::SECOND);
+        Self {
+            tv_sec,
+            tv_nsec: libc::c_int::try_from(nanos).unwrap_or(0),
+        }
+    }
+}
+
 /// The ratio `mach_timebase_info` answers: `numer` nanoseconds for every `denom` ticks.
 ///
 /// Both halves are kept widened, because every use of either is a factor of a 128-bit product.
@@ -137,6 +183,57 @@ mod tests {
 
     /// A second, in the units each side counts in.
     const SECOND_NS: Nanos = Nanos(1_000_000_000);
+
+    /// The pair `of` makes of an instant, as the two numbers it carries.
+    fn pair(now: Nanos) -> (u32, i32) {
+        let stamped = MachTimespec::of(now);
+        (stamped.tv_sec, stamped.tv_nsec)
+    }
+
+    #[test]
+    fn an_instant_machs_own_pair_holds_is_carried_as_it_is() {
+        assert_eq!(
+            pair(Nanos(1_577_836_800 * Nanos::SECOND + 250)),
+            (1_577_836_800, 250)
+        );
+        assert_eq!(pair(Nanos::ZERO), (0, 0));
+        // The last nanosecond of the last second an unsigned 32-bit count names, in 2106.
+        let last = i64::from(u32::MAX) * Nanos::SECOND + Nanos::SECOND - 1;
+        assert_eq!(pair(Nanos(last)), (u32::MAX, 999_999_999));
+    }
+
+    #[test]
+    fn an_instant_outside_the_pair_reads_as_the_end_of_its_range_nearest_it() {
+        // Before the epoch, however near it: the first instant, with no fraction left over.
+        for before in [
+            -1,
+            -500_000_000,
+            -Nanos::SECOND,
+            -Nanos::SECOND - 1,
+            i64::MIN,
+        ] {
+            assert_eq!(pair(Nanos(before)), (0, 0), "{before}");
+        }
+        // Past 2106: the last instant, whatever fraction the instant itself carries.
+        let past = (i64::from(u32::MAX) + 1) * Nanos::SECOND;
+        for after in [past, past + 1, past + 250, i64::MAX] {
+            assert_eq!(pair(Nanos(after)), (u32::MAX, 999_999_999), "{after}");
+        }
+    }
+
+    #[test]
+    fn a_clock_running_across_either_end_of_the_pair_never_reads_earlier_than_it_did() {
+        let past = (i64::from(u32::MAX) + 1) * Nanos::SECOND;
+        for end in [0, past] {
+            let mut read = pair(Nanos(end - 2 * Nanos::SECOND));
+            // Every quarter second across the two seconds either side of the end.
+            for step in 1..=16 {
+                let next = pair(Nanos(end - 2 * Nanos::SECOND + step * 250_000_000));
+                assert!(next >= read, "{next:?} after {read:?}");
+                read = next;
+            }
+        }
+    }
 
     #[test]
     fn a_second_is_a_second_at_either_ratio() {
