@@ -28,6 +28,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(glibc_pre_2_33)");
     println!("cargo::rustc-check-cfg=cfg(loom)");
     println!("cargo::rerun-if-env-changed=CC");
+    println!("cargo::rustc-check-cfg=cfg({WIDE_STAT})");
     for (flag, _, _) in DARWIN_NAMES {
         println!("cargo::rustc-check-cfg=cfg({flag})");
     }
@@ -38,18 +39,25 @@ fn main() {
     darwin_names();
 }
 
+/// The `cfg` that says the `stat` filling the buffer this libc declares is spelled `stat$INODE64`,
+/// and its three neighbours the same way, which is so on `x86_64` and nowhere else.
+///
+/// Not asked of the linker. The plain names exist on `x86_64` as well and fill a narrower buffer of
+/// another shape, so a build that took a failed probe for a missing name would bind the rows to
+/// them and rewrite that buffer at the wrong offsets. The suffixed names are the only ones there
+/// are for the wider buffer on that architecture: a libSystem without them is a link that fails.
+const WIDE_STAT: &str = "darwin_inode64";
+
 /// The names of libSystem's that this build asks the linker about: the `cfg` each one sets, the
 /// symbol itself, and the architecture it is expected on, or `None` for one expected on all.
 ///
-/// `stat$INODE64` stands for its three neighbours as well: the four come as one set, from the same
-/// macro in the same header. `select$1050` is the conforming spelling a program that is not asking
-/// for the Darwin extensions gets, and `select$DARWIN_EXTSN` the one it gets when it is; `pselect`
-/// has the second of those and not the first. `kevent_qos` is a name Apple keeps private, so
-/// whether the SDK lets anything link against it is a question rather than an assumption. The three
-/// Mach counters below arrived together, later than the one every release has had, so a deployment
-/// target older than that keeps `mach_absolute_time` and none of them.
+/// `select$1050` is the conforming spelling a program that is not asking for the Darwin extensions
+/// gets, and `select$DARWIN_EXTSN` the one it gets when it is; `pselect` has the second of those
+/// and not the first. `kevent_qos` is a name Apple keeps private, so whether the SDK lets anything
+/// link against it is a question rather than an assumption. The three Mach counters below arrived
+/// together, later than the one every release has had, so a deployment target older than that
+/// keeps `mach_absolute_time` and none of them.
 const DARWIN_NAMES: &[(&str, &str, Option<&str>)] = &[
-    ("darwin_inode64", "stat$INODE64", Some("x86_64")),
     ("darwin_select_1050", "select$1050", Some("x86_64")),
     ("darwin_select_extsn", "select$DARWIN_EXTSN", Some("x86_64")),
     (
@@ -84,8 +92,15 @@ fn darwin_names() {
     let Some(arch) = var("CARGO_CFG_TARGET_ARCH") else {
         return;
     };
+    if arch == "x86_64" {
+        println!("cargo::rustc-cfg={WIDE_STAT}");
+    }
+    let compilers = darwin_compilers();
     for (flag, symbol, expected) in DARWIN_NAMES {
-        if links(&arch, symbol) {
+        if compilers
+            .iter()
+            .any(|compiler| links(compiler, &arch, symbol))
+        {
             println!("cargo::rustc-cfg={flag}");
         } else if expected.is_none_or(|only| only == arch) {
             println!("cargo::warning=libSystem for {arch} has no {symbol}, so it gets no row");
@@ -93,11 +108,23 @@ fn darwin_names() {
     }
 }
 
-/// Whether the linker can resolve `symbol` against libSystem for `arch`.
+/// Which compilers to ask about libSystem, most specific first: the ones named for the target,
+/// and then `CC` or a bare `cc` whichever machine this is, since the probe names the architecture
+/// it asks about and Apple's compiler answers for either from either.
+fn darwin_compilers() -> Vec<String> {
+    let target = var("TARGET").unwrap_or_default();
+    let mut named = compilers(&target);
+    if var("HOST").as_deref() != Some(target.as_str()) {
+        named.push(var("CC").unwrap_or_else(|| "cc".to_owned()));
+    }
+    named
+}
+
+/// Whether `compiler` can link a reference to `symbol` against libSystem for `arch`.
 ///
 /// The architecture is named rather than left to the compiler's default, because the suffixed
 /// spellings are `x86_64`'s and a build for one may well be running on the other.
-fn links(arch: &str, symbol: &str) -> bool {
+fn links(compiler: &str, arch: &str, symbol: &str) -> bool {
     let Some(out) = var("OUT_DIR") else {
         return false;
     };
@@ -113,7 +140,7 @@ fn links(arch: &str, symbol: &str) -> bool {
     if std::fs::write(&source, probe).is_err() {
         return false;
     }
-    let compiler = var("CC").unwrap_or_else(|| "cc".to_owned());
+    // A compiler setting may carry arguments of its own, as `CC="clang --target=..."` does.
     let mut words = compiler.split_whitespace();
     let Some(program) = words.next() else {
         return false;
