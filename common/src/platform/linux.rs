@@ -614,6 +614,13 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 /// bound is libc's rather than the kernel's, and it is what a program sees without us.
 pub const ADJTIME_SECONDS: i64 = libc::c_int::MAX as i64 / 1_000_000 - 2;
 
+/// The first whole second a set of the wall clock may not name.
+///
+/// The kernel refuses it with `EINVAL`: its `TIME_SETTOD_SEC_MAX`, thirty years short of the last
+/// second its own count of nanoseconds holds, so that no uptime it plans for carries the clock
+/// past that count.
+pub const SET_SECONDS_CEILING: i64 = i64::MAX / 1_000_000_000 - 30 * 365 * 24 * 3600;
+
 /// The order the kernel checks a set of the clock in.
 ///
 /// The clock id, then the pointer, then the value, and only then the capability. A malformed set is

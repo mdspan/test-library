@@ -315,6 +315,10 @@ pub unsafe fn genuine_adjtime(
 /// the range an instant holds rather than anything libc imposes.
 pub const ADJTIME_SECONDS: i64 = i64::MAX / 1_000_000_000;
 
+/// The first whole second a set of the wall clock may not name. The kernel names no bound short
+/// of the range an instant holds, so the end of that range is the bound.
+pub const SET_SECONDS_CEILING: i64 = i64::MAX / 1_000_000_000;
+
 /// The order a set of the clock is checked in here.
 ///
 /// libSystem's `clock_settime` refuses any clock but the wall clock before it makes a call, and the

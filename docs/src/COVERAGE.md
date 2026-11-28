@@ -146,7 +146,9 @@ is wrong in more than one way, which error that is depends on the system:
 a program without privilege that passes a malformed time gets `EINVAL` on
 Linux and `EPERM` on FreeBSD and macOS, and FreeBSD answers `EPERM` even for
 a clock that cannot be set. On macOS, `adjtime` with no adjustment needs
-root, as it does without the library.
+root, as it does without the library. Linux sets the clock to no time from
+2232 on, and a set that names one gets `EINVAL`, as it does without the
+library.
 
 ## What Stays Real
 

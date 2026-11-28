@@ -10,6 +10,10 @@
    15.0 and has none below that. `coarse.available` says the same for the cheap wall clock, which
    macOS does not have.
 
+   `past_bound.available` says whether the kernel stops a set of the wall clock short of the range
+   a signed 64-bit count of nanoseconds holds, which Linux does. The call is not made where the
+   platform would take it, since it would then move the clock.
+
    A set of a clock no family holds goes to the kernel. Each such set is made twice: once through
    `clock_settime`, and once through `syscall()`, under a tag ending in `.kernel`, which reaches
    the kernel past libc and past the library alike. `kernel.available` says whether this platform
@@ -104,6 +108,10 @@ static void adjust(const char *tag, time_t seconds, long micros) {
 /* How far ahead of the instant asked for the last setter puts the clock, in seconds. */
 #define LAST_S 7200
 
+/* The first second Linux will not set the wall clock to: thirty years short of the last one a
+   signed 64-bit count of nanoseconds holds. */
+#define SET_BOUND_S (9223372036854775807LL / NS_PER_S - 30LL * 365 * 24 * 3600)
+
 int main(int argc, char **argv) {
     long long target = argc > 1 ? atoll(argv[1]) : 0;
     time_t seconds = (time_t)(target / NS_PER_S);
@@ -170,6 +178,13 @@ int main(int argc, char **argv) {
     set_clock("before_epoch", CLOCK_REALTIME, -1, 0);
     set_day("bad_micros", seconds, 1000000);
     adjust("bad_delta", (time_t)BAD_DELTA_S, 0);
+#ifdef __linux__
+    printf("past_bound.available=1\n");
+    set_clock("past_bound", CLOCK_REALTIME, (time_t)SET_BOUND_S, 0);
+    set_day("past_bound_day", (time_t)SET_BOUND_S, 0);
+#else
+    printf("past_bound.available=0\n");
+#endif
 
     /* Pointers the call cannot read, and the question a null delta asks. A clock that cannot be
        set is found before the pointer is. The null goes through a variable so the compiler leaves a

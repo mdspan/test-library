@@ -530,6 +530,13 @@ fn assert_the_malformed_calls_are_refused(report: &Report) {
     for tag in ["bad_nanos", "before_epoch", "bad_micros", "bad_delta"] {
         assert_refused(report, tag, malformed(PRIVILEGE_BEFORE_VALUE, privileged));
     }
+    // The first second the kernel will not set the wall clock to, where that comes before the last
+    // one an instant holds, through each call that names a second.
+    if report.nanos("past_bound.available") == 1 {
+        for tag in ["past_bound", "past_bound_day"] {
+            assert_refused(report, tag, malformed(PRIVILEGE_BEFORE_VALUE, privileged));
+        }
+    }
     // A pointer the call cannot read, and the question a null delta asks. Linux and macOS look at
     // the clock before the pointer and FreeBSD reads the pointer first; macOS asks for privilege
     // before it reads one. A null delta needs no privilege where it is a question, on Linux and

@@ -30,7 +30,7 @@ use crate::state;
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
 /// The first whole second a `timespec` may not name: past it the nanoseconds it stands for leave
-/// the range an instant holds. The kernel refuses the same bound.
+/// the range an instant holds.
 const SECONDS_CEILING: i64 = i64::MAX / Nanos::SECOND;
 
 /// Why a setter was refused, under the `errno` the kernel would have refused it with.
@@ -184,7 +184,7 @@ pub(crate) unsafe fn clock_settime(
     }
     // Safety: `tp` is non-null, so the caller's guarantee makes it valid for this read.
     let ts = unsafe { &*tp };
-    let Some(at) = whole(ts.tv_sec, ts.tv_nsec) else {
+    let Some(at) = settable(ts.tv_sec, ts.tv_nsec) else {
         let why = refusal(header, clock, Carried::Malformed);
         return report(Err(why.unwrap_or(Refused::Invalid)));
     };
@@ -339,7 +339,7 @@ fn instant_of(tv: &libc::timeval) -> Option<Nanos> {
     if !(0..MICROS_PER_SECOND).contains(&micros) {
         return None;
     }
-    whole(tv.tv_sec, micros.saturating_mul(1_000))
+    settable(tv.tv_sec, micros.saturating_mul(1_000))
 }
 
 /// The duration a `timeval` names as a signed delta, or `None` when the platform's own `adjtime`
@@ -357,6 +357,13 @@ fn duration_of(delta: &libc::timeval) -> Option<Nanos> {
     Some(Nanos(seconds.saturating_mul(Nanos::SECOND).saturating_add(
         (micros % MICROS_PER_SECOND).saturating_mul(1_000),
     )))
+}
+
+/// The instant a set of the wall clock names with `seconds` and `nanos`, or `None` when the kernel
+/// would refuse the pair: one [`whole`] refuses, or a second at or past the last the platform lets
+/// the wall clock be set to.
+fn settable(seconds: libc::time_t, nanos: i64) -> Option<Nanos> {
+    whole(seconds, nanos).filter(|_| seconds < platform::SET_SECONDS_CEILING)
 }
 
 /// The instant `seconds` and `nanos` name together, or `None` when the kernel would refuse the
@@ -407,6 +414,37 @@ mod tests {
                 (SECONDS_CEILING - 1) * Nanos::SECOND + Nanos::SECOND - 1
             ))
         );
+    }
+
+    #[test]
+    fn the_wall_clock_is_set_no_further_than_the_platform_sets_it() {
+        let ceiling = platform::SET_SECONDS_CEILING;
+        assert!(ceiling <= SECONDS_CEILING);
+        // The last second short of the bound, to its last microsecond and nanosecond.
+        assert_eq!(
+            instant_of(&timeval(ceiling - 1, MICROS_PER_SECOND - 1)),
+            Some(Nanos(
+                (ceiling - 1) * Nanos::SECOND + (MICROS_PER_SECOND - 1) * 1_000
+            ))
+        );
+        assert_eq!(
+            settable(ceiling - 1, Nanos::SECOND - 1),
+            Some(Nanos((ceiling - 1) * Nanos::SECOND + Nanos::SECOND - 1))
+        );
+        // And the bound itself, by either call that sets the wall clock.
+        assert_eq!(instant_of(&timeval(ceiling, 0)), None);
+        assert_eq!(settable(ceiling, 0), None);
+    }
+
+    /// Linux keeps thirty years between the wall clock and the end of its own count, so a set
+    /// stops at 2232, which a clock no family holds is not held to.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_refuses_a_set_of_the_wall_clock_from_2232_on() {
+        const BOUND: i64 = 8_277_292_036;
+        assert_eq!(platform::SET_SECONDS_CEILING, BOUND);
+        assert_eq!(settable(BOUND, 0), None);
+        assert_eq!(whole(BOUND, 0), Some(Nanos(BOUND * Nanos::SECOND)));
     }
 
     #[test]
