@@ -330,6 +330,39 @@ genuine! {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn sem_timedwait(sem: *mut libc::sem_t, abstime: *const libc::timespec) -> libc::c_int;
 
+    /// The genuine `pthread_mutex_clocklock`, which libc has only from glibc 2.30.
+    #[cfg(target_os = "linux")]
+    fn pthread_mutex_clocklock(
+        mutex: *mut libc::pthread_mutex_t,
+        clock: libc::clockid_t,
+        abstime: *const libc::timespec,
+    ) -> libc::c_int;
+
+    /// The genuine `pthread_rwlock_clockrdlock`, which libc has only from glibc 2.30.
+    #[cfg(target_os = "linux")]
+    fn pthread_rwlock_clockrdlock(
+        rwlock: *mut libc::pthread_rwlock_t,
+        clock: libc::clockid_t,
+        abstime: *const libc::timespec,
+    ) -> libc::c_int;
+
+    /// The genuine `pthread_rwlock_clockwrlock`, which arrived with the one above.
+    #[cfg(target_os = "linux")]
+    fn pthread_rwlock_clockwrlock(
+        rwlock: *mut libc::pthread_rwlock_t,
+        clock: libc::clockid_t,
+        abstime: *const libc::timespec,
+    ) -> libc::c_int;
+
+    /// The genuine `pthread_clockjoin_np`, which libc has only from glibc 2.31.
+    #[cfg(target_os = "linux")]
+    fn pthread_clockjoin_np(
+        thread: libc::pthread_t,
+        retval: *mut *mut c_void,
+        clock: libc::clockid_t,
+        abstime: *const libc::timespec,
+    ) -> libc::c_int;
+
     /// The genuine `sem_clockwait`, which libc has only from glibc 2.30.
     #[cfg(target_os = "linux")]
     fn sem_clockwait(

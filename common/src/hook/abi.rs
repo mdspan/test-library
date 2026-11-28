@@ -204,6 +204,14 @@ funcs! {
     MqTimedreceive = 222, "LIBTIMEWARP_FUNC_MQ_TIMEDRECEIVE";
     /// macOS `kevent64`.
     Kevent64 = 223, "LIBTIMEWARP_FUNC_KEVENT64";
+    /// `pthread_mutex_clocklock`.
+    PthreadMutexClocklock = 224, "LIBTIMEWARP_FUNC_PTHREAD_MUTEX_CLOCKLOCK";
+    /// `pthread_rwlock_clockrdlock`.
+    PthreadRwlockClockrdlock = 225, "LIBTIMEWARP_FUNC_PTHREAD_RWLOCK_CLOCKRDLOCK";
+    /// `pthread_rwlock_clockwrlock`.
+    PthreadRwlockClockwrlock = 226, "LIBTIMEWARP_FUNC_PTHREAD_RWLOCK_CLOCKWRLOCK";
+    /// `pthread_clockjoin_np`.
+    PthreadClockjoinNp = 227, "LIBTIMEWARP_FUNC_PTHREAD_CLOCKJOIN_NP";
 
     /// `setitimer`.
     Setitimer = 300, "LIBTIMEWARP_FUNC_SETITIMER";

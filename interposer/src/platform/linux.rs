@@ -526,6 +526,55 @@ pub(super) unsafe extern "C" fn pthread_timedjoin_np(
 /// # Safety
 /// Called by the program with libc's contract for this function.
 #[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn pthread_mutex_clocklock(
+    mutex: *mut libc::pthread_mutex_t,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::pthread_mutex_clocklock(mutex, clock, abstime) }
+}
+
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn pthread_rwlock_clockrdlock(
+    rwlock: *mut libc::pthread_rwlock_t,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::pthread_rwlock_clockrdlock(rwlock, clock, abstime) }
+}
+
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn pthread_rwlock_clockwrlock(
+    rwlock: *mut libc::pthread_rwlock_t,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::pthread_rwlock_clockwrlock(rwlock, clock, abstime) }
+}
+
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn pthread_clockjoin_np(
+    thread: libc::pthread_t,
+    retval: *mut *mut libc::c_void,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::pthread_clockjoin_np(thread, retval, clock, abstime) }
+}
+
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn sem_timedwait(
     sem: *mut libc::sem_t,
     abstime: *const libc::timespec,

@@ -1096,6 +1096,24 @@ pub(crate) unsafe fn pthread_mutex_timedlock(
     unsafe { genuine::pthread_mutex_timedlock(mutex, abstime) }.unwrap_or(libc::ENOSYS)
 }
 
+/// The same lock with the clock its deadline is read on named in the call.
+///
+/// # Safety
+/// As [`pthread_mutex_timedlock`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn pthread_mutex_clocklock(
+    mutex: *mut libc::pthread_mutex_t,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: `abstime` is the caller's, read only where it is non-null.
+    let converted = unsafe { absolute_deadline(Func::PthreadMutexClocklock, clock, abstime) };
+    let abstime = converted.as_ref().map_or(abstime, ptr::from_ref);
+    // Safety: the mutex is the caller's, passed on unchanged.
+    unsafe { genuine::pthread_mutex_clocklock(mutex, clock, abstime) }.unwrap_or(libc::ENOSYS)
+}
+
 /// # Safety
 /// The lock must be the caller's live one, and `abstime` null or valid for reads of a `timespec`.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1128,6 +1146,40 @@ pub(crate) unsafe fn pthread_rwlock_timedwrlock(
     unsafe { genuine::pthread_rwlock_timedwrlock(rwlock, abstime) }.unwrap_or(libc::ENOSYS)
 }
 
+/// The two timed locks above with the clock the deadline is read on named in the call.
+///
+/// # Safety
+/// As [`pthread_rwlock_timedrdlock`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn pthread_rwlock_clockrdlock(
+    rwlock: *mut libc::pthread_rwlock_t,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: `abstime` is the caller's, read only where it is non-null.
+    let converted = unsafe { absolute_deadline(Func::PthreadRwlockClockrdlock, clock, abstime) };
+    let abstime = converted.as_ref().map_or(abstime, ptr::from_ref);
+    // Safety: the lock is the caller's, passed on unchanged.
+    unsafe { genuine::pthread_rwlock_clockrdlock(rwlock, clock, abstime) }.unwrap_or(libc::ENOSYS)
+}
+
+/// # Safety
+/// As [`pthread_rwlock_timedrdlock`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn pthread_rwlock_clockwrlock(
+    rwlock: *mut libc::pthread_rwlock_t,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: `abstime` is the caller's, read only where it is non-null.
+    let converted = unsafe { absolute_deadline(Func::PthreadRwlockClockwrlock, clock, abstime) };
+    let abstime = converted.as_ref().map_or(abstime, ptr::from_ref);
+    // Safety: the lock is the caller's, passed on unchanged.
+    unsafe { genuine::pthread_rwlock_clockwrlock(rwlock, clock, abstime) }.unwrap_or(libc::ENOSYS)
+}
+
 /// # Safety
 /// `retval` must be null or valid for writes of a pointer, and `abstime` null or valid for reads
 /// of a `timespec`.
@@ -1144,6 +1196,25 @@ pub(crate) unsafe fn pthread_timedjoin_np(
     let abstime = converted.as_ref().map_or(abstime, ptr::from_ref);
     // Safety: the thread and the slot for its answer are the caller's, passed on unchanged.
     unsafe { genuine::pthread_timedjoin_np(thread, retval, abstime) }.unwrap_or(libc::ENOSYS)
+}
+
+/// The same join with the clock its deadline is read on named in the call.
+///
+/// # Safety
+/// As [`pthread_timedjoin_np`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn pthread_clockjoin_np(
+    thread: libc::pthread_t,
+    retval: *mut *mut std::ffi::c_void,
+    clock: libc::clockid_t,
+    abstime: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: `abstime` is the caller's, read only where it is non-null.
+    let converted = unsafe { absolute_deadline(Func::PthreadClockjoinNp, clock, abstime) };
+    let abstime = converted.as_ref().map_or(abstime, ptr::from_ref);
+    // Safety: the thread and the slot for its answer are the caller's, passed on unchanged.
+    unsafe { genuine::pthread_clockjoin_np(thread, retval, clock, abstime) }.unwrap_or(libc::ENOSYS)
 }
 
 /// The same, where libthr turns the deadline into a timeout itself, by subtracting what

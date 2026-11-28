@@ -38,7 +38,7 @@ ticks, which follows the Monotonic family.
 | sleeps | macOS | `mach_wait_until` |
 | timeouts | all | `poll`, `select`, `pselect`, `pthread_cond_timedwait`, `aio_suspend` |
 | timeouts | Linux, FreeBSD | `ppoll`, `pthread_mutex_timedlock`, `sem_timedwait`, `sigtimedwait`, `pthread_rwlock_timedrdlock`, `pthread_rwlock_timedwrlock`, `pthread_timedjoin_np`, `recvmmsg`, `cnd_timedwait`, `mtx_timedlock`, `mq_timedsend`, `mq_timedreceive` |
-| timeouts | Linux | `epoll_wait`, `epoll_pwait`, `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait` |
+| timeouts | Linux | `epoll_wait`, `epoll_pwait`, `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait`, `pthread_mutex_clocklock`, `pthread_rwlock_clockrdlock`, `pthread_rwlock_clockwrlock`, `pthread_clockjoin_np` |
 | timeouts | FreeBSD, macOS | `kevent`, and on macOS `kevent64` |
 | timers | all | `setitimer`, `getitimer`, `alarm` |
 | timers | Linux, FreeBSD | `timer_settime`, `timer_gettime` |
@@ -52,8 +52,9 @@ Each wait follows the family of the clock it measures:
 
 - `nanosleep`, `poll`, `select`, `epoll`, `kevent`, and `mach_wait_until`
   follow Monotonic.
-- `clock_nanosleep`, `timer_settime`, timerfds, and condition variables
-  follow the clock they were given.
+- `clock_nanosleep`, `timer_settime`, timerfds, condition variables, and
+  the calls with `clock` in their name, such as `sem_clockwait` and
+  `pthread_mutex_clocklock`, follow the clock they were given.
 - `sem_timedwait` and `alarm` follow Realtime.
 - `setitimer` follows Realtime for `ITIMER_REAL`, and Cpu for the other
   two.

@@ -63,10 +63,14 @@ const MONOTONIC_WAITS: &[&str] = &[
     "pthread_cond_timedwait_monotonic",
     "pthread_cond_clockwait",
     "sem_clockwait",
+    "pthread_mutex_clocklock",
+    "pthread_rwlock_clockrdlock",
+    "pthread_rwlock_clockwrlock",
+    "pthread_clockjoin_np",
 ];
 
-/// The same for FreeBSD, which has no `epoll`, no `clockwait` pair and no call by number, and
-/// answers a set of events with `kevent` instead.
+/// The same for FreeBSD, which has no `epoll`, no `clockwait` pair, no lock or join that names its
+/// clock and no call by number, and answers a set of events with `kevent` instead.
 #[cfg(target_os = "freebsd")]
 const MONOTONIC_WAITS: &[&str] = &[
     "nanosleep",
@@ -175,11 +179,14 @@ fn assert_blocked(report: &Report, key: &str, expected: i64) {
 
 /// How many of the waits above a run may find missing.
 ///
-/// On Linux `epoll_pwait2`, `sem_clockwait` and `pthread_cond_clockwait`, each on a kernel or a
-/// libc older than the suite runs on. On FreeBSD the two timed message queues, which need the
-/// `mqueuefs` module loaded, and the asynchronous read, which a kernel may have turned off. On
-/// macOS the asynchronous read alone, for the same reason.
-#[cfg(not(target_os = "macos"))]
+/// On Linux `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait` and the three locks and the
+/// join that name their clock, each on a kernel or a libc older than the suite runs on. On FreeBSD
+/// the two timed message queues, which need the `mqueuefs` module loaded, and the asynchronous
+/// read, which a kernel may have turned off. On macOS the asynchronous read alone, for the same
+/// reason.
+#[cfg(target_os = "linux")]
+const MAY_BE_MISSING: usize = 7;
+#[cfg(target_os = "freebsd")]
 const MAY_BE_MISSING: usize = 3;
 #[cfg(target_os = "macos")]
 const MAY_BE_MISSING: usize = 1;
@@ -582,6 +589,10 @@ fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
         ("epoll_pwait2", 206, monotonic),
         ("pthread_cond_clockwait", 209, monotonic),
         ("sem_clockwait", 215, monotonic),
+        ("pthread_mutex_clocklock", 224, monotonic),
+        ("pthread_rwlock_clockrdlock", 225, monotonic),
+        ("pthread_rwlock_clockwrlock", 226, monotonic),
+        ("pthread_clockjoin_np", 227, monotonic),
     ]
 }
 

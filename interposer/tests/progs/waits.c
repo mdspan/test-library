@@ -1,7 +1,8 @@
 /* Every sleep and every timeout the library takes over, each asked to wait one fake duration and
    each measured against the genuine clock it actually blocked in.
 
-   The groups differ by platform: `epoll` and the two `clockwait` calls are Linux's, `kevent` is
+   The groups differ by platform: `epoll`, the two `clockwait` calls and the locks and the join
+   that name their clock are Linux's, `kevent` is
    the BSDs' and its wider form macOS's, and a call by number is Linux's way of asking for one.
    macOS has none of the timed locks, timed semaphores, message queues or C11 threads calls, and no
    way to build a condition variable on a clock other than the wall clock. A wait a platform does
@@ -482,6 +483,28 @@ static void *holder(void *arg) {
     return NULL;
 }
 
+#ifdef __linux__
+/* A deadline on the monotonic clock, taken as the measurement of the wait it is for starts. An
+   argument of the wait itself, so nothing runs between the two. */
+static const struct timespec *monotonic_deadline(void) {
+    static struct timespec deadline;
+
+    deadline = deadline_on(CLOCK_MONOTONIC);
+    begin();
+    return &deadline;
+}
+
+/* What a wait that names its clock answered: the wait itself, or that this libc has no such call,
+   which the library answers for it. */
+static void clocked(const char *key, int rc) {
+    if (rc == ENOSYS) {
+        skipped(key);
+    } else {
+        done(key, base_ns, rc);
+    }
+}
+#endif
+
 static void timed_locks(void) {
     pthread_t thread;
     struct timespec deadline;
@@ -495,6 +518,12 @@ static void timed_locks(void) {
         skipped("pthread_rwlock_timedwrlock");
         skipped("pthread_timedjoin_np");
         skipped("mtx_timedlock");
+#ifdef __linux__
+        skipped("pthread_mutex_clocklock");
+        skipped("pthread_rwlock_clockrdlock");
+        skipped("pthread_rwlock_clockwrlock");
+        skipped("pthread_clockjoin_np");
+#endif
         return;
     }
     sem_wait(&holder_ready);
@@ -521,6 +550,19 @@ static void timed_locks(void) {
     deadline = deadline_on(CLOCK_REALTIME);
     begin();
     done("pthread_timedjoin_np", base_ns, pthread_timedjoin_np(thread, NULL, &deadline));
+
+#ifdef __linux__
+    /* The same four waits with the clock the deadline is read on named in the call, each on the
+       monotonic clock, which the four above have no way to name. */
+    clocked("pthread_mutex_clocklock",
+            pthread_mutex_clocklock(&held_mutex, CLOCK_MONOTONIC, monotonic_deadline()));
+    clocked("pthread_rwlock_clockrdlock",
+            pthread_rwlock_clockrdlock(&held_rwlock, CLOCK_MONOTONIC, monotonic_deadline()));
+    clocked("pthread_rwlock_clockwrlock",
+            pthread_rwlock_clockwrlock(&held_rwlock, CLOCK_MONOTONIC, monotonic_deadline()));
+    clocked("pthread_clockjoin_np",
+            pthread_clockjoin_np(thread, NULL, CLOCK_MONOTONIC, monotonic_deadline()));
+#endif
 
     sem_post(&holder_release);
     pthread_join(thread, NULL);
