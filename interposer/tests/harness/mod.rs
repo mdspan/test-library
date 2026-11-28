@@ -384,6 +384,24 @@ pub(crate) fn arena_words(session: &common::session::Session, count: usize) -> V
         .collect()
 }
 
+/// Which functions carried a wall-clock reading to `program`, run with `args` under the
+/// `wall_funcs` hook: bit N of the answer is set for the function the ABI numbers N.
+pub(crate) fn wall_clock_funcs(program: &Path, args: &[&str]) -> i64 {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = hook_library("wall_funcs");
+    let mut run = Run::new(program)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_HOOK", format!("{}@4096", hook.display()));
+    for arg in args {
+        run = run.arg(*arg);
+    }
+    run.run();
+    arena_words(&only_session(dir.path()), 1)
+        .first()
+        .copied()
+        .expect("the arena holds the word the hook keeps")
+}
+
 /// What the `clock_group` hook recorded: one triple per call, in the order they arrived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Seen {

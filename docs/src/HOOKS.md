@@ -84,7 +84,7 @@ the error is logged and the programs run on real time.
 
 | Field | Meaning |
 | --- | --- |
-| `func` | Which function the program called, from `enum libtimewarp_func`: `LIBTIMEWARP_FUNC_CLOCK_GETTIME`, `LIBTIMEWARP_FUNC_NANOSLEEP`, `LIBTIMEWARP_FUNC_STAT`, and so on. Aliases report the name they alias. |
+| `func` | Which function the program called, from `enum libtimewarp_func`: `LIBTIMEWARP_FUNC_CLOCK_GETTIME`, `LIBTIMEWARP_FUNC_NANOSLEEP`, `LIBTIMEWARP_FUNC_STAT`, and so on. Aliases report the name they alias. A clock the Go runtime reads for itself arrives as `LIBTIMEWARP_FUNC_CLOCK_GETTIME`. |
 | `kind` | Which of the four conversions below this is. |
 | `clock` | The clock id being read or waited on. Calls that name no clock carry `CLOCK_REALTIME`. |
 | `value` | The number to convert, in nanoseconds. |

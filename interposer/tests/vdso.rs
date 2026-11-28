@@ -28,6 +28,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use common::hook::Func;
 use common::platform::{clock, genuine_nanos};
 use common::time::{Family, Nanos};
 use controller::Controller;
@@ -432,6 +433,19 @@ fn a_go_sleep_under_a_slow_clock_converges_on_the_instant_it_promised() {
 // A Go runtime built without cgo keeps its goroutine pointer in x28 on aarch64, and its signal
 // handler takes the pointer from there. These programs read the clock while the process signals
 // itself without pause, so signals land in the middle of reads through the synthetic vDSO.
+
+#[test]
+fn a_go_wall_clock_read_reaches_a_hook_as_the_clock_gettime_it_makes() {
+    let Some(program) = harness::go_program("go_clocks") else {
+        return;
+    };
+    // The runtime reads the wall clock through the object's `clock_gettime` entry, and through
+    // nothing else.
+    assert_eq!(
+        harness::wall_clock_funcs(&program, &["now"]),
+        1 << (Func::ClockGettime as u32),
+    );
+}
 
 /// How many wall-clock reads a signalled program makes: each is two calls through an entry.
 const SIGNALLED_READS: &str = "20000";

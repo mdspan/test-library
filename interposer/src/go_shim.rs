@@ -135,11 +135,14 @@ unsafe extern "C" fn tw_go_fallback_nanotime(out: *mut i64) {
 /// `runtime.fallback_walltime` would have filled. Always writes both, for the reason
 /// [`tw_go_fallback_nanotime`] always writes.
 ///
+/// The routine it stands in for makes the `clock_gettime` system call, as the nanotime one does,
+/// so that is the function a hook hears of for both.
+///
 /// # Safety
 /// `seconds` and `nanos` must be valid for writes of an `i64` and an `i32`: the Go caller's
 /// walltime result slots.
 unsafe extern "C" fn tw_go_fallback_walltime(seconds: *mut i64, nanos: *mut i32) {
-    let ts = interpose::reading(Func::Gettimeofday, clock::REALTIME)
+    let ts = interpose::reading(Func::ClockGettime, clock::REALTIME)
         .unwrap_or(Nanos::ZERO)
         .to_timespec();
     // Safety: the caller guarantees `seconds`.

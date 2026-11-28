@@ -33,6 +33,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use common::hook::Func;
 use common::platform::{clock, genuine_nanos};
 use common::session::layout::Keeper;
 use common::time::{Family, Nanos};
@@ -173,6 +174,27 @@ fn a_hook_runs_with_the_emulation_on_under_a_go_reader() {
 
     // The runtime's wall clock reached the hook through the fallback and read the arena instant.
     assert_eq!(report.nanos("go.now"), ARENA_NS);
+}
+
+#[test]
+fn a_go_wall_clock_read_reaches_a_hook_as_the_clock_gettime_it_makes() {
+    let Some(program) = harness::go_program("go_clocks") else {
+        return;
+    };
+    let seen = harness::wall_clock_funcs(&program, &["now"]);
+
+    // The fallback routine the runtime reads the wall clock with makes the `clock_gettime` system
+    // call, which is what the same read arrives as on Linux, through the vDSO.
+    assert_ne!(
+        seen & (1 << (Func::ClockGettime as u32)),
+        0,
+        "no wall-clock read arrived as clock_gettime: {seen:#b}"
+    );
+    assert_eq!(
+        seen & (1 << (Func::Gettimeofday as u32)),
+        0,
+        "a wall-clock read arrived as gettimeofday: {seen:#b}"
+    );
 }
 
 #[test]
