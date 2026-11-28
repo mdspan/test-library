@@ -201,8 +201,19 @@ pub(super) unsafe extern "C" fn syscall(
         return libc::c_long::from(result);
     }
     if number == libc::SYS_gettimeofday {
-        // Safety: the program passes this number a `timeval` and a `timezone`.
-        let result = unsafe { interpose::gettimeofday(as_ptr(arg0), as_ptr(arg1)) };
+        if arg1 != 0 {
+            // The timezone this number answers is the kernel's own, whatever libc's function of
+            // the same name makes of the argument, so the kernel writes it: with no `timeval` to
+            // fill, the call writes nothing else.
+            // Safety: a null `timeval` is one the kernel skips, and the `timezone` is the
+            // program's, passed on unchanged.
+            let refused = unsafe { genuine_syscall(libc::SYS_gettimeofday, [0, arg1, 0, 0, 0, 0]) };
+            if refused != 0 {
+                return refused;
+            }
+        }
+        // Safety: the program passes this number a `timeval`.
+        let result = unsafe { interpose::gettimeofday(as_ptr(arg0), std::ptr::null_mut()) };
         return libc::c_long::from(result);
     }
     if SYS_TIME == Some(number) {

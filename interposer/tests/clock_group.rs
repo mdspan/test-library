@@ -129,6 +129,12 @@ fn gettimeofday_leaves_in_the_timezone_what_the_platform_leaves_there() {
     for key in ["rc", "minuteswest", "dsttime"] {
         assert_eq!(faked.get(key), genuine.get(key), "{key}");
     }
+    // The same call by number is the kernel's to answer, which writes its own timezone.
+    if genuine.nanos("sys.available") == 1 {
+        for key in ["sys.rc", "sys.minuteswest", "sys.dsttime"] {
+            assert_eq!(faked.get(key), genuine.get(key), "{key}");
+        }
+    }
 }
 
 /// The bases `time_bases` names, by the key it reports each under.
