@@ -33,11 +33,12 @@ const UNWALKED: &[&str] = &[
     "core::panicking::",
 ];
 
-/// The functions of other objects the read path may call outside a held stretch. Both are leaves
-/// that keep to the scratch registers in every libc: one adds the thread pointer to an offset, and
-/// is reached only when the kernel refuses a clock; the other reads the auxiliary vector, for the
-/// lookup of the kernel's vDSO that the constructor makes before any entry exists.
-const FOREIGN: &[&str] = &["__errno_location", "getauxval"];
+/// The one function of another object the read path may call outside a held stretch: a leaf that
+/// keeps to the scratch registers in every libc, which reads the auxiliary vector for the lookup
+/// of the kernel's vDSO that the constructor makes before any entry exists. `__errno_location` is
+/// not among them: an entry answers a refusal in its return, on a thread that may have no `errno`
+/// of libc's to find.
+const FOREIGN: &[&str] = &["getauxval"];
 
 /// The branches that can leave a function for the start of another.
 const BRANCHES: &[&str] = &["bl", "b", "cbz", "cbnz", "tbz", "tbnz"];
