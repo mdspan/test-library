@@ -108,6 +108,29 @@ fn assert_close(what: &str, value: i64, wanted: i64, percent: i64, floor: i64) {
     );
 }
 
+#[test]
+fn gettimeofday_leaves_in_the_timezone_what_the_platform_leaves_there() {
+    let dir = tempfile::tempdir().unwrap();
+    // A zone five hours west of Greenwich the whole year round, named by rule so that no zone file
+    // has to be there to read: what libSystem answers the argument from.
+    let zone = ("TZ", "EST5");
+    let genuine = Run::new(harness::program_with("day_zone", &[]))
+        .without_library()
+        .env(zone.0, zone.1)
+        .run();
+    let faked = Run::new(harness::program_with("day_zone", &[]))
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .env(zone.0, zone.1)
+        .run();
+
+    // glibc and FreeBSD zero the argument, musl leaves it as the program wrote it, and libSystem
+    // fills in the local zone.
+    for key in ["rc", "minuteswest", "dsttime"] {
+        assert_eq!(faked.get(key), genuine.get(key), "{key}");
+    }
+}
+
 /// The bases `time_bases` names, by the key it reports each under.
 const TIME_BASES: &[&str] = &["utc", "monotonic", "active", "thread_active", "unknown"];
 

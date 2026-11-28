@@ -17,6 +17,9 @@ the groups.
 A function that names no clock, `time` or `gettimeofday` for instance, reads
 the wall clock. Each clock follows its [family](CLOCKS.md).
 
+The timezone `gettimeofday` can be handed is not faked: it comes back as
+the system leaves it without the library.
+
 `timespec_get` reads the wall clock for `TIME_UTC`. Where the C library has
 the other bases of C23, `TIME_MONOTONIC` on FreeBSD 14 and glibc 2.43 and
 the two CPU-time bases on that glibc, each reads the clock it stands for.

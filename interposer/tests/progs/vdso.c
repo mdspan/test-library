@@ -9,7 +9,8 @@
    With no arguments it reports one reading through each entry, and one of each through libc beside
    it, so a case can compare the two. `vdso.refused` is what the object's `clock_gettime` answers
    for a clock no kernel knows, and `vdso.refused.errno` what `errno`, zero before the call, holds
-   after it. With arguments it is argv[1] a wall-clock value in nanoseconds
+   after it. `vdso.zone` is what its `gettimeofday` answers when it is handed a timezone as well,
+   and `vdso.zone.minuteswest` and `vdso.zone.dsttime` what that timezone then holds. With arguments it is argv[1] a wall-clock value in nanoseconds
    to stop at and argv[2] the most iterations to spend reaching it, printing both readings each
    time, so a controller changing the session underneath can be watched from outside. */
 #define _GNU_SOURCE
@@ -228,6 +229,14 @@ static void report_vdso(const struct vdso *v) {
     if (read_day && read_day(&tv, NULL) == 0) {
         printf("vdso.gettimeofday=%lld\n",
                (long long)tv.tv_sec * NS_PER_S + (long long)tv.tv_usec * 1000LL);
+    }
+    if (read_day) {
+        /* Two values no zone has, so an entry that leaves the timezone alone shows as one. */
+        struct timezone tz = {12345, 678};
+
+        printf("vdso.zone=%ld\n", read_day(&tv, &tz));
+        printf("vdso.zone.minuteswest=%d\n", tz.tz_minuteswest);
+        printf("vdso.zone.dsttime=%d\n", tz.tz_dsttime);
     }
     if (read_seconds) {
         seconds = read_seconds(NULL);

@@ -15,9 +15,7 @@ use common::session::{clock_now, cpu_scaled};
 use common::time::Nanos;
 use common::time::ticks;
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-use crate::genuine;
-use crate::state;
+use crate::{genuine, state};
 
 /// The base C11 gives `timespec_get` for the wall clock, and the one every libc defines.
 const TIME_UTC: libc::c_int = 1;
@@ -204,15 +202,44 @@ pub(crate) unsafe fn gettimeofday(tv: *mut libc::timeval, tz: *mut libc::c_void)
     let Some(now) = reading_or_errno(Func::Gettimeofday, clock::REALTIME) else {
         return -1;
     };
+    if !tz.is_null() {
+        // Safety: `tz` is non-null and the caller's, under the contract it came with.
+        let answered = unsafe { timezone(tz) };
+        if answered != 0 {
+            return answered;
+        }
+    }
     if !tv.is_null() {
         // Safety: `tv` is non-null, so the caller's guarantee makes it valid for this write.
         unsafe { *tv = now.to_timeval() };
     }
-    // The timezone argument is obsolete and the kernel zeroes it; so do we.
-    if !tz.is_null() {
-        // Safety: `tz` is non-null and names a `timezone`, which is plain data.
-        unsafe { std::ptr::write_bytes(tz.cast::<u8>(), 0, size_of::<libc::timezone>()) };
+    0
+}
+
+/// Has the platform's own `gettimeofday` answer the obsolete timezone a program handed ours, and
+/// answers what that call did.
+///
+/// No session keeps a timezone, and what a libc leaves in the argument is its own affair: glibc
+/// and FreeBSD's kernel zero it, musl leaves it as it found it, and libSystem works the local
+/// zone's offset out of the zone's rules. The genuine reading that comes with it goes unused.
+///
+/// # Safety
+/// `tz` must be non-null and valid for writes of a `timezone`.
+#[inline]
+unsafe fn timezone(tz: *mut libc::c_void) -> libc::c_int {
+    let mut unused = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    // Safety: `unused` is a live buffer, and `tz` is the caller's, passed on unchanged.
+    if let Some(answered) = unsafe { genuine::gettimeofday(&raw mut unused, tz) } {
+        return answered;
     }
+    // A libc with no call of its own has nothing to say about the zone, so both of the two `int`s
+    // a `timezone` is read zero. The libc crate declares the struct with no fields, which is why
+    // its shape is spelled here.
+    // Safety: `tz` is non-null and the caller guarantees it for a write of a `timezone`.
+    unsafe { tz.cast::<[libc::c_int; 2]>().write_unaligned([0, 0]) };
     0
 }
 

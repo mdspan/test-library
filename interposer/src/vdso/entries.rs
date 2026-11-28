@@ -67,14 +67,19 @@ pub(super) unsafe extern "C" fn gettimeofday(
         // Safety: both pointers are the caller's, passed on unchanged.
         return unsafe { kernel_gettimeofday(tv, tz) };
     };
+    if !tz.is_null() {
+        // The timezone is the kernel's own to answer: no session keeps one. With no `timeval` to
+        // fill, the call writes the timezone and nothing else.
+        // Safety: a null `tv` is one the kernel skips, and `tz` is the caller's, passed on
+        // unchanged.
+        let refused = unsafe { kernel_gettimeofday(std::ptr::null_mut(), tz) };
+        if refused != 0 {
+            return refused;
+        }
+    }
     if !tv.is_null() {
         // Safety: `tv` is non-null, so the caller's guarantee makes it valid for this write.
         unsafe { *tv = now.to_timeval() };
-    }
-    // The timezone argument is obsolete and the kernel zeroes it; so do we.
-    if !tz.is_null() {
-        // Safety: `tz` is non-null and names a `timezone`, which is plain data.
-        unsafe { std::ptr::write_bytes(tz.cast::<u8>(), 0, size_of::<libc::timezone>()) };
     }
     0
 }

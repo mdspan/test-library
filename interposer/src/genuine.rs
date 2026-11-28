@@ -26,7 +26,6 @@
 //! names it with a `cfg_attr` setting the import's `link_name`. Which spellings the image actually
 //! exports is a question for the build rather than an assumption; `build.rs` asks the linker.
 
-#[cfg(not(target_os = "macos"))]
 use std::ffi::c_void;
 #[cfg(not(target_os = "macos"))]
 use std::ptr::{self, NonNull};
@@ -137,6 +136,10 @@ fn resolve(slot: &AtomicPtr<c_void>, name: &[u8]) -> Option<NonNull<c_void>> {
 }
 
 genuine! {
+    /// The genuine `gettimeofday`, which is asked for the one thing ours has no answer of its own
+    /// for: the obsolete timezone, which each libc fills, zeroes or leaves alone in its own way.
+    fn gettimeofday(tv: *mut libc::timeval, tz: *mut c_void) -> libc::c_int;
+
     /// The genuine `nanosleep`, which every relative sleep of ours blocks in.
     fn nanosleep(req: *const libc::timespec, rem: *mut libc::timespec) -> libc::c_int;
 
@@ -378,11 +381,11 @@ genuine! {
     #[cfg(darwin_kevent_qos)]
     fn kevent_qos(
         kq: libc::c_int,
-        changelist: *const std::ffi::c_void,
+        changelist: *const c_void,
         nchanges: libc::c_int,
-        eventlist: *mut std::ffi::c_void,
+        eventlist: *mut c_void,
         nevents: libc::c_int,
-        data_out: *mut std::ffi::c_void,
+        data_out: *mut c_void,
         data_available: *mut libc::size_t,
         flags: libc::c_uint,
     ) -> libc::c_int;

@@ -127,6 +127,22 @@ fn the_entries_that_pass_through_answer_what_the_kernel_answers() {
 }
 
 #[test]
+fn the_gettimeofday_entry_leaves_in_the_timezone_what_the_kernel_leaves_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = Run::prog("vdso").without_library().run();
+    let faked = Run::prog("vdso")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .run();
+
+    assert_eq!(faked.get("vdso.kernels_own"), "0");
+    // The kernel keeps a timezone of its own, which no session fakes, and writes it out.
+    for key in ["vdso.zone", "vdso.zone.minuteswest", "vdso.zone.dsttime"] {
+        assert_eq!(faked.get(key), genuine.get(key), "{key}");
+    }
+}
+
+#[test]
 fn an_entry_refuses_a_clock_in_its_answer_and_leaves_errno_alone() {
     let genuine = Run::prog("vdso").without_library().run();
     let refused = (-i64::from(libc::EINVAL)).to_string();
