@@ -11,8 +11,9 @@
    macOS does not have.
 
    `past_bound.available` says whether the kernel stops a set of the wall clock short of the range
-   a signed 64-bit count of nanoseconds holds, which Linux does. The call is not made where the
-   platform would take it, since it would then move the clock.
+   a signed 64-bit count of nanoseconds holds, which Linux does, and `both.available` whether libc
+   refuses a time and a timezone handed to `settimeofday` together, which glibc has since 2.31.
+   Neither call is made where the platform would take it, since it would then move the clock.
 
    A set of a clock no family holds goes to the kernel. Each such set is made twice: once through
    `clock_settime`, and once through `syscall()`, under a tag ending in `.kernel`, which reaches
@@ -82,6 +83,18 @@ static void set_day(const char *tag, time_t seconds, long micros) {
     tv.tv_usec = micros;
     errno = 0;
     answered(tag, settimeofday(&tv, NULL));
+}
+
+/* A time and a timezone in one call. */
+static void set_day_and_zone(const char *tag, time_t seconds) {
+    struct timeval tv;
+    struct timezone tz;
+    tv.tv_sec = seconds;
+    tv.tv_usec = 0;
+    tz.tz_minuteswest = 0;
+    tz.tz_dsttime = 0;
+    errno = 0;
+    answered(tag, settimeofday(&tv, &tz));
 }
 
 static void adjust(const char *tag, time_t seconds, long micros) {
@@ -184,6 +197,12 @@ int main(int argc, char **argv) {
     set_day("past_bound_day", (time_t)SET_BOUND_S, 0);
 #else
     printf("past_bound.available=0\n");
+#endif
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 31))
+    printf("both.available=1\n");
+    set_day_and_zone("both", seconds);
+#else
+    printf("both.available=0\n");
 #endif
 
     /* Pointers the call cannot read, and the question a null delta asks. A clock that cannot be

@@ -141,6 +141,11 @@ pub(crate) unsafe fn settimeofday(
     tv: *const libc::timeval,
     tz: *const libc::c_void,
 ) -> libc::c_int {
+    if !tv.is_null() && !tz.is_null() && platform::settimeofday_takes_one() {
+        // libc's own refusal, made before it asks the kernel anything, so it comes first whatever
+        // else is wrong with the call and whether or not there is a session.
+        return report(Err(Refused::Invalid));
+    }
     let Some(header) = state::session() else {
         // Safety: both pointers are the caller's, passed on unchanged.
         return unsafe { platform::genuine_settimeofday(tv, tz) };

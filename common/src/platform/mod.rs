@@ -17,6 +17,7 @@
 //! | `ADJTIME_NULL_ASKS` | Whether `adjtime` with no delta is a question that needs no privilege. |
 //! | `ADJTIME_SECONDS` | The widest delta the platform's own `adjtime` takes before it refuses. |
 //! | `SET_SECONDS_CEILING` | The first whole second a set of the wall clock may not name. |
+//! | `settimeofday_takes_one` | Whether libc's `settimeofday` refuses a time and a timezone handed to it together, as glibc has since 2.31. |
 //! | `CLOCKS_PER_SEC` | The units `clock` answers in, which the platform's headers fix. |
 //! | `set_errno` | Sets this thread's `errno`, which is how a refused call reports itself. |
 //! | `thread_id` | The id the kernel gives the calling thread, taking no thread-local storage to answer. |

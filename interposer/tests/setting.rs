@@ -519,6 +519,20 @@ const fn malformed(privilege_first: bool, privileged: bool) -> libc::c_int {
 /// Every malformed call, with the errno it is refused with, which depends on the order the kernel
 /// checks a set in and, through that, on whether this run may set the clock.
 fn assert_the_malformed_calls_are_refused(report: &Report) {
+    assert_the_kernel_refuses_the_malformed_calls(report);
+    assert_libc_refuses_a_time_with_a_timezone(report);
+}
+
+/// The one call libc refuses itself, before the kernel hears of it and so whatever the caller
+/// holds: a time and a timezone handed to `settimeofday` together, on a glibc that takes one.
+fn assert_libc_refuses_a_time_with_a_timezone(report: &Report) {
+    if report.nanos("both.available") == 1 {
+        assert_refused(report, "both", libc::EINVAL);
+    }
+}
+
+/// The malformed calls the kernel is the one to refuse.
+fn assert_the_kernel_refuses_the_malformed_calls(report: &Report) {
     let privileged = allowed(report);
     // A clock the kernel keeps but will not set, and one it has never heard of. A platform with no
     // TAI clock has no such id to name, which the target says rather than passing quietly.
@@ -700,6 +714,7 @@ fn an_excluded_command_reaches_the_genuine_setters() {
             "a filter on this machine answers a set of the clock before the kernel reads it",
             "the check of how the kernel refuses a malformed set from an excluded command",
         );
+        assert_libc_refuses_a_time_with_a_timezone(&report);
     }
     assert_passed_through(&report);
     for tag in ["clock_settime", "adjtime", "settimeofday", "probe"] {

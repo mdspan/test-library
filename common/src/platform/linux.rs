@@ -621,6 +621,39 @@ pub const ADJTIME_SECONDS: i64 = libc::c_int::MAX as i64 / 1_000_000 - 2;
 /// past that count.
 pub const SET_SECONDS_CEILING: i64 = i64::MAX / 1_000_000_000 - 30 * 365 * 24 * 3600;
 
+/// Whether libc's `settimeofday` refuses a time and a timezone handed to it together.
+///
+/// glibc has since 2.31, with `EINVAL` and before it calls the kernel, which takes the pair. musl
+/// drops the timezone and sets the time.
+#[must_use]
+pub fn settimeofday_takes_one() -> bool {
+    #[cfg(target_env = "gnu")]
+    {
+        // Safety: the function takes nothing and reads nothing of the caller's.
+        let version = unsafe { libc::gnu_get_libc_version() };
+        // Safety: glibc answers a NUL-terminated string that lives as long as it does.
+        let version = unsafe { std::ffi::CStr::from_ptr(version) };
+        glibc_is_at_least(version.to_bytes(), [2, 31])
+    }
+    #[cfg(not(target_env = "gnu"))]
+    false
+}
+
+/// Whether `version`, as `gnu_get_libc_version` spells one, is `least` or a later release. A
+/// spelling that is no pair of numbers is none.
+#[cfg(any(target_env = "gnu", test))]
+fn glibc_is_at_least(version: &[u8], least: [u32; 2]) -> bool {
+    let mut numbers = version.split(|&byte| byte == b'.').map(|part| {
+        std::str::from_utf8(part)
+            .ok()
+            .and_then(|digits| digits.parse::<u32>().ok())
+    });
+    let (Some(Some(major)), Some(Some(minor))) = (numbers.next(), numbers.next()) else {
+        return false;
+    };
+    [major, minor] >= least
+}
+
 /// The order the kernel checks a set of the clock in.
 ///
 /// The clock id, then the pointer, then the value, and only then the capability. A malformed set is
@@ -726,6 +759,21 @@ mod tests {
         };
         assert_eq!(read, 0);
         Nanos::from_timespec(&ts)
+    }
+
+    #[test]
+    fn a_glibc_release_is_measured_by_its_two_numbers() {
+        assert!(glibc_is_at_least(b"2.31", [2, 31]));
+        assert!(glibc_is_at_least(b"2.41", [2, 31]));
+        assert!(glibc_is_at_least(b"3.0", [2, 31]));
+        assert!(!glibc_is_at_least(b"2.30", [2, 31]));
+        assert!(!glibc_is_at_least(b"2.9", [2, 31]));
+        // A point release counts as the release it is a point of.
+        assert!(glibc_is_at_least(b"2.31.1", [2, 31]));
+        // A spelling that is no pair of numbers measures as no release at all.
+        assert!(!glibc_is_at_least(b"", [2, 31]));
+        assert!(!glibc_is_at_least(b"2", [2, 31]));
+        assert!(!glibc_is_at_least(b"two.31", [2, 31]));
     }
 
     /// The signals this thread holds back, as the kernel's own eight-byte set.

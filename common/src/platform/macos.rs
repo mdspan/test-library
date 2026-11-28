@@ -319,6 +319,13 @@ pub const ADJTIME_SECONDS: i64 = i64::MAX / 1_000_000_000;
 /// of the range an instant holds, so the end of that range is the bound.
 pub const SET_SECONDS_CEILING: i64 = i64::MAX / 1_000_000_000;
 
+/// Whether libc's `settimeofday` refuses a time and a timezone handed to it together: it does not.
+/// The call is the kernel's, which takes the pair.
+#[must_use]
+pub const fn settimeofday_takes_one() -> bool {
+    false
+}
+
 /// The order a set of the clock is checked in here.
 ///
 /// libSystem's `clock_settime` refuses any clock but the wall clock before it makes a call, and the
