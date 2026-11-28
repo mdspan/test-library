@@ -108,6 +108,74 @@ fn assert_close(what: &str, value: i64, wanted: i64, percent: i64, floor: i64) {
     );
 }
 
+/// The bases `time_bases` names, by the key it reports each under.
+const TIME_BASES: &[&str] = &["utc", "monotonic", "active", "thread_active", "unknown"];
+
+#[test]
+fn timespec_get_reads_every_base_libc_defines_from_the_clock_it_stands_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = Run::new(harness::program_with("time_bases", &[]))
+        .without_library()
+        .run();
+    // An hour between the monotonic clock the session shows and the genuine one, so a base that
+    // read the genuine clock would say so.
+    let faked = Run::new(harness::program_with("time_bases", &[]))
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .env("LIBTIMEWARP_MONOTONIC_SHIFT", "1h")
+        .run();
+
+    for base in TIME_BASES {
+        let rc = format!("{base}.rc");
+        // Which bases there are is libc's to say: FreeBSD from 14.0 and glibc from 2.43 define the
+        // monotonic one, and that glibc the two that count CPU time.
+        assert_eq!(faked.get(&rc), genuine.get(&rc), "{rc}");
+        if genuine.nanos(&rc) != 0 {
+            let ahead = faked.nanos(&format!("{base}.ahead"));
+            assert!(
+                (0..SECOND).contains(&ahead),
+                "the clock behind {base} reads {ahead} ns ahead of what the base read"
+            );
+        }
+    }
+    assert_eq!(genuine.nanos("utc.rc"), 1);
+    assert_eq!(genuine.nanos("unknown.rc"), 0);
+}
+
+/// A hook is a library of the session's the target loads, which is the macOS half that lands with
+/// the rest of that platform's groups.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_base_libc_defines_reaches_the_hook_as_timespec_get_on_the_clock_it_stands_for() {
+    use harness::{Seen, calls_seen, only_session};
+
+    let dir = tempfile::tempdir().unwrap();
+    let hook = harness::hook_library("clock_group");
+    let report = Run::new(harness::program_with("time_bases", &[]))
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_HOOK", format!("{}@4096", hook.display()))
+        .run();
+    let seen = calls_seen(&only_session(dir.path()));
+
+    for (base, clock) in [
+        ("utc", libc::CLOCK_REALTIME),
+        ("monotonic", libc::CLOCK_MONOTONIC),
+        ("active", libc::CLOCK_PROCESS_CPUTIME_ID),
+        ("thread_active", libc::CLOCK_THREAD_CPUTIME_ID),
+    ] {
+        let read = Seen {
+            func: 4,
+            kind: 1,
+            clock: i64::from(clock),
+        };
+        assert_eq!(
+            seen.contains(&read),
+            report.nanos(&format!("{base}.rc")) != 0,
+            "{base}: {seen:?}"
+        );
+    }
+}
+
 #[test]
 fn every_way_of_asking_the_wall_clock_is_faked() {
     let dir = tempfile::tempdir().unwrap();

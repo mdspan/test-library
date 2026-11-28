@@ -3,6 +3,9 @@
 //! Every path here is a read path: no lock, no allocation, nothing written to shared memory, and
 //! nothing that could recurse into a symbol we took over.
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use common::hook::{Func, Kind};
 use common::platform::{
     CLOCKS_PER_SEC, clock, genuine_clock_gettime, genuine_getrusage, genuine_nanos, genuine_times,
@@ -12,11 +15,37 @@ use common::session::{clock_now, cpu_scaled};
 use common::time::Nanos;
 use common::time::ticks;
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use crate::genuine;
 use crate::state;
 
-/// The base C11 gives `timespec_get` for the wall clock, and the only one any libc we support
-/// defines.
+/// The base C11 gives `timespec_get` for the wall clock, and the one every libc defines.
 const TIME_UTC: libc::c_int = 1;
+
+/// The bases C23 adds beside it, where some libc defines them, each with the clock it stands for:
+/// `TIME_MONOTONIC`, which FreeBSD has from 14.0 and glibc from 2.43, and that glibc's
+/// `TIME_ACTIVE` and `TIME_THREAD_ACTIVE`.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const OPTIONAL_BASES: &[(libc::c_int, libc::clockid_t)] = &[
+    (2, libc::CLOCK_MONOTONIC),
+    #[cfg(target_os = "linux")]
+    (3, clock::PROCESS_CPUTIME),
+    #[cfg(target_os = "linux")]
+    (4, clock::THREAD_CPUTIME),
+];
+
+/// Whether the libc past ours defines each of [`OPTIONAL_BASES`], which it is asked once: 0 until
+/// then, and [`DEFINED`] or [`UNDEFINED`] after.
+///
+/// Relaxed both ways: the answer is a fact about the libc this process loaded, so two threads
+/// racing to ask store the same thing.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+static BASES_DEFINED: [AtomicU8; 3] = [AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0)];
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const DEFINED: u8 = 1;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+const UNDEFINED: u8 = 2;
 
 /// The failure `clock` and `times` report: `(clock_t)-1`, whose sign differs by platform.
 const NO_TICKS: libc::clock_t = !0;
@@ -109,23 +138,63 @@ pub(crate) unsafe fn clock_gettime(clock: libc::clockid_t, ts: *mut libc::timesp
     unsafe { read_timespec(Func::ClockGettime, clock, ts) }
 }
 
-/// C11's own wall-clock read, which answers the base it was given rather than zero.
+/// C11's own clock read, which answers the base it was given rather than zero.
 ///
-/// `TIME_UTC` is the one base a C library defines; any other is a failure there, and here.
+/// `TIME_UTC` reads the wall clock. Any other base is a failure unless the libc past ours defines
+/// it, and one it defines reads the clock the base stands for.
 ///
 /// # Safety
 /// `ts` must be null or valid for writes of a `timespec`.
 #[inline]
 pub(crate) unsafe fn timespec_get(ts: *mut libc::timespec, base: libc::c_int) -> libc::c_int {
-    if base != TIME_UTC || ts.is_null() {
+    if ts.is_null() {
         return 0;
     }
+    let clock = if base == TIME_UTC {
+        Some(clock::REALTIME)
+    } else {
+        optional_base_clock(base)
+    };
+    let Some(clock) = clock else {
+        return 0;
+    };
     // Safety: `ts` is non-null and the caller guarantees it.
-    if unsafe { read_timespec(Func::TimespecGet, clock::REALTIME, ts) } == 0 {
+    if unsafe { read_timespec(Func::TimespecGet, clock, ts) } == 0 {
         base
     } else {
         0
     }
+}
+
+/// The clock a base beside `TIME_UTC` stands for, or `None` for a base the libc past ours does not
+/// define, which that libc says itself the first time a program names the base.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn optional_base_clock(base: libc::c_int) -> Option<libc::clockid_t> {
+    let index = OPTIONAL_BASES
+        .iter()
+        .position(|&(known, _)| known == base)?;
+    let (&(_, clock), asked) = OPTIONAL_BASES.get(index).zip(BASES_DEFINED.get(index))?;
+    let defined = match asked.load(Ordering::Relaxed) {
+        0 => {
+            let mut scratch = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // Safety: `scratch` is a live, correctly typed buffer.
+            let answer = unsafe { genuine::timespec_get(&raw mut scratch, base) };
+            let defined = answer == Some(base);
+            asked.store(if defined { DEFINED } else { UNDEFINED }, Ordering::Relaxed);
+            defined
+        }
+        answer => answer == DEFINED,
+    };
+    defined.then_some(clock)
+}
+
+/// The clock a base beside `TIME_UTC` stands for: none, since libSystem defines no such base.
+#[cfg(target_os = "macos")]
+const fn optional_base_clock(_base: libc::c_int) -> Option<libc::clockid_t> {
+    None
 }
 
 /// # Safety

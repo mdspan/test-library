@@ -155,6 +155,11 @@ genuine! {
     /// The genuine `usleep`, for a process with no session of ours.
     fn usleep(micros: libc::useconds_t) -> libc::c_int;
 
+    /// The genuine `timespec_get`, which is how the libc past ours is asked whether it defines a
+    /// base beside `TIME_UTC`. libSystem defines none, so there is nothing to ask it.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn timespec_get(ts: *mut libc::timespec, base: libc::c_int) -> libc::c_int;
+
     /// The genuine `thrd_sleep`, C11's own sleep. Linux's alone: FreeBSD builds the call out of
     /// the public `nanosleep`, which we take over instead.
     #[cfg(target_os = "linux")]
