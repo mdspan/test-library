@@ -44,6 +44,21 @@ pub(crate) fn reading(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
     faked(func, clock).or_else(|| genuine_nanos(clock))
 }
 
+/// The same for a function that reports a failure through `errno`, which a refusal leaves saying
+/// what the kernel refused the clock with.
+#[inline]
+fn reading_or_errno(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
+    faked(func, clock).or_else(|| {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // Safety: `ts` is a live, correctly typed buffer.
+        let refused = unsafe { genuine_clock_gettime(clock, &raw mut ts) } != 0;
+        (!refused).then(|| Nanos::from_timespec(&ts))
+    })
+}
+
 /// What the session shows for an amount of CPU time the program has already consumed, or `None`
 /// when the genuine amount stands.
 ///
@@ -117,7 +132,7 @@ pub(crate) unsafe fn timespec_get(ts: *mut libc::timespec, base: libc::c_int) ->
 /// `tv` and `tz` must be null or valid for writes of a `timeval` and a `timezone`.
 #[inline]
 pub(crate) unsafe fn gettimeofday(tv: *mut libc::timeval, tz: *mut libc::c_void) -> libc::c_int {
-    let Some(now) = reading(Func::Gettimeofday, clock::REALTIME) else {
+    let Some(now) = reading_or_errno(Func::Gettimeofday, clock::REALTIME) else {
         return -1;
     };
     if !tv.is_null() {
@@ -136,7 +151,7 @@ pub(crate) unsafe fn gettimeofday(tv: *mut libc::timeval, tz: *mut libc::c_void)
 /// `t` must be null or valid for writes of a `time_t`.
 #[inline]
 pub(crate) unsafe fn time(t: *mut libc::time_t) -> libc::time_t {
-    let Some(now) = reading(Func::Time, clock::REALTIME) else {
+    let Some(now) = reading_or_errno(Func::Time, clock::REALTIME) else {
         return -1;
     };
     let seconds = now.seconds();
@@ -178,7 +193,7 @@ pub(crate) unsafe fn ftime(tp: *mut Timeb) -> libc::c_int {
     if tp.is_null() {
         return -1;
     }
-    let Some(now) = reading(Func::Ftime, clock::REALTIME) else {
+    let Some(now) = reading_or_errno(Func::Ftime, clock::REALTIME) else {
         return -1;
     };
     let millis = now.0.rem_euclid(Nanos::SECOND) / 1_000_000;
@@ -198,7 +213,7 @@ pub(crate) unsafe fn ftime(tp: *mut Timeb) -> libc::c_int {
 /// nanoseconds.
 #[inline]
 pub(crate) fn clock() -> libc::clock_t {
-    let Some(cpu) = reading(Func::Clock, clock::PROCESS_CPUTIME) else {
+    let Some(cpu) = reading_or_errno(Func::Clock, clock::PROCESS_CPUTIME) else {
         return NO_TICKS;
     };
     ticks::narrow(ticks::of_nanos(cpu, CLOCKS_PER_SEC))

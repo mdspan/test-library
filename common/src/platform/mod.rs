@@ -171,14 +171,22 @@ pub unsafe fn genuine_symbol(name: &[u8]) -> Option<NonNull<c_void>> {
 }
 
 /// Reads a genuine clock. `None` only when the kernel refuses the id.
+///
+/// On Linux a refusal is written nowhere, `errno` included: the keeper and the hook read through
+/// this, and a synthetic vDSO entry runs both on threads that may have no `errno` of libc's.
 #[must_use]
 pub fn genuine_nanos(clock: libc::clockid_t) -> Option<Nanos> {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    #[cfg(target_os = "linux")]
     // Safety: `ts` is a live, correctly typed buffer.
-    if unsafe { genuine_clock_gettime(clock, &raw mut ts) } != 0 {
+    let refused = unsafe { kernel_clock_gettime(clock, &raw mut ts) } != 0;
+    #[cfg(not(target_os = "linux"))]
+    // Safety: `ts` is a live, correctly typed buffer.
+    let refused = unsafe { genuine_clock_gettime(clock, &raw mut ts) } != 0;
+    if refused {
         return None;
     }
     Some(Nanos::from_timespec(&ts))

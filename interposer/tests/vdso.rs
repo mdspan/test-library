@@ -127,6 +127,32 @@ fn the_entries_that_pass_through_answer_what_the_kernel_answers() {
 }
 
 #[test]
+fn an_entry_refuses_a_clock_in_its_answer_and_leaves_errno_alone() {
+    let genuine = Run::prog("vdso").without_library().run();
+    let refused = (-i64::from(libc::EINVAL)).to_string();
+    assert_eq!(genuine.get("vdso.refused"), refused);
+    assert_eq!(genuine.get("vdso.refused.errno"), "0");
+
+    // With a hook too, which is asked about every clock, one no family holds included, and is
+    // handed a genuine reading of it.
+    let hook = harness::hook_library("clock_group");
+    for hooked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut run = Run::prog("vdso")
+            .session_dir(dir.path())
+            .env("LIBTIMEWARP_SHIFT", "-2h");
+        if hooked {
+            run = run.env("LIBTIMEWARP_HOOK", format!("{}@4096", hook.display()));
+        }
+        let faked = run.run();
+
+        assert_eq!(faked.get("vdso.kernels_own"), "0");
+        assert_eq!(faked.get("vdso.refused"), refused, "hooked: {hooked}");
+        assert_eq!(faked.get("vdso.refused.errno"), "0", "hooked: {hooked}");
+    }
+}
+
+#[test]
 fn turning_the_variable_off_leaves_the_kernel_object_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let report = Run::prog("vdso")

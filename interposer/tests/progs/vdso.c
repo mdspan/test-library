@@ -7,11 +7,14 @@
    chain for the name. A symbol found any other way would prove nothing about Go.
 
    With no arguments it reports one reading through each entry, and one of each through libc beside
-   it, so a case can compare the two. With arguments it is argv[1] a wall-clock value in nanoseconds
+   it, so a case can compare the two. `vdso.refused` is what the object's `clock_gettime` answers
+   for a clock no kernel knows, and `vdso.refused.errno` what `errno`, zero before the call, holds
+   after it. With arguments it is argv[1] a wall-clock value in nanoseconds
    to stop at and argv[2] the most iterations to spend reaching it, printing both readings each
    time, so a controller changing the session underneath can be watched from outside. */
 #define _GNU_SOURCE
 #include <elf.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -229,6 +232,16 @@ static void report_vdso(const struct vdso *v) {
     if (read_seconds) {
         seconds = read_seconds(NULL);
         printf("vdso.time=%lld\n", (long long)seconds);
+    }
+    if (read_clock) {
+        long refused;
+        int left;
+
+        errno = 0;
+        refused = read_clock((clockid_t)4242, &ts);
+        left = errno;
+        printf("vdso.refused=%ld\n", refused);
+        printf("vdso.refused.errno=%d\n", left);
     }
 
     /* The two that stay the genuine object's. */
