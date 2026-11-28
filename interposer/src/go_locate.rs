@@ -526,8 +526,39 @@ pub(crate) mod freebsd {
         if last_errno() != libc::EACCES {
             return None;
         }
+        // A replaced page is the program's text only once it is set to execute, and nothing puts
+        // the mapping it replaced back. So a kernel that sets no memory to execute once it has
+        // been writable is found out on a page of nobody's, before any text is touched.
+        if !anonymous_code_allowed(page) {
+            return None;
+        }
         // Safety: the span is this process's mapped text.
         unsafe { anon_replace(base, len, page, patches) }
+    }
+
+    /// Whether the kernel sets anonymous memory that was mapped writable to execute, asked of a
+    /// scratch page that is unmapped again whatever the answer.
+    fn anonymous_code_allowed(page: usize) -> bool {
+        // Safety: a fresh anonymous mapping overlaps nothing.
+        let scratch = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if std::ptr::eq(scratch, libc::MAP_FAILED) {
+            return false;
+        }
+        // Safety: the page is the mapping just made, which nothing else knows of.
+        let allowed =
+            unsafe { libc::mprotect(scratch, page, libc::PROT_READ | libc::PROT_EXEC) } == 0;
+        // Safety: as above.
+        let _unmapped = unsafe { libc::munmap(scratch, page) };
+        allowed
     }
 
     /// Replaces every page of the span with a fresh anonymous page holding the same bytes, applies
