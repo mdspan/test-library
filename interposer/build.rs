@@ -52,11 +52,12 @@ const WIDE_STAT: &str = "darwin_inode64";
 /// symbol itself, and the architecture it is expected on, or `None` for one expected on all.
 ///
 /// `select$1050` is the conforming spelling a program that is not asking for the Darwin extensions
-/// gets, and `select$DARWIN_EXTSN` the one it gets when it is; `pselect` has the second of those
-/// and not the first. `kevent_qos` is a name Apple keeps private, so whether the SDK lets anything
-/// link against it is a question rather than an assumption. The three Mach counters below arrived
-/// together, later than the one every release has had, so a deployment target older than that
-/// keeps `mach_absolute_time` and none of them.
+/// gets, and `select$DARWIN_EXTSN` the one it gets when it is. `pselect` is asked about the second
+/// of those alone: its `$1050` is the name the `libc` crate binds on `x86_64`, which the row for it
+/// names without asking. `kevent_qos` is a name Apple keeps private, so whether the SDK lets
+/// anything link against it is a question rather than an assumption. The three Mach counters below
+/// arrived together, later than the one every release has had, so a deployment target older than
+/// that keeps `mach_absolute_time` and none of them.
 const DARWIN_NAMES: &[(&str, &str, Option<&str>)] = &[
     ("darwin_select_1050", "select$1050", Some("x86_64")),
     ("darwin_select_extsn", "select$DARWIN_EXTSN", Some("x86_64")),

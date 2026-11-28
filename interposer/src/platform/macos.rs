@@ -15,9 +15,9 @@
 //!
 //! Some names have more than one spelling, and which the program calls is the ABI it was compiled
 //! against: on `x86_64` `select` has three, the plain one of 10.4, the `$1050` of the conforming
-//! semantics and the `$DARWIN_EXTSN` of the unlimited descriptor sets, `pselect` has the first and
-//! the last of those, and the four `stat` names carry the `$INODE64` of the wider buffer. On
-//! aarch64 there is one spelling of each. A
+//! semantics and the `$DARWIN_EXTSN` of the unlimited descriptor sets, `pselect` has rows for the
+//! last two of those, which are the two a compiler of 10.5 or later emits, and the four `stat`
+//! names carry the `$INODE64` of the wider buffer. On aarch64 there is one spelling of each. A
 //! spelling is a row of its own, because dyld matches a row by address and two spellings are two
 //! addresses. Whether the image has one at all is asked of the linker in `build.rs` rather than
 //! assumed, so a name that is not there costs a row rather than the build. Each row passes its call
