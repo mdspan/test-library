@@ -559,6 +559,34 @@ fn assert_the_malformed_calls_are_refused(report: &Report) {
     }
 }
 
+/// Whether a set of the clock made on this machine reaches the kernel. A seccomp filter such as
+/// the one Docker and Podman install by default answers every such call with `EPERM` before the
+/// kernel reads it, where the kernel refuses a set of the monotonic clock with `EINVAL` whatever
+/// the caller holds.
+#[cfg(target_os = "linux")]
+fn a_set_reaches_the_kernel() -> bool {
+    let ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // Safety: `ts` is a live `timespec`, and no kernel sets the monotonic clock.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_clock_settime,
+            libc::CLOCK_MONOTONIC,
+            &raw const ts,
+        )
+    };
+    result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL)
+}
+
+/// Whether a set of the clock made on this machine reaches the kernel, which it does wherever
+/// nothing like a seccomp filter can answer for the kernel.
+#[cfg(not(target_os = "linux"))]
+const fn a_set_reaches_the_kernel() -> bool {
+    true
+}
+
 /// Every clock of the family table the target named that the kernel will not set, by the tag it
 /// reports it under.
 fn settable_refusals(report: &Report) -> Vec<&'static str> {
@@ -658,7 +686,14 @@ fn an_excluded_command_reaches_the_genuine_setters() {
         harness::session_files(dir.path()).is_empty(),
         "an excluded command attached to something"
     );
-    assert_the_malformed_calls_are_refused(&report);
+    if a_set_reaches_the_kernel() {
+        assert_the_malformed_calls_are_refused(&report);
+    } else {
+        skip(
+            "a filter on this machine answers a set of the clock before the kernel reads it",
+            "the check of how the kernel refuses a malformed set from an excluded command",
+        );
+    }
     assert_passed_through(&report);
     for tag in ["clock_settime", "adjtime", "settimeofday", "probe"] {
         assert_refused(&report, tag, libc::EPERM);
