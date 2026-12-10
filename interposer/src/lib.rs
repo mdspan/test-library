@@ -111,6 +111,12 @@ fn start() {
     // before libc's pointer can be moved off it: `publish` below writes a variable of ours, and a
     // libc that grows the environment moves it to a copy.
     initial_env::prime();
+    // The unit tests' own executable compiles these sources too, and its tests read what the steps
+    // above found. A session is not for it: one built from whatever environment runs the tests
+    // would be left behind, and would fake the clock the tests measure with.
+    if cfg!(test) {
+        return;
+    }
     // We are inside somebody else's program before its `main`. A panic here would abort a process
     // that has done nothing wrong, so the worst case is that the target runs on genuine time.
     drop(std::panic::catch_unwind(attach_or_create));
