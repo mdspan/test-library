@@ -286,9 +286,9 @@ const ALARM_REFUSED: libc::c_uint = if cfg!(any(target_os = "freebsd", target_os
 ///
 /// Arming through the interval timer is what keeps the precision a fast clock needs: a fake second
 /// under a ten-times clock is a tenth of a genuine one, which no whole count of genuine seconds
-/// could name. The answer is the seconds the alarm it replaced still had, rounded up, because a
-/// fraction of a second left is a second the program has not had, and zero is what says there was
-/// no alarm at all. An arm the interval timer refuses answers [`ALARM_REFUSED`].
+/// could name. The answer is the seconds the alarm it replaced still had, counted as
+/// [`alarm_seconds`] says, and zero says there was no alarm at all. An arm the interval timer
+/// refuses answers [`ALARM_REFUSED`].
 #[inline]
 pub(crate) fn alarm(seconds: libc::c_uint) -> libc::c_uint {
     let request = libc::itimerval {
@@ -312,11 +312,23 @@ pub(crate) fn alarm(seconds: libc::c_uint) -> libc::c_uint {
     if result != 0 {
         return ALARM_REFUSED;
     }
-    let left = Nanos::from_timeval(&previous.it_value)
-        .0
-        .saturating_add(Nanos::SECOND - 1)
-        / Nanos::SECOND;
+    let left = alarm_seconds(Nanos::from_timeval(&previous.it_value).0);
     libc::c_uint::try_from(left).unwrap_or(libc::c_uint::MAX)
+}
+
+/// The whole seconds an alarm with `left` nanoseconds to run reports, counted as the platform's
+/// libc counts them: glibc rounds to the nearest second, as Linux's own `alarm` does, and musl,
+/// FreeBSD and macOS round up. Each counts any time at all as at least a second, since zero says
+/// there was no alarm.
+const fn alarm_seconds(left: i64) -> i64 {
+    let whole = left / Nanos::SECOND;
+    let fraction = left % Nanos::SECOND;
+    let up = if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        fraction >= Nanos::SECOND / 2 || (whole == 0 && fraction > 0)
+    } else {
+        fraction > 0
+    };
+    if up { whole.saturating_add(1) } else { whole }
 }
 
 /// Learns which clock the timer this creates will arm against, and reads no time.
@@ -672,6 +684,22 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn an_alarm_reports_its_seconds_left_as_libc_counts_them() {
+        let glibc = cfg!(all(target_os = "linux", target_env = "gnu"));
+        assert_eq!(alarm_seconds(0), 0);
+        // Any time at all is a second, since zero says there was no alarm.
+        assert_eq!(alarm_seconds(1), 1);
+        assert_eq!(alarm_seconds(Nanos::SECOND), 1);
+        assert_eq!(alarm_seconds(Nanos::SECOND + 1), if glibc { 1 } else { 2 });
+        assert_eq!(alarm_seconds(3 * Nanos::SECOND / 2), 2);
+        assert_eq!(
+            alarm_seconds(3 * Nanos::SECOND / 2 - 1),
+            if glibc { 1 } else { 2 }
+        );
+        assert_eq!(alarm_seconds(i64::MAX), i64::MAX / Nanos::SECOND + 1);
     }
 
     #[test]
