@@ -10,7 +10,8 @@ repository.workspace = true
 workspace = true
 
 [features]
-# Gates nothing in this crate; the crates above pass their own `vdso` feature down to it.
+# The crates above pass their own `vdso` feature down to it. Here it decides only what a new
+# session records when nothing says whether to pose as the vDSO.
 vdso = []
 
 [dependencies]

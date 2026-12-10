@@ -585,7 +585,8 @@ fn with_no_shift_the_realtime_line_is_the_genuine_clock() {
 fn setup_reads_the_environment_it_owns() {
     let setup = setup_from(&[(ENV_SHIFT, "-2h")]).unwrap();
     assert_eq!(setup.realtime.shift, Nanos(-7_200 * Nanos::SECOND));
-    assert!(setup.emulate_vdso);
+    // Posing as the vDSO is on by default where the build can do it.
+    assert_eq!(setup.emulate_vdso, cfg!(feature = "vdso"));
     assert!(!setup.fail_closed);
 }
 

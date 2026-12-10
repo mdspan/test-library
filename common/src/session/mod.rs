@@ -150,6 +150,12 @@ pub struct Setup {
     pub fail_closed: bool,
 }
 
+/// Whether a session poses as what a runtime reads without libc when `LIBTIMEWARP_EMULATE_VDSO`
+/// says nothing: where the build can, and not where it was made without the `vdso` feature, so a
+/// session such a build creates records what it does and every process of it says nothing about
+/// a request nobody made.
+const EMULATE_VDSO_DEFAULT: bool = cfg!(feature = "vdso");
+
 impl Setup {
     /// A session that fakes nothing: every family where its genuine clock is, at real speed.
     #[must_use]
@@ -178,7 +184,7 @@ impl Setup {
     pub fn fallback(env: &impl EnvLookup, dir: PathBuf) -> Self {
         Self {
             keeper: Keeper::Null,
-            emulate_vdso: flag_var(env, ENV_EMULATE_VDSO, true),
+            emulate_vdso: flag_var(env, ENV_EMULATE_VDSO, EMULATE_VDSO_DEFAULT),
             fail_closed: flag_var(env, ENV_FAIL_CLOSED, false),
             ..Self::plain(dir)
         }
@@ -197,7 +203,7 @@ impl Setup {
             keeper: keeper_from_env(env)?,
             // Read whichever keeper the session runs: the two are independent.
             hook: hook_from_env(env),
-            emulate_vdso: flag_var(env, ENV_EMULATE_VDSO, true),
+            emulate_vdso: flag_var(env, ENV_EMULATE_VDSO, EMULATE_VDSO_DEFAULT),
             fail_closed: flag_var(env, ENV_FAIL_CLOSED, false),
             ..Self::plain(dir)
         };

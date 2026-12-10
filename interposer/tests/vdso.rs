@@ -318,6 +318,7 @@ fn a_build_without_the_feature_says_so_and_fakes_everything_else() {
     let report = Run::prog("vdso")
         .under_library(harness::library_without_vdso())
         .session_dir(dir.path())
+        .env("LIBTIMEWARP_EMULATE_VDSO", "1")
         .env("LIBTIMEWARP_HOOK", format!("{}@4096", hook.display()))
         .env("LIBTIMEWARP_LOG", log.to_string_lossy())
         .run();
@@ -350,18 +351,26 @@ fn a_build_without_the_feature_says_so_and_fakes_everything_else() {
 
 #[test]
 fn a_build_without_the_feature_says_nothing_when_the_session_asked_for_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("log");
-    Run::prog("vdso")
-        .under_library(harness::library_without_vdso())
-        .session_dir(dir.path())
-        .env("LIBTIMEWARP_EMULATE_VDSO", "0")
-        .env("LIBTIMEWARP_LOG", log.to_string_lossy())
-        .env("LIBTIMEWARP_SHIFT", "-2h")
-        .run()
-        .assert_wall_clock("libc", -2 * HOUR);
+    // Turned off, and left to the default, which such a build takes as off.
+    for asked in [Some("0"), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let mut run = Run::prog("vdso")
+            .under_library(harness::library_without_vdso())
+            .session_dir(dir.path())
+            .env("LIBTIMEWARP_LOG", log.to_string_lossy())
+            .env("LIBTIMEWARP_SHIFT", "-2h");
+        if let Some(asked) = asked {
+            run = run.env("LIBTIMEWARP_EMULATE_VDSO", asked);
+        }
+        run.run().assert_wall_clock("libc", -2 * HOUR);
 
-    assert_eq!(harness::log_of(&log), "", "a line about nothing ignored");
+        assert_eq!(
+            harness::log_of(&log),
+            "",
+            "a line about nothing ignored, with the variable {asked:?}"
+        );
+    }
 }
 
 // The Go runtime reads every clock without libc, so what it sees is the synthetic vDSO's alone.
