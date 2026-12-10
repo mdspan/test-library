@@ -418,6 +418,18 @@ genuine! {
         timeout: *const libc::timespec,
     ) -> libc::c_int;
 
+    /// The genuine `_umtx_op`, the call FreeBSD's locks are built on. libthr reaches the kernel
+    /// past this name, so what comes through it is a call made by name: Rust's standard library
+    /// waits here.
+    #[cfg(target_os = "freebsd")]
+    fn _umtx_op(
+        obj: *mut c_void,
+        op: libc::c_int,
+        val: libc::c_ulong,
+        uaddr: *mut c_void,
+        uaddr2: *mut c_void,
+    ) -> libc::c_int;
+
     /// The genuine `kevent64`, the same wait over the wider event this platform added beside it.
     #[cfg(target_os = "macos")]
     fn kevent64(

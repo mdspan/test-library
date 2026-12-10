@@ -5,7 +5,8 @@
 //! such call to catch: `ftime` and glibc's internal aliases are glibc's own, `syscall()` is Linux's
 //! way of asking for a call by number, `epoll` and the timerfd have no counterpart, `statx` and the
 //! `64` spellings of `stat` are Linux's too, and the `clockwait` pair arrived with glibc. `kevent`
-//! is the one name here that Linux has no counterpart for.
+//! and `_umtx_op` are the two names here that Linux has no counterpart for: the second is the call
+//! a program waits in here where a Linux program waits on a futex.
 //!
 //! Five more are left out for a different reason. This libc keeps `utime`, `recvmmsg`,
 //! `thrd_sleep`, `cnd_timedwait` and `mtx_timedlock` as thin wrappers that call, through the
@@ -306,6 +307,23 @@ unsafe extern "C" fn kevent(
 ) -> libc::c_int {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { wait::kevent(kq, changelist, nchanges, eventlist, nevents, timeout) }
+}
+
+/// The call this platform's locks are built on, which a program that builds locks of its own makes
+/// by name. libthr reaches the kernel past it.
+///
+/// # Safety
+/// Called by the program with the contract the kernel gives this call.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn _umtx_op(
+    obj: *mut std::ffi::c_void,
+    op: libc::c_int,
+    val: libc::c_ulong,
+    uaddr: *mut std::ffi::c_void,
+    uaddr2: *mut std::ffi::c_void,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under the kernel's contract.
+    unsafe { wait::umtx_op(obj, op, val, uaddr, uaddr2) }
 }
 
 /// Reads no time: it learns which clock the variable's deadlines are read on.

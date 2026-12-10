@@ -42,6 +42,7 @@ ticks, which follows the Monotonic family.
 | timeouts | Linux | `syscall()` with `SYS_futex` or `SYS_futex_waitv` |
 | timeouts | Linux, glibc | `__poll_chk` and `__ppoll_chk`, which `poll` and `ppoll` become in a program compiled with `_FORTIFY_SOURCE` |
 | timeouts | FreeBSD, macOS | `kevent`, and on macOS `kevent64` |
+| timeouts | FreeBSD | `_umtx_op` with `UMTX_OP_WAIT`, `UMTX_OP_WAIT_UINT`, or `UMTX_OP_WAIT_UINT_PRIVATE` |
 | timers | all | `setitimer`, `getitimer`, `alarm` |
 | timers | Linux, FreeBSD | `timer_settime`, `timer_gettime` |
 | timers | Linux | `timerfd_settime`, `timerfd_gettime` |
@@ -73,6 +74,10 @@ and GLib, Qt, and abseil. The timeout of `FUTEX_WAIT`, `FUTEX_WAIT_BITSET`,
 along with the deadline of `futex_waitv`. A program that makes the system
 call with an instruction of its own, the Go runtime for one, waits on real
 time.
+
+On FreeBSD the same kind of wait is a call to `_umtx_op`, which Rust's
+standard library makes there. Its three operations that wait on a word are
+converted, on the clock the call names.
 
 **A wall clock set before 1970 still times its deadlines.** A program
 under such a clock names deadlines before 1970, and its waits and timers

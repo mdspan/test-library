@@ -484,9 +484,10 @@ const INTERPOSED: &[&str] = &[
 /// and five more because its libc reaches them through a call we already take over: `utime`,
 /// `recvmmsg`, `thrd_sleep`, `cnd_timedwait` and `mtx_timedlock` are thin wrappers over `utimes`,
 /// `ppoll`, `nanosleep`, `pthread_cond_timedwait` and `pthread_mutex_timedlock`, so defining them
-/// too would convert the call twice. `kevent` is here and on no other list.
+/// too would convert the call twice. `kevent` and `_umtx_op` are here and on no other list.
 #[cfg(target_os = "freebsd")]
 const INTERPOSED: &[&str] = &[
+    "_umtx_op",
     "adjtime",
     "aio_suspend",
     "alarm",

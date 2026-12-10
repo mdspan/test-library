@@ -216,6 +216,8 @@ funcs! {
     Futex = 228, "LIBTIMEWARP_FUNC_FUTEX";
     /// Linux `futex_waitv`, made through `syscall()` as well.
     FutexWaitv = 229, "LIBTIMEWARP_FUNC_FUTEX_WAITV";
+    /// FreeBSD `_umtx_op`, where it waits on a word.
+    UmtxOp = 230, "LIBTIMEWARP_FUNC_UMTX_OP";
 
     /// `setitimer`.
     Setitimer = 300, "LIBTIMEWARP_FUNC_SETITIMER";

@@ -268,6 +268,25 @@ fn without_a_session_every_wait_blocks_for_exactly_what_it_asked() {
     assert_every_wait(&report, (1, 1), (1, 1));
 }
 
+/// The wait FreeBSD's locks are built on, which a program that builds locks of its own makes by
+/// name with a deadline or a duration on the clock it names.
+#[cfg(target_os = "freebsd")]
+#[test]
+fn a_wait_on_a_word_asked_for_by_name_follows_the_clock_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = Run::new(harness::program_linked_with("umtx_waits", EXTRA_LIBRARIES))
+        .without_library()
+        .session_dir(dir.path())
+        .within(std::time::Duration::from_secs(120))
+        .arg("500")
+        .env("LIBTIMEWARP_RATE", "10")
+        .run();
+    for key in ["umtx_deadline", "umtx_duration"] {
+        assert_eq!(report.nanos(&format!("{key}.rc")), -1, "{key} was woken");
+        assert_blocked(&report, key, owed(&report, key, 10, 1));
+    }
+}
+
 #[test]
 fn a_monotonic_rate_reaches_the_monotonic_waits_alone() {
     let dir = tempfile::tempdir().unwrap();

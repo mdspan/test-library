@@ -1552,6 +1552,72 @@ pub(crate) unsafe fn futex_waitv_timeout(
     unsafe { absolute_deadline(Func::FutexWaitv, on, timeout) }
 }
 
+/// FreeBSD's `_umtx_op`, with the timeout of a wait on a word converted.
+///
+/// libc has no futex, and this is the call a program that builds locks of its own waits in:
+/// Rust's standard library, behind `Condvar`, `park_timeout` and the channels, hands it a deadline
+/// taken from the clock the program reads. `UMTX_OP_WAIT`, `UMTX_OP_WAIT_UINT` and
+/// `UMTX_OP_WAIT_UINT_PRIVATE` carry their timeout in `uaddr2`, in the shape the size in `uaddr`
+/// says: a relative `timespec`, counted on the wall clock, or a `_umtx_time`, which names its
+/// clock and says whether the pair is a deadline or a duration. Every other operation goes to the
+/// kernel as the program wrote it: libc's semaphores wait in one of them, with a deadline
+/// `sem_timedwait` has already converted.
+///
+/// # Safety
+/// The arguments must satisfy the contract the kernel gives this call.
+#[cfg(target_os = "freebsd")]
+#[inline]
+pub(crate) unsafe fn umtx_op(
+    obj: *mut std::ffi::c_void,
+    op: libc::c_int,
+    val: libc::c_ulong,
+    uaddr: *mut std::ffi::c_void,
+    uaddr2: *mut std::ffi::c_void,
+) -> libc::c_int {
+    let func = Func::UmtxOp;
+    let waits = matches!(
+        op,
+        libc::UMTX_OP_WAIT | libc::UMTX_OP_WAIT_UINT | libc::UMTX_OP_WAIT_UINT_PRIVATE
+    );
+    if !waits || uaddr2.is_null() {
+        // Safety: every argument is the caller's, passed on unchanged.
+        return unsafe { genuine::_umtx_op(obj, op, val, uaddr, uaddr2) }
+            .unwrap_or_else(unsupported);
+    }
+    if uaddr.addr() <= size_of::<libc::timespec>() {
+        // Safety: the operation is a wait and the size names a `timespec`.
+        let converted =
+            unsafe { relative_timeout(func, clock::REALTIME, uaddr2.cast_const().cast(), None) };
+        let timeout = converted
+            .as_ref()
+            .map_or(uaddr2, |timeout| ptr::from_ref(timeout).cast_mut().cast());
+        // Safety: the timeout is ours or the caller's, and the rest is passed on unchanged.
+        return unsafe { genuine::_umtx_op(obj, op, val, uaddr, timeout) }
+            .unwrap_or_else(unsupported);
+    }
+    // Safety: the operation is a wait and the size names a `_umtx_time`, which the kernel copies
+    // in from wherever it lies.
+    let asked = unsafe { uaddr2.cast::<libc::_umtx_time>().read_unaligned() };
+    let on: libc::clockid_t = platform::clock_id(asked._clockid);
+    let pair = &raw const asked._timeout;
+    let timeout = if asked._flags & libc::UMTX_ABSTIME == 0 {
+        // Safety: `pair` points at a live `timespec` of our own.
+        unsafe { relative_timeout(func, on, pair, None) }
+    } else {
+        // Safety: as above.
+        unsafe { absolute_deadline(func, on, pair) }
+    };
+    let converted = timeout.map(|timeout| libc::_umtx_time {
+        _timeout: timeout,
+        ..asked
+    });
+    let timeout = converted
+        .as_ref()
+        .map_or(uaddr2, |timeout| ptr::from_ref(timeout).cast_mut().cast());
+    // Safety: the timeout is ours or the caller's, and the rest is passed on unchanged.
+    unsafe { genuine::_umtx_op(obj, op, val, uaddr, timeout) }.unwrap_or_else(unsupported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
