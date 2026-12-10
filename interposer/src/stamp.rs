@@ -320,12 +320,13 @@ pub(crate) unsafe fn fstatat64(
 }
 
 // The `__xstat` family, which glibc before 2.33 routes `stat` and its neighbours through. A
-// program built against such a glibc calls these and never the plain names, so a build targeting
-// one exports them too; the version the program passes is its own and travels untouched.
+// program built against such a glibc calls these and never the plain names, and every later glibc
+// still exports them for it, so they are taken over whichever glibc this is. The version the
+// program passes is its own and travels untouched.
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn xstat(version: c_int, path: *const c_char, buf: *mut libc::stat) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
@@ -336,7 +337,7 @@ pub(crate) unsafe fn xstat(version: c_int, path: *const c_char, buf: *mut libc::
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat64`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn xstat64(version: c_int, path: *const c_char, buf: *mut libc::stat64) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
@@ -347,7 +348,7 @@ pub(crate) unsafe fn xstat64(version: c_int, path: *const c_char, buf: *mut libc
 
 /// # Safety
 /// `buf` must be null or valid for writes of a `stat`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn fxstat(version: c_int, fd: c_int, buf: *mut libc::stat) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
@@ -358,7 +359,7 @@ pub(crate) unsafe fn fxstat(version: c_int, fd: c_int, buf: *mut libc::stat) -> 
 
 /// # Safety
 /// `buf` must be null or valid for writes of a `stat64`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn fxstat64(version: c_int, fd: c_int, buf: *mut libc::stat64) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
@@ -369,7 +370,7 @@ pub(crate) unsafe fn fxstat64(version: c_int, fd: c_int, buf: *mut libc::stat64)
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn lxstat(version: c_int, path: *const c_char, buf: *mut libc::stat) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
@@ -380,7 +381,7 @@ pub(crate) unsafe fn lxstat(version: c_int, path: *const c_char, buf: *mut libc:
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat64`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn lxstat64(
     version: c_int,
@@ -395,7 +396,7 @@ pub(crate) unsafe fn lxstat64(
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn fxstatat(
     version: c_int,
@@ -412,7 +413,7 @@ pub(crate) unsafe fn fxstatat(
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat64`.
-#[cfg(glibc_pre_2_33)]
+#[cfg(target_os = "linux")]
 #[inline]
 pub(crate) unsafe fn fxstatat64(
     version: c_int,

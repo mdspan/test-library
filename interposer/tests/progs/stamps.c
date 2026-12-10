@@ -10,7 +10,9 @@
    time comes from `statx` where that is the only buffer with room for it, and from every `stat`
    buffer where the platform keeps one there; `birth.in_stat` says which. The `64` spellings are
    reported only where the libc has them, and on x86_64 macOS every reader here is compiled to the
-   `$INODE64` spelling of its own name, which fills the buffer this file declares.
+   `$INODE64` spelling of its own name, which fills the buffer this file declares. On glibc the
+   readers are reported a second time under the `__xstat` names, which is how a program built
+   against a glibc older than 2.33 calls every one of them.
 
    Each setter then asks for `argv[2]` plus `FRACTION`, as far as the call can spell it, on both the
    access and the modification time, and the file is read back with `stat`. `<key>.asked` is the
@@ -105,6 +107,54 @@ static void report_stat64(const char *key, const struct stat64 *st) {
 }
 #endif
 
+#if defined(__linux__) && defined(__GLIBC__)
+/* The names glibc routed the readers through until 2.33, which its headers no longer declare and
+   its library still exports, and the buffer version each is called with on this architecture. */
+#ifdef __aarch64__
+#define STAT_VERSION 0
+#else
+#define STAT_VERSION 1
+#endif
+extern int __xstat(int version, const char *path, struct stat *st);
+extern int __fxstat(int version, int fd, struct stat *st);
+extern int __lxstat(int version, const char *path, struct stat *st);
+extern int __fxstatat(int version, int dirfd, const char *path, struct stat *st, int flags);
+extern int __xstat64(int version, const char *path, struct stat64 *st);
+extern int __fxstat64(int version, int fd, struct stat64 *st);
+extern int __lxstat64(int version, const char *path, struct stat64 *st);
+extern int __fxstatat64(int version, int dirfd, const char *path, struct stat64 *st, int flags);
+
+static void read_by_the_older_names(void) {
+    struct stat st;
+    struct stat64 st64;
+
+    if (__xstat(STAT_VERSION, path, &st) == 0) {
+        report_stat("xstat", &st);
+    }
+    if (__fxstat(STAT_VERSION, fd, &st) == 0) {
+        report_stat("fxstat", &st);
+    }
+    if (__lxstat(STAT_VERSION, path, &st) == 0) {
+        report_stat("lxstat", &st);
+    }
+    if (__fxstatat(STAT_VERSION, AT_FDCWD, path, &st, 0) == 0) {
+        report_stat("fxstatat", &st);
+    }
+    if (__xstat64(STAT_VERSION, path, &st64) == 0) {
+        report_stat64("xstat64", &st64);
+    }
+    if (__fxstat64(STAT_VERSION, fd, &st64) == 0) {
+        report_stat64("fxstat64", &st64);
+    }
+    if (__lxstat64(STAT_VERSION, path, &st64) == 0) {
+        report_stat64("lxstat64", &st64);
+    }
+    if (__fxstatat64(STAT_VERSION, AT_FDCWD, path, &st64, 0) == 0) {
+        report_stat64("fxstatat64", &st64);
+    }
+}
+#endif
+
 /* Every reader of the group, each on the same file written a moment ago. */
 static void read_them_all(void) {
     struct stat st;
@@ -137,6 +187,9 @@ static void read_them_all(void) {
             report_stat64("fstatat64", &st64);
         }
     }
+#endif
+#if defined(__linux__) && defined(__GLIBC__)
+    read_by_the_older_names();
 #endif
     /* Where the birth time sits in the `stat` buffer, every reader above has already reported it. */
     printf("birth.in_stat=%d\n", BIRTH_IN_STAT);

@@ -131,6 +131,7 @@ faked clock, and a file's dates follow the faked wall clock's speed.
 | --- | --- |
 | all | `stat`, `fstat`, `lstat`, `fstatat`, for the access, modification, change, and birth times; `utime`, `utimes`, `futimes`, `lutimes`, `utimensat`, `futimens` |
 | Linux | `statx` |
+| Linux, glibc | `__xstat`, `__fxstat`, `__lxstat`, `__fxstatat`, and their `64` spellings, which is how a program built against a glibc older than 2.33 calls `stat` and its neighbors |
 | where they exist | the `64` and `$INODE64` spellings of the above |
 
 Reading a date converts it from real time to faked time, and setting one

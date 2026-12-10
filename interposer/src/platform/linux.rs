@@ -1017,12 +1017,12 @@ pub(super) unsafe extern "C" fn futimens(
     unsafe { stamp::futimens(fd, times) }
 }
 
-// The `__xstat` family, exported only by a build targeting a glibc from before 2.33: a program
-// built against such a glibc reaches `stat` and its neighbours through these names alone.
+// The `__xstat` family, the names glibc routed `stat` and its neighbors through until 2.33 and
+// has exported ever since: a program built against an older glibc reaches them through these names
+// alone, on whatever glibc it runs.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __xstat(
     version: libc::c_int,
@@ -1035,7 +1035,6 @@ pub(super) unsafe extern "C" fn __xstat(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __xstat64(
     version: libc::c_int,
@@ -1048,7 +1047,6 @@ pub(super) unsafe extern "C" fn __xstat64(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __fxstat(
     version: libc::c_int,
@@ -1061,7 +1059,6 @@ pub(super) unsafe extern "C" fn __fxstat(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __fxstat64(
     version: libc::c_int,
@@ -1074,7 +1071,6 @@ pub(super) unsafe extern "C" fn __fxstat64(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __lxstat(
     version: libc::c_int,
@@ -1087,7 +1083,6 @@ pub(super) unsafe extern "C" fn __lxstat(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __lxstat64(
     version: libc::c_int,
@@ -1100,7 +1095,6 @@ pub(super) unsafe extern "C" fn __lxstat64(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __fxstatat(
     version: libc::c_int,
@@ -1115,7 +1109,6 @@ pub(super) unsafe extern "C" fn __fxstatat(
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[cfg(glibc_pre_2_33)]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn __fxstatat64(
     version: libc::c_int,

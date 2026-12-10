@@ -325,11 +325,11 @@ fn the_session_directory_follows_xdg_runtime_dir_when_no_dir_is_named() {
 }
 
 /// Every name the clock group, the sleeps, the timeouts, the timers, the file timestamps and the
-/// setters take over, glibc's internal aliases and the two names its headers give a fortified
-/// `poll` and `ppoll` among them, the three calls that learn which clock
-/// an object of the program's was built with, and the one symbol of our own that a hook or a
-/// controller calls. Nothing else: a name here that the interposition table does not list would be
-/// a name we answer for by accident.
+/// setters take over, glibc's internal aliases, the two names its headers give a fortified `poll`
+/// and `ppoll` and the eight it routed `stat` through until 2.33 among them, the three calls that
+/// learn which clock an object of the program's was built with, and the one symbol of our own that
+/// a hook or a controller calls. Nothing else: a name here that the interposition table does not
+/// list would be a name we answer for by accident.
 ///
 /// macOS defines none of these: dyld would bind a second definition of a libc name to libc all the
 /// same, so a replacement there carries a private name and reaches the program through a table.
@@ -338,10 +338,18 @@ fn the_session_directory_follows_xdg_runtime_dir_when_no_dir_is_named() {
 const INTERPOSED: &[&str] = &[
     "__clock_gettime",
     "__ftime",
+    "__fxstat",
+    "__fxstat64",
+    "__fxstatat",
+    "__fxstatat64",
     "__gettimeofday",
+    "__lxstat",
+    "__lxstat64",
     "__poll_chk",
     "__ppoll_chk",
     "__time",
+    "__xstat",
+    "__xstat64",
     "adjtime",
     "aio_suspend",
     "alarm",
@@ -472,33 +480,10 @@ const INTERPOSED: &[&str] = &[
     "utimes",
 ];
 
-/// The names glibc routed `stat` and its neighbours through until 2.33, which only a build
-/// targeting such a glibc defines.
-#[cfg(not(target_os = "macos"))]
-const LEGACY_STAT: &[&str] = &[
-    "__fxstat",
-    "__fxstat64",
-    "__fxstatat",
-    "__fxstatat64",
-    "__lxstat",
-    "__lxstat64",
-    "__xstat",
-    "__xstat64",
-];
-
 /// Every name the library should define, sorted the way `nm` reports them.
 #[cfg(not(target_os = "macos"))]
 fn interposed_names() -> Vec<String> {
-    let legacy = if cfg!(all(target_os = "linux", glibc_pre_2_33)) {
-        LEGACY_STAT
-    } else {
-        &[]
-    };
-    let mut wanted: Vec<String> = INTERPOSED
-        .iter()
-        .chain(legacy)
-        .map(|name| (*name).to_owned())
-        .collect();
+    let mut wanted: Vec<String> = INTERPOSED.iter().map(|name| (*name).to_owned()).collect();
     wanted.sort();
     wanted
 }

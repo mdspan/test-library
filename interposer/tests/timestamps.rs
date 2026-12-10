@@ -47,8 +47,32 @@ const TARGET: i64 = TARGET_SECONDS * SECOND;
 const SLOW_START: &str = "@1086400";
 
 /// Every reader of the group, by the key the target reports it under. `statx` is reported
-/// separately, because it is the one with a birth time and the one a system may not have.
-#[cfg(target_os = "linux")]
+/// separately, because it is the one with a birth time and the one a system may not have. The
+/// second eight are the `__xstat` names a program built against a glibc older than 2.33 reads
+/// through, on whatever glibc it runs.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const READERS: &[&str] = &[
+    "stat",
+    "fstat",
+    "lstat",
+    "fstatat",
+    "stat64",
+    "fstat64",
+    "lstat64",
+    "fstatat64",
+    "xstat",
+    "fxstat",
+    "lxstat",
+    "fxstatat",
+    "xstat64",
+    "fxstat64",
+    "lxstat64",
+    "fxstatat64",
+];
+
+/// The same for a Linux libc other than glibc, which nothing was ever built to call by those
+/// names.
+#[cfg(all(target_os = "linux", not(target_env = "gnu")))]
 const READERS: &[&str] = &[
     "stat",
     "fstat",
