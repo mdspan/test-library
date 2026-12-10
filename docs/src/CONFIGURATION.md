@@ -199,7 +199,8 @@ These are wrong values:
 - a negative rate;
 - `LIBTIMEWARP_TIME` together with a wall-clock shift;
 - a date outside 1678 to 2262;
-- a monotonic shift that would take the clock below zero;
+- a monotonic shift that would take the clock below zero, or past the
+  year 2262;
 - a clock name that cannot be that family's
   [timebase](CLOCKS.md#timebases);
 - a hook that fails to load, or whose `libtimewarp_hook_init` refuses;

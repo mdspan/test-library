@@ -341,7 +341,8 @@ fn anchor(
 }
 
 /// A Monotonic or Boottime line. A creation shift that would put the family below zero is refused,
-/// so a faked monotonic clock never reads negative.
+/// so a faked monotonic clock never reads negative, and so is one past the range an instant holds,
+/// which would leave the family pinned at the end of that range.
 fn nondecreasing_line(
     read: &dyn Fn(libc::clockid_t) -> Option<Nanos>,
     family: Family,
@@ -351,13 +352,15 @@ fn nondecreasing_line(
         BadValue::new(config::family_vars(family).rate, Reason::ForbiddenTimebase)
     })?;
     let zero = sample(read, family, default)?;
-    let fake_anchor = zero.saturating_add(setup.shift);
+    let vars = config::family_vars(family);
+    let blamed = vars.shift.unwrap_or(vars.rate);
+    let fake_anchor = zero
+        .0
+        .checked_add(setup.shift.0)
+        .map(Nanos)
+        .ok_or_else(|| BadValue::new(blamed, Reason::OutOfRange))?;
     if fake_anchor < Nanos::ZERO {
-        let vars = config::family_vars(family);
-        return Err(BadValue::new(
-            vars.shift.unwrap_or(vars.rate),
-            Reason::BelowZero,
-        ));
+        return Err(BadValue::new(blamed, Reason::BelowZero));
     }
     Ok(Line {
         fake_anchor,

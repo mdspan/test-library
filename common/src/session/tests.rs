@@ -790,6 +790,15 @@ fn a_creation_shift_below_zero_is_refused_for_the_nondecreasing_families() {
         // A shift the family can absorb is taken.
         setup_of(&mut setup).shift = Nanos(-600 * Nanos::SECOND);
         assert!(setup.plan(&readings).is_ok(), "{family}");
+
+        // And one past the range an instant holds is refused, rather than pinning the family at
+        // the end of that range.
+        setup_of(&mut setup).shift = Nanos(i64::MAX);
+        assert_eq!(
+            setup.plan(&readings).unwrap_err(),
+            BadValue::new(variable, Reason::OutOfRange),
+            "{family}"
+        );
     }
 }
 
