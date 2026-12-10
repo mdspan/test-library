@@ -301,16 +301,20 @@ pub fn flag_var(env: &impl EnvLookup, name: &str, default: bool) -> bool {
         .map_or(default, |value| parse_flag(&value.to_string_lossy()))
 }
 
-/// Whether [`ENV_SKIP_CMDS`] or [`ENV_ONLY_CMDS`] excludes a process from faking, given the
-/// basename of its own command.
+/// Whether [`ENV_SKIP_CMDS`] or [`ENV_ONLY_CMDS`] excludes a process from faking, given the names
+/// its command goes by.
 ///
-/// `command` is `None` when a process could not learn its own name; such a process matches
-/// neither list, so it stays off [`ENV_ONLY_CMDS`] and clear of [`ENV_SKIP_CMDS`] alike.
+/// The names are the basename of the file it runs, and the basename of the path it was executed
+/// as, which a symbolic link keeps. A shell started as `sh` whose file is `dash` goes by both, and
+/// a list naming either one matches it.
+///
+/// `names` is empty when a process could learn neither; such a process matches neither list, so it
+/// stays off [`ENV_ONLY_CMDS`] and clear of [`ENV_SKIP_CMDS`] alike.
 ///
 /// # Errors
 /// [`BadValue`] when both are set: "fake only these" and "fake everything but these" cannot both
 /// be honoured.
-pub fn excluded(env: &impl EnvLookup, command: Option<&str>) -> Result<bool, BadValue> {
+pub fn excluded(env: &impl EnvLookup, names: &[&str]) -> Result<bool, BadValue> {
     let skip = env.nonempty(ENV_SKIP_CMDS);
     let only = env.nonempty(ENV_ONLY_CMDS);
     match (skip, only) {
@@ -318,20 +322,17 @@ pub fn excluded(env: &impl EnvLookup, command: Option<&str>) -> Result<bool, Bad
             ENV_SKIP_CMDS,
             Reason::SaidTwice(ENV_ONLY_CMDS),
         )),
-        (Some(list), None) => Ok(in_list(&list.to_string_lossy(), command)),
-        (None, Some(list)) => Ok(!in_list(&list.to_string_lossy(), command)),
+        (Some(list), None) => Ok(in_list(&list.to_string_lossy(), names)),
+        (None, Some(list)) => Ok(!in_list(&list.to_string_lossy(), names)),
         (None, None) => Ok(false),
     }
 }
 
-/// Whether `command` is one of the comma-separated basenames in `list`.
-fn in_list(list: &str, command: Option<&str>) -> bool {
-    let Some(command) = command else {
-        return false;
-    };
+/// Whether any of `names` is one of the comma-separated basenames in `list`.
+fn in_list(list: &str, names: &[&str]) -> bool {
     list.split(',')
         .map(str::trim)
-        .any(|entry| !entry.is_empty() && entry == command)
+        .any(|entry| !entry.is_empty() && names.contains(&entry))
 }
 
 fn parse_var<T>(
@@ -589,43 +590,54 @@ mod tests {
     #[test]
     fn with_neither_list_set_nothing_is_excluded() {
         let env = |_: &str| None;
-        assert_eq!(excluded(&env, Some("curl")), Ok(false));
-        assert_eq!(excluded(&env, None), Ok(false));
+        assert_eq!(excluded(&env, &["curl"]), Ok(false));
+        assert_eq!(excluded(&env, &[]), Ok(false));
     }
 
     #[test]
     fn a_command_on_the_skip_list_is_excluded() {
         let env = |name: &str| (name == ENV_SKIP_CMDS).then(|| "curl,git".into());
-        assert_eq!(excluded(&env, Some("curl")), Ok(true));
-        assert_eq!(excluded(&env, Some("git")), Ok(true));
-        assert_eq!(excluded(&env, Some("sh")), Ok(false));
+        assert_eq!(excluded(&env, &["curl"]), Ok(true));
+        assert_eq!(excluded(&env, &["git"]), Ok(true));
+        assert_eq!(excluded(&env, &["sh"]), Ok(false));
     }
 
     #[test]
     fn a_command_off_the_only_list_is_excluded() {
         let env = |name: &str| (name == ENV_ONLY_CMDS).then(|| "curl,git".into());
-        assert_eq!(excluded(&env, Some("curl")), Ok(false));
-        assert_eq!(excluded(&env, Some("sh")), Ok(true));
+        assert_eq!(excluded(&env, &["curl"]), Ok(false));
+        assert_eq!(excluded(&env, &["sh"]), Ok(true));
     }
 
     #[test]
     fn entries_are_trimmed_basenames() {
         let env = |name: &str| (name == ENV_SKIP_CMDS).then(|| " curl , git ,".into());
-        assert_eq!(excluded(&env, Some("curl")), Ok(true));
-        assert_eq!(excluded(&env, Some("git")), Ok(true));
+        assert_eq!(excluded(&env, &["curl"]), Ok(true));
+        assert_eq!(excluded(&env, &["git"]), Ok(true));
         assert_eq!(
-            excluded(&env, Some("")),
+            excluded(&env, &[""]),
             Ok(false),
             "an empty entry matches nothing"
         );
     }
 
     #[test]
+    fn a_command_known_by_two_names_matches_a_list_naming_either() {
+        let skip = |name: &str| (name == ENV_SKIP_CMDS).then(|| "sh,python3".into());
+        // `sh` executed through a link to `dash`, and `python3` through one to `python3.13`.
+        assert_eq!(excluded(&skip, &["dash", "sh"]), Ok(true));
+        assert_eq!(excluded(&skip, &["python3.13", "python3"]), Ok(true));
+        assert_eq!(excluded(&skip, &["dash"]), Ok(false));
+        let only = |name: &str| (name == ENV_ONLY_CMDS).then(|| "dash".into());
+        assert_eq!(excluded(&only, &["dash", "sh"]), Ok(false));
+    }
+
+    #[test]
     fn a_process_that_cannot_learn_its_own_name_matches_neither_list() {
         let skip = |name: &str| (name == ENV_SKIP_CMDS).then(|| "curl".into());
         let only = |name: &str| (name == ENV_ONLY_CMDS).then(|| "curl".into());
-        assert_eq!(excluded(&skip, None), Ok(false));
-        assert_eq!(excluded(&only, None), Ok(true));
+        assert_eq!(excluded(&skip, &[]), Ok(false));
+        assert_eq!(excluded(&only, &[]), Ok(true));
     }
 
     #[test]
@@ -635,7 +647,7 @@ mod tests {
             n if n == ENV_ONLY_CMDS => Some("git".into()),
             _ => None,
         };
-        let bad = excluded(&env, Some("curl")).unwrap_err();
+        let bad = excluded(&env, &["curl"]).unwrap_err();
         assert_eq!(
             bad,
             BadValue::new(ENV_SKIP_CMDS, Reason::SaidTwice(ENV_ONLY_CMDS))

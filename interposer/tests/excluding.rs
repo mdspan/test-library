@@ -85,6 +85,29 @@ fn a_command_on_the_skip_list_alone_runs_genuine_and_attaches_to_nothing() {
     );
 }
 
+/// A command goes by the name it was run as too: `sh` whose file is `dash`, `python3` whose file is
+/// `python3.13`. A list naming the link matches what runs through it.
+#[test]
+fn a_command_run_through_a_link_goes_by_the_links_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("linked-probe");
+    std::os::unix::fs::symlink(harness::program("probe"), &link).unwrap();
+
+    let skipped = Run::new(link.clone())
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .env("LIBTIMEWARP_SKIP_CMDS", "linked-probe")
+        .run();
+    skipped.assert_wall_clock("probe", 0);
+
+    let only = Run::new(link)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .env("LIBTIMEWARP_ONLY_CMDS", "linked-probe")
+        .run();
+    only.assert_wall_clock("probe", -2 * HOUR);
+}
+
 #[test]
 fn a_command_off_the_only_list_runs_genuine_and_attaches_to_nothing() {
     let dir = tempfile::tempdir().unwrap();

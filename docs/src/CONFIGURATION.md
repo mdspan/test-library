@@ -149,11 +149,13 @@ Some combinations are worth knowing:
 
 Some programs misbehave under a shifted date: `curl` and `git` reject every
 certificate once the date moves outside their validity. Name such a
-program by the file name of its executable alone, `curl` for
-`/usr/bin/curl`:
+program by its file name alone, `curl` for `/usr/bin/curl`. A program run
+through a symbolic link goes by the link's name as well as its file's, so
+`sh` names a shell whose file is `dash`. git does its HTTPS in a helper
+program of its own, `git-remote-https`, which needs naming too:
 
 ```sh
-LIBTIMEWARP_SHIFT=-400d LIBTIMEWARP_SKIP_CMDS=curl,git LD_PRELOAD=$TIMEWARP bash
+LIBTIMEWARP_SHIFT=-400d LIBTIMEWARP_SKIP_CMDS=curl,git,git-remote-https LD_PRELOAD=$TIMEWARP bash
 ```
 
 An excluded program sees the real time, and the programs it starts are

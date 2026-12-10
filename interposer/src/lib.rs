@@ -135,7 +135,9 @@ fn attach_or_create() {
 
     // The decision is per process, made before the session is touched at all, attaching or
     // creating alike, so an excluded command never attaches, never creates, and never faults.
-    match config::excluded(&settings, own_command().as_deref()) {
+    let names = command_names();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    match config::excluded(&settings, &names) {
         Ok(true) => return,
         Ok(false) => {}
         Err(bad) => return report_failure(&settings, &bad),
@@ -274,13 +276,84 @@ fn fail_closed(reason: &dyn Display) -> ! {
     unsafe { libc::_exit(EX_CONFIG) }
 }
 
-/// This process's own command: the basename of the file it was executed from, or `None` when it
-/// cannot be learned.
+/// The names this process's command goes by, which the command lists are matched against: the
+/// basename of the file it runs, and the basename of the path it was executed as, where the two
+/// differ. A symbolic link gives them apart: `sh` whose file is `dash`, `python3` whose file is
+/// `python3.13`, and `git-remote-https`, which git runs by that name, whose file is
+/// `git-remote-http`.
+fn command_names() -> Vec<String> {
+    let mut names: Vec<String> = [own_command(), invoked_command()]
+        .into_iter()
+        .flatten()
+        .collect();
+    names.dedup();
+    names
+}
+
+/// The basename of the file this process runs, or `None` when it cannot be learned.
 ///
-/// `std::env::current_exe` already resolves this the same way on Linux, FreeBSD, and macOS alike,
-/// through `/proc/self/exe`, a `sysctl`, and `_NSGetExecutablePath` respectively, so there is
-/// nothing for the platform seam to add.
+/// `std::env::current_exe` resolves the file the same way on Linux, FreeBSD, and macOS alike,
+/// through `/proc/self/exe`, a `sysctl`, and `_NSGetExecutablePath` respectively, following any
+/// symbolic link on the way.
 fn own_command() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The basename of the path this process was executed as, a link's own name when it was executed
+/// through one, or `None` when it cannot be learned: `AT_EXECFN`, the path `execve` was handed.
+#[cfg(target_os = "linux")]
+fn invoked_command() -> Option<String> {
+    // Safety: `getauxval` takes a tag and answers a number, touching nothing of ours.
+    let path = unsafe { libc::getauxval(libc::AT_EXECFN) };
+    let path: *const libc::c_char = std::ptr::with_exposed_provenance(usize::try_from(path).ok()?);
+    if path.is_null() {
+        return None;
+    }
+    // Safety: the kernel put a NUL-terminated path there, which lives as long as the process.
+    let path = unsafe { std::ffi::CStr::from_ptr(path) };
+    basename(path.to_bytes())
+}
+
+/// The same from `AT_EXECPATH`, which the kernel gives as the program named it when the name is
+/// absolute, as a shell's search of `PATH` makes it.
+#[cfg(target_os = "freebsd")]
+fn invoked_command() -> Option<String> {
+    let mut path = [0u8; 1024];
+    let len = libc::c_int::try_from(path.len()).ok()?;
+    // Safety: the buffer is ours and `len` bytes long, which is all `elf_aux_info` writes.
+    let asked = unsafe { libc::elf_aux_info(libc::AT_EXECPATH, path.as_mut_ptr().cast(), len) };
+    if asked != 0 {
+        return None;
+    }
+    let end = path.iter().position(|&byte| byte == 0)?;
+    basename(path.get(..end)?)
+}
+
+/// The same from `argv[0]`, which is the name the program was started by on macOS.
+#[cfg(target_os = "macos")]
+fn invoked_command() -> Option<String> {
+    // Safety: `_NSGetArgv` takes nothing and answers the address of a process-wide word.
+    let slot = unsafe { libc::_NSGetArgv() };
+    // Safety: that word holds `argv` for the life of the process.
+    let argv = unsafe { *slot };
+    if argv.is_null() {
+        return None;
+    }
+    // Safety: `argv` is the process's own argument array, whose first entry is null or a string.
+    let first = unsafe { *argv };
+    if first.is_null() {
+        return None;
+    }
+    // Safety: the entry is a NUL-terminated string that lives as long as the process.
+    let name = unsafe { std::ffi::CStr::from_ptr(first) };
+    basename(name.to_bytes())
+}
+
+/// The last component of a path, or `None` for a path with none.
+fn basename(path: &[u8]) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let name = Path::new(std::ffi::OsStr::from_bytes(path)).file_name()?;
+    Some(name.to_string_lossy().into_owned())
 }

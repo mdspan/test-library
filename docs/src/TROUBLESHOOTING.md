@@ -98,7 +98,9 @@ under a frozen clock stay asleep after a thaw. Restart the program. See
 
 **HTTPS or git fails under a shifted date.** Certificates look expired or
 not yet valid on the faked date. Exclude those programs with
-[`LIBTIMEWARP_SKIP_CMDS`](CONFIGURATION.md#excluding-commands).
+[`LIBTIMEWARP_SKIP_CMDS`](CONFIGURATION.md#excluding-commands). For git
+over HTTPS, name `git-remote-https` too, the helper that makes the
+connection.
 
 **The command-line tool cannot find the session.** It looks in the
 [session directory](SESSIONS.md#where-they-live) its own environment
