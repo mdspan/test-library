@@ -707,7 +707,7 @@ fn the_genuine_clock_stays_reachable_through_our_own_symbol() {
 /// One run of `families`, which reports every clock faked and genuine, twice, with real time
 /// passing in between.
 fn families(env: &[(&str, &str)]) -> harness::Report {
-    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
+    let dir = tempfile::tempdir().unwrap();
     let mut run = Run::new(harness::program_linked_to_library("families"))
         .without_library()
         .session_dir(dir.path());

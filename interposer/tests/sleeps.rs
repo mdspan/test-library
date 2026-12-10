@@ -31,7 +31,7 @@ use std::process::{Child, Command, Stdio};
 use common::hook::{Func, Kind};
 use common::time::{Family, Nanos};
 use controller::Controller;
-use harness::{Report, Run, Seen, calls_seen, only_session};
+use harness::{Reaped, Report, Run, Seen, calls_seen, only_session};
 
 const MILLI: i64 = 1_000_000;
 
@@ -379,7 +379,7 @@ fn sleeping(
     dir: &Path,
     fake_millis: i64,
     env: &[(&str, &str)],
-) -> (Child, BufReader<std::process::ChildStdout>) {
+) -> (Reaped, BufReader<std::process::ChildStdout>) {
     let mut command = Command::new(harness::program_linked_to_library("sleeper"));
     command
         .arg(fake_millis.to_string())
@@ -390,8 +390,8 @@ fn sleeping(
     for (name, value) in env {
         command.env(name, value);
     }
-    let mut child = command.spawn().unwrap();
-    let mut printing = BufReader::new(child.stdout.take().unwrap());
+    let mut child = Reaped(command.spawn().unwrap());
+    let mut printing = BufReader::new(child.0.stdout.take().unwrap());
     let mut line = String::new();
     while !line.starts_with("sleeping=") {
         line.clear();
@@ -466,7 +466,7 @@ fn a_rate_change_landing_mid_sleep_does_not_reach_the_sleep() {
     transaction.set_rate(Family::Monotonic, 100.0).unwrap();
     transaction.commit().unwrap();
 
-    let genuine = slept_for(&mut child, &mut printing);
+    let genuine = slept_for(&mut child.0, &mut printing);
     assert!(
         (700 * MILLI..=2_500 * MILLI).contains(&genuine),
         "the sleep blocked {} ms, so the rate change reached it",
@@ -484,7 +484,7 @@ fn a_frozen_clock_holds_a_sleeper_and_thawing_does_not_release_it() {
     // Fifty milliseconds of faketime is what it asked for, and this is many times that.
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
-        child.try_wait().unwrap(),
+        child.0.try_wait().unwrap(),
         None,
         "the frozen sleeper woke up"
     );
@@ -496,14 +496,13 @@ fn a_frozen_clock_holds_a_sleeper_and_thawing_does_not_release_it() {
     transaction.commit().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
-        child.try_wait().unwrap(),
+        child.0.try_wait().unwrap(),
         None,
         "thawing released a sleeper the freeze had caught"
     );
 
-    // Killing the process is the only exit, which is what the design says to expect.
-    child.kill().unwrap();
-    drop(child.wait());
+    // Killing the process is the only exit, which is what the design says to expect, and the
+    // guard does it once the case ends.
 }
 
 /// The waits `holds` makes here: the relative timeouts, and on macOS each spelling of `select`

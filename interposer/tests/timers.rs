@@ -31,7 +31,7 @@ use std::process::{Child, Command, Stdio};
 
 use common::time::Family;
 use controller::Controller;
-use harness::{Report, Run, Seen, calls_seen, only_session};
+use harness::{Reaped, Report, Run, Seen, calls_seen, only_session};
 
 const MILLI: i64 = 1_000_000;
 
@@ -364,7 +364,7 @@ fn arming(
     dir: &Path,
     fake_millis: i64,
     env: &[(&str, &str)],
-) -> (Child, BufReader<std::process::ChildStdout>, i64) {
+) -> (Reaped, BufReader<std::process::ChildStdout>, i64) {
     let mut command = Command::new(harness::program_linked_with("timer_arm", EXTRA_LIBRARIES));
     command
         .arg(fake_millis.to_string())
@@ -375,8 +375,8 @@ fn arming(
     for (name, value) in env {
         command.env(name, value);
     }
-    let mut child = command.spawn().unwrap();
-    let mut printing = BufReader::new(child.stdout.take().unwrap());
+    let mut child = Reaped(command.spawn().unwrap());
+    let mut printing = BufReader::new(child.0.stdout.take().unwrap());
     let mut disarmed = -1;
     let mut line = String::new();
     while !line.starts_with("armed=") {
@@ -436,7 +436,7 @@ fn a_rate_change_landing_after_the_arm_does_not_reach_the_timer() {
     }
     transaction.commit().unwrap();
 
-    let genuine = fired_after(&mut child, &mut printing);
+    let genuine = fired_after(&mut child.0, &mut printing);
     assert!(
         (700 * MILLI..=2_500 * MILLI).contains(&genuine),
         "the timer fired after {} ms, so the rate change reached it",
@@ -457,7 +457,7 @@ fn a_frozen_clock_holds_a_timer_and_thawing_does_not_release_it() {
     // Fifty milliseconds of faketime is what it was armed for, and this is many times that.
     let controller = attach_to_session(dir.path());
     std::thread::sleep(std::time::Duration::from_millis(400));
-    assert_eq!(child.try_wait().unwrap(), None, "the frozen timer fired");
+    assert_eq!(child.0.try_wait().unwrap(), None, "the frozen timer fired");
 
     // And thawing does not reach it either: nothing re-plans a timer already armed. This is the
     // documented behaviour, so the case pins it rather than working around it.
@@ -468,14 +468,13 @@ fn a_frozen_clock_holds_a_timer_and_thawing_does_not_release_it() {
     transaction.commit().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
-        child.try_wait().unwrap(),
+        child.0.try_wait().unwrap(),
         None,
         "thawing released a timer the freeze had caught"
     );
 
-    // Killing the process is the only exit, which is what the design says to expect.
-    child.kill().unwrap();
-    drop(child.wait());
+    // Killing the process is the only exit, which is what the design says to expect, and the
+    // guard does it once the case ends.
 }
 
 /// The interval timers `holds` arms: the wall-clock one under both of its names, and on macOS and
