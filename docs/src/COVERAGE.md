@@ -183,6 +183,9 @@ a time and a timezone; each gets `EINVAL`, as it does without the library.
 
 - `clock_getres`, and `adjtimex`, `ntp_adjtime`, and `stime`.
 - On Linux, `syscall()` with any number not listed above.
+- A socket timeout set with `SO_RCVTIMEO` or `SO_SNDTIMEO`. The system
+  counts it in real time, so at a rate other than 1 a blocking read or write
+  on that socket times out early or late on the faked clock.
 - The clocks listed under [Which Clock Is in Which Family](CLOCKS.md#which-clock-is-in-which-family)
   as never faked.
 - Programs that read the time without the C library, beyond the ones
