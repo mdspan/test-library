@@ -441,9 +441,9 @@ fn a_session_directory_with_no_room_for_a_session_leaves_the_program_on_genuine_
 fn a_file_size_limit_below_a_session_leaves_the_program_on_genuine_time() {
     let dir = tempfile::tempdir().unwrap();
     // Four blocks of 512 or 1024 bytes, as the shell counts them, where a session file takes two
-    // pages or more.
+    // pages or more. `wc` pads its count on the BSDs, which the arithmetic drops.
     let script = "ulimit -f 4 || exit 1; \"$@\"; echo \"status=$?\"; \
-                  echo \"left=$(ls -A \"$0/libtimewarp\" | wc -l)\"";
+                  echo \"left=$(($(ls -A \"$0/libtimewarp\" | wc -l)))\"";
     let wrapper = [
         "sh".to_owned(),
         "-c".to_owned(),
