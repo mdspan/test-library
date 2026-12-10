@@ -2,7 +2,7 @@
 //! against the family it belongs to, and the calls that must stay genuine.
 //!
 //! The target is linked against the library rather than preloading it, which is how it reaches the
-//! genuine-clock symbol and glibc's internal aliases in one process.
+//! genuine-clock symbol in the same process.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -27,16 +27,11 @@ const WALL_CLOCK_READS: &[&str] = &[
     "time",
     "timespec_get",
     "ftime",
-    "__clock_gettime",
-    "__gettimeofday",
-    "__time",
-    "__ftime",
     "sys_clock_gettime",
     "sys_gettimeofday",
 ];
 
-/// The same for macOS, which keeps `ftime` and has no internal aliases, and whose `syscall()` the
-/// library does not take over.
+/// The same for macOS, which keeps `ftime`, and whose `syscall()` the library does not take over.
 #[cfg(target_os = "macos")]
 const WALL_CLOCK_READS: &[&str] = &[
     "clock_gettime",

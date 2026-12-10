@@ -27,19 +27,6 @@ pub(super) unsafe extern "C" fn clock_gettime(
     unsafe { interpose::clock_gettime(clock, ts) }
 }
 
-/// glibc's internal alias of `clock_gettime`, which a program built against an older one calls.
-///
-/// # Safety
-/// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn __clock_gettime(
-    clock: libc::clockid_t,
-    ts: *mut libc::timespec,
-) -> libc::c_int {
-    // Safety: the caller is the program, calling under libc's contract.
-    unsafe { interpose::clock_gettime(clock, ts) }
-}
-
 /// # Safety
 /// Called by the program with libc's contract for this function.
 #[unsafe(no_mangle)]
@@ -51,33 +38,10 @@ pub(super) unsafe extern "C" fn gettimeofday(
     unsafe { interpose::gettimeofday(tv, tz) }
 }
 
-/// glibc's internal alias of `gettimeofday`.
-///
-/// # Safety
-/// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn __gettimeofday(
-    tv: *mut libc::timeval,
-    tz: *mut libc::c_void,
-) -> libc::c_int {
-    // Safety: the caller is the program, calling under libc's contract.
-    unsafe { interpose::gettimeofday(tv, tz) }
-}
-
 /// # Safety
 /// Called by the program with libc's contract for this function.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn time(t: *mut libc::time_t) -> libc::time_t {
-    // Safety: the caller is the program, calling under libc's contract.
-    unsafe { interpose::time(t) }
-}
-
-/// glibc's internal alias of `time`.
-///
-/// # Safety
-/// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn __time(t: *mut libc::time_t) -> libc::time_t {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { interpose::time(t) }
 }
@@ -97,16 +61,6 @@ pub(super) unsafe extern "C" fn timespec_get(
 /// Called by the program with libc's contract for this function.
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn ftime(tp: *mut Timeb) -> libc::c_int {
-    // Safety: the caller is the program, calling under libc's contract.
-    unsafe { interpose::ftime(tp) }
-}
-
-/// glibc's internal alias of `ftime`.
-///
-/// # Safety
-/// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn __ftime(tp: *mut Timeb) -> libc::c_int {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { interpose::ftime(tp) }
 }

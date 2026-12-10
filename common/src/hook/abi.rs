@@ -95,8 +95,8 @@ macro_rules! funcs {
         ///
         /// The enumeration covers every function the library takes over on any platform, so a hook
         /// built once runs against all of them. A value is fixed for good: a new function takes a
-        /// new number rather than renumbering its neighbours. Aliases report the name they alias,
-        /// so glibc's `__clock_gettime` and `syscall(SYS_clock_gettime)` both arrive as
+        /// new number rather than renumbering its neighbours. A call that stands for one of these
+        /// functions reports that function, so `syscall(SYS_clock_gettime)` arrives as
         /// [`Func::ClockGettime`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u32)]

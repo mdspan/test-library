@@ -69,9 +69,9 @@ enum libtimewarp_kind {
  * The enumeration covers every function libtimewarp takes over on any
  * platform, so a hook built once runs against every one of them. A value is
  * fixed for good: a new function takes a new number rather than renumbering
- * its neighbours. Functions that are aliases of one another report the name
- * they alias, so glibc's __clock_gettime and syscall(SYS_clock_gettime) both
- * arrive as LIBTIMEWARP_FUNC_CLOCK_GETTIME.
+ * its neighbours. A call that stands for one of these functions reports that
+ * function, so syscall(SYS_clock_gettime) arrives as
+ * LIBTIMEWARP_FUNC_CLOCK_GETTIME.
  */
 enum libtimewarp_func {
     /* Reserved: a zeroed call names no function. */

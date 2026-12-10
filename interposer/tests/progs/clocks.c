@@ -6,8 +6,8 @@
    genuine `times` does too where the kernel has a call for it, and elsewhere is built out of the
    genuine `getrusage` and a genuine clock read, the way that libc builds it.
 
-   What only Linux has is behind `__linux__`: glibc's internal aliases, the numbers a program can
-   ask `syscall()` for, dynamic clock ids, and `adjtimex`. `ftime`, which FreeBSD has not, is behind
+   What only Linux has is behind `__linux__`: the numbers a program can ask `syscall()` for,
+   dynamic clock ids, and `adjtimex`. `ftime`, which FreeBSD has not, is behind
    `__linux__` or `__APPLE__`. What macOS has not is behind `__APPLE__`: `ntp_adjtime`, the ids
    `clock_getcpuclockid` hands out, and a `getrusage` that can be asked about one thread.
 
@@ -48,10 +48,6 @@ struct timeb {
 };
 
 extern int ftime(struct timeb *tp);
-extern int __ftime(struct timeb *tp);
-extern int __clock_gettime(clockid_t clock, struct timespec *ts);
-extern int __gettimeofday(struct timeval *tv, void *tz);
-extern time_t __time(time_t *t);
 
 /* A dynamic clock id, the way the kernel encodes one from a descriptor. */
 #define FD_TO_CLOCKID(fd) ((clockid_t)((~(unsigned int)(fd) << 3) | 3u))
@@ -124,18 +120,6 @@ static void wall_clocks(void) {
     }
 #endif
 #ifdef __linux__
-    {
-        struct timeb tb;
-
-        __clock_gettime(CLOCK_REALTIME, &ts);
-        say("__clock_gettime", nanos(&ts));
-        __gettimeofday(&tv, NULL);
-        say("__gettimeofday", (long long)tv.tv_sec * NS_PER_S + tv.tv_usec * 1000LL);
-        say("__time", (long long)__time(NULL) * NS_PER_S);
-        __ftime(&tb);
-        say("__ftime", (long long)tb.time * NS_PER_S + (long long)tb.millitm * 1000000LL);
-    }
-
     ts.tv_sec = 0;
     ts.tv_nsec = 0;
     syscall(SYS_clock_gettime, CLOCK_REALTIME, &ts);

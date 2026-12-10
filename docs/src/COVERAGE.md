@@ -11,7 +11,7 @@ the groups.
 | --- | --- |
 | all | `clock_gettime`, `gettimeofday`, `time`, `timespec_get`, `ftime` |
 | all, CPU time | `clock`, `times`, and `getrusage` for the process itself and, where the platform has it, the calling thread |
-| Linux | `syscall()` with `SYS_clock_gettime`, `SYS_gettimeofday`, or `SYS_time`, and glibc's internal names for the functions above |
+| Linux | `syscall()` with `SYS_clock_gettime`, `SYS_gettimeofday`, or `SYS_time` |
 | macOS | `mach_absolute_time`, `mach_continuous_time`, `mach_approximate_time`, `mach_continuous_approximate_time`, `clock_gettime_nsec_np`, and `clock_get_time` on a port from `host_get_clock_service` |
 
 A function that names no clock, `time` or `gettimeofday` for instance, reads
