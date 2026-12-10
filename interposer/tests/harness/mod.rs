@@ -723,6 +723,10 @@ impl Report {
     /// A reader the object under test has no entry for reports nothing, and what was never read
     /// is not a reading that disagrees: aarch64's kernel vDSO has no `time`, so a target reading
     /// through that object offers two of the three. Something has to have been read all the same.
+    ///
+    /// A reading in whole seconds names every instant of its second, and only the last of them has
+    /// to reach the window: Linux's genuine `time` reads the clock as of the last tick, which can
+    /// still be in the second before the one the window starts in.
     pub(crate) fn assert_wall_clock(&self, tag: &str, shift_nanos: i64) {
         const SLACK: i64 = 1_000_000_000;
         let low = self.before + shift_nanos - SLACK;
@@ -739,10 +743,11 @@ impl Report {
             }
             read += 1;
             let value = self.nanos(&key) * scale;
+            let last = value + scale - 1;
             assert!(
-                (low..=high).contains(&value),
+                last >= low && value <= high,
                 "{key} = {value} is not in {low}..={high} (off by {} s)",
-                (value - low).min(high - value) / 1_000_000_000,
+                (last - low).min(high - value) / 1_000_000_000,
             );
         }
         assert!(read > 0, "{tag} read the wall clock no way at all");
