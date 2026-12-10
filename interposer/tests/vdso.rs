@@ -27,11 +27,14 @@ mod harness;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
 use common::hook::Func;
 use common::platform::{clock, genuine_nanos};
+use common::session::layout::WriterState;
+use common::session::{self, Setup};
 use common::time::{Family, Nanos};
 use controller::Controller;
 
@@ -385,6 +388,45 @@ fn a_go_program_sees_the_faked_clock_through_the_vdso() {
     // The runtime measures its own spans on the monotonic clock, which it reads the same way.
     let since = report.nanos("go.since");
     assert!(since >= 1_000_000, "time.Since measured {since} ns");
+}
+
+/// A Go program whose runtime has no cgo points every thread's thread pointer at storage of its
+/// own, so a read through the synthetic vDSO that falls back past a writer stuck in its section
+/// has to probe the lock and write its log line without libc.
+#[test]
+fn a_go_program_reads_past_a_writer_that_died_inside_its_section() {
+    let Some(program) = harness::go_program("go_clocks") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let session = session::create(&Setup::plain(dir.path().join("libtimewarp"))).unwrap();
+    // What a writer that died between W3 and W7 leaves: its pid recorded, the counter odd, and no
+    // lock held, so every read falls back once its patience runs out.
+    let seqlock = &session.header().seqlock;
+    seqlock
+        .writer_state
+        .store(WriterState::writing(4321).word(), Ordering::Release);
+    seqlock.sequence.store(1, Ordering::Release);
+
+    let log = dir.path().join("log");
+    let report = Run::new(&program)
+        .arg("now")
+        .env("LIBTIMEWARP__SHARED_FILE", session.path().to_string_lossy())
+        .env("LIBTIMEWARP_LOG", log.to_string_lossy())
+        .within(Duration::from_secs(60))
+        .run();
+
+    // The live words were never touched, so they are the copy the read returns: the genuine clock.
+    let now = report.nanos("go.now");
+    assert!(
+        (report.before - SECOND..=report.after + SECOND).contains(&now),
+        "time.Now is {now}, not the copy the writer left whole",
+    );
+    let line = harness::log_of(&log);
+    assert!(
+        line.contains("pid 4321"),
+        "no line about the dead writer: {line}"
+    );
 }
 
 #[test]

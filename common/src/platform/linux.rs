@@ -710,15 +710,100 @@ pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
     unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const request) }
 }
 
-/// Asks the kernel whether the write lock on `fd` is held, taking nothing. Fills `request`, which
-/// the caller has zeroed and filled with the question.
+/// Asks the kernel whether the write lock on `fd` is held, taking nothing.
+///
+/// Fills `request`, which the caller has zeroed and filled with the question, and answers zero, or
+/// the negative of what refused it, with `errno` left alone. The system call rather than libc's
+/// `fcntl`, for the reason [`open_quietly`] gives: the probe is
+/// part of a read, and a read can run on a thread libc did not make.
 ///
 /// # Safety
 /// `fd` must be an open descriptor on the lock file and `request` a live `flock`.
 #[must_use]
 pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> libc::c_int {
-    // Safety: the caller guarantees both arguments.
-    unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, request) }
+    // Safety: the caller guarantees both arguments, and the kernel fills `request` and no more.
+    let answered = unsafe {
+        raw_syscall(
+            libc::SYS_fcntl,
+            [
+                libc::c_long::from(fd),
+                libc::c_long::from(libc::F_OFD_GETLK),
+                as_arg(request),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    libc::c_int::try_from(answered).unwrap_or(-libc::EINVAL)
+}
+
+/// Opens `path` for a reader: the descriptor, or the negative of what refused it, with `errno` left
+/// alone.
+///
+/// The system call rather than libc's `open`. A read can run on a Go thread inside a synthetic vDSO
+/// entry, and the Go runtime points such a thread's thread pointer at storage of its own, where
+/// glibc's wrapper looks for its cancellation state and writes `errno`.
+///
+/// # Safety
+/// `path` must be NUL-terminated.
+#[must_use]
+pub unsafe fn open_quietly(path: *const libc::c_char, flags: libc::c_int) -> libc::c_int {
+    // Safety: the caller guarantees the path, which the kernel only reads.
+    let answered = unsafe {
+        raw_syscall(
+            libc::SYS_openat,
+            [
+                libc::c_long::from(libc::AT_FDCWD),
+                as_arg(path),
+                libc::c_long::from(flags),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    libc::c_int::try_from(answered).unwrap_or(-libc::EINVAL)
+}
+
+/// Closes a descriptor [`open_quietly`] opened, the same way.
+pub fn close_quietly(fd: libc::c_int) {
+    // Safety: closing a number reads and writes no memory of ours.
+    let _closed = unsafe { raw_syscall(libc::SYS_close, [libc::c_long::from(fd), 0, 0, 0, 0, 0]) };
+}
+
+/// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
+///
+/// With `errno` left alone, for the reason [`open_quietly`] gives: a log line can be written in the
+/// middle of a read.
+pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
+    loop {
+        // Safety: the pointer and length name a live buffer, which the kernel only reads.
+        let written = unsafe {
+            raw_syscall(
+                libc::SYS_write,
+                [
+                    libc::c_long::from(fd),
+                    as_arg(bytes.as_ptr()),
+                    libc::c_long::try_from(bytes.len()).unwrap_or(libc::c_long::MAX),
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        if written != -libc::c_long::from(libc::EINTR) {
+            return;
+        }
+    }
+}
+
+/// The id of this process, from the kernel, for the reason [`open_quietly`] gives.
+#[must_use]
+pub fn process_id() -> u32 {
+    // Safety: `getpid` takes nothing, writes nothing, and cannot fail.
+    let id = unsafe { raw_syscall(libc::SYS_getpid, [0; SYSCALL_ARGS]) };
+    u32::try_from(id).unwrap_or(0)
 }
 
 /// Fills `buf` with randomness from the kernel.

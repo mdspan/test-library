@@ -222,24 +222,25 @@ const READ_FLAGS: libc::c_int =
 /// platform, FreeBSD's `flock` against its `F_GETLK` included.
 ///
 /// Async-signal-safe: a walk of loads, an `open`, one `fcntl`, and a `close`, which is every
-/// syscall this makes. The file was vetted by [`install`], so nothing here has to. The descriptor
-/// is opened here and closed before returning, so it is never a number the program can see, and a
-/// daemon that closes every descriptor after startup leaves nothing of ours behind. Read-only,
-/// because the question needs no write access, and the answer carries no pid, so pid recycling and
-/// pid namespaces cannot make it wrong.
+/// syscall this makes, and on Linux each is the system call itself, which leaves `errno` and the
+/// rest of libc's thread state alone, since the reader can be a Go thread libc did not make. The
+/// file was vetted by [`install`], so nothing here has to. The descriptor is opened here and closed
+/// before returning, so it is never a number the program can see, and a daemon that closes every
+/// descriptor after startup leaves nothing of ours behind. Read-only, because the question needs no
+/// write access, and the answer carries no pid, so pid recycling and pid namespaces cannot make it
+/// wrong.
 #[must_use]
 pub fn probe_held(header: &Header) -> Option<bool> {
     let path = probe_for(header)?.path.load(Ordering::Acquire);
     // Safety: `path` is a NUL-terminated path leaked by `install`, so it outlives this call.
-    let fd = unsafe { libc::open(path, READ_FLAGS) };
+    let fd = unsafe { platform::open_quietly(path, READ_FLAGS) };
     if fd < 0 {
         return None;
     }
     let mut request = lock_request();
     // Safety: `fd` is open on the lock file and `request` is a live `flock`.
     let answered = unsafe { platform::probe_write_lock(fd, &raw mut request) } == 0;
-    // Safety: we opened this descriptor and nothing else holds it.
-    unsafe { libc::close(fd) };
+    platform::close_quietly(fd);
     // One parser for all three platforms: any lock kind other than `F_UNLCK` means held. The pid
     // the kernel fills in is -1 for a description-owned lock and plays no part in the answer.
     answered.then(|| i64::from(request.l_type) != i64::from(libc::F_UNLCK))

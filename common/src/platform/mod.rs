@@ -25,6 +25,7 @@
 //! | `take_write_lock` | Takes the write lock on a descriptor, blocking. libc's convention. |
 //! | `drop_write_lock` | Gives up the write lock the description behind a descriptor owns, whichever descriptors still name that description. libc's convention. |
 //! | `probe_write_lock` | Asks the kernel whether the write lock is held, taking nothing. |
+//! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. On Linux the system calls themselves, which touch no thread-local storage, since a reader there can be a Go thread inside a synthetic vDSO entry; libc elsewhere. |
 //! | `random_bytes` | Fills a buffer with randomness, for the session name. |
 //!
 //! [`genuine_symbol`] is the way back to a genuine function on Linux and FreeBSD, where the

@@ -398,6 +398,42 @@ pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> li
     unsafe { libc::fcntl(fd, F_OFD_GETLK, request) }
 }
 
+/// Opens `path` for a reader, in libc's convention: the descriptor, or -1.
+///
+/// Through libc, since every thread that reads the clock here is one libc made: a Go program on
+/// this platform calls libc or links the cgo runtime.
+///
+/// # Safety
+/// `path` must be NUL-terminated.
+#[must_use]
+pub unsafe fn open_quietly(path: *const libc::c_char, flags: libc::c_int) -> libc::c_int {
+    // Safety: the caller guarantees the path.
+    unsafe { libc::open(path, flags) }
+}
+
+/// Closes a descriptor [`open_quietly`] opened.
+pub fn close_quietly(fd: libc::c_int) {
+    // Safety: closing a number reads and writes no memory of ours.
+    unsafe { libc::close(fd) };
+}
+
+/// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
+pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
+    loop {
+        // Safety: the pointer and length name a live buffer, which `write` only reads.
+        let written = unsafe { libc::write(fd, bytes.as_ptr().cast::<c_void>(), bytes.len()) };
+        if written >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return;
+        }
+    }
+}
+
+/// The id of this process.
+#[must_use]
+pub fn process_id() -> u32 {
+    std::process::id()
+}
+
 /// How much randomness one `getentropy(2)` answers at most.
 const ENTROPY_AT_ONCE: usize = 256;
 
