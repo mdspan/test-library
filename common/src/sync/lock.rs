@@ -124,6 +124,14 @@ pub fn lock_request() -> libc::flock {
     request
 }
 
+/// The same range with the lock given up: what a holder hands the kernel at **W12**.
+#[must_use]
+pub fn unlock_request() -> libc::flock {
+    let mut request = lock_request();
+    request.l_type = kind(libc::F_UNLCK);
+    request
+}
+
 /// `fcntl`'s lock kinds and whences live in a `c_short` field, and each platform declares the
 /// constants at whatever width it likes: `c_int` on Linux, `c_short` on the BSDs. Widening to
 /// `i64` first accepts either. Each is a small number everywhere we support, so nothing is lost.
@@ -239,9 +247,10 @@ pub fn probe_held(header: &Header) -> Option<bool> {
 
 /// **W1**: the write lock, held across the whole write flow.
 ///
-/// Dropping it is **W12**: closing the descriptor drops the last reference to the description, and
-/// the kernel releases the lock with it. A child forked while it is held has its copy of the
-/// descriptor closed by the child's fork handler, so the reference the parent drops is the last.
+/// Dropping it is **W12**: the lock is given up on the description that owns it, and the
+/// descriptor closed. A holder that dies is released by the kernel instead, once the last
+/// reference to the description is gone, so a child forked while the lock is held has its copy of
+/// the descriptor closed by the child's fork handler.
 #[derive(Debug)]
 #[clippy::has_significant_drop]
 pub struct WriteLock {
@@ -310,10 +319,26 @@ impl Drop for WriteLock {
     }
 }
 
-/// Takes `entry` out of [`HELD`] and closes its descriptor, unless a fork handler closed it first.
+#[cfg(test)]
+impl WriteLock {
+    /// The descriptor that owns the lock, for a case that holds a copy of it the way a child does.
+    pub(super) fn descriptor(&self) -> libc::c_int {
+        self.entry.fd()
+    }
+}
+
+/// Takes `entry` out of [`HELD`], gives up the lock its descriptor owns and closes the descriptor,
+/// unless a fork handler closed it first.
+///
+/// The lock is given up by name, because a close releases it only with the last reference to the
+/// description, and a child that another thread is forking or spawning holds one until its fork
+/// handler runs or it execs. The release is then over when this returns, whoever else holds a
+/// copy.
 fn release(entry: Entry) {
     if entry.leave() {
-        // Safety: the entry was still ours, so the descriptor is open and nothing else holds it.
+        // Safety: the entry was still ours, so the descriptor is open on the lock file.
+        let _unlocked = unsafe { platform::drop_write_lock(entry.fd()) };
+        // Safety: as above, and nothing else in this process holds the number.
         unsafe { libc::close(entry.fd()) };
     }
 }

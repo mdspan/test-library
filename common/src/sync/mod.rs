@@ -11,7 +11,7 @@ mod lock;
 mod read;
 mod write;
 
-pub use lock::{WriteLock, create, install, lock_request, probe_held};
+pub use lock::{WriteLock, create, install, lock_request, probe_held, unlock_request};
 pub use read::{READ_PATIENCE_NS, read};
 pub use write::{Anchor, WRITE_SETTLE_NS, begin};
 

@@ -698,6 +698,18 @@ pub unsafe fn take_write_lock(fd: libc::c_int) -> libc::c_int {
     unsafe { libc::fcntl(fd, libc::F_OFD_SETLKW, &raw const request) }
 }
 
+/// Gives up the write lock the description behind `fd` owns, whichever descriptors still name that
+/// description. libc's convention.
+///
+/// # Safety
+/// `fd` must be an open descriptor on the lock file.
+#[must_use]
+pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
+    let request = crate::sync::unlock_request();
+    // Safety: the caller guarantees `fd`, and `request` is a live `flock`.
+    unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &raw const request) }
+}
+
 /// Asks the kernel whether the write lock on `fd` is held, taking nothing. Fills `request`, which
 /// the caller has zeroed and filled with the question.
 ///

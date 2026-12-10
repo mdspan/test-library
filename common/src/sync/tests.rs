@@ -270,6 +270,25 @@ fn the_probe_reports_the_write_lock_held_only_while_a_writer_holds_it() {
 }
 
 #[test]
+fn a_release_does_not_wait_on_a_copy_of_the_descriptor() {
+    let fixture = fixture().unwrap();
+    let lock = WriteLock::acquire(&fixture.lock_path()).unwrap();
+    // What a child another thread is forking or spawning holds until its fork handler runs or it
+    // execs: one more reference to the description that owns the lock.
+    // Safety: the descriptor is open, and the copy is closed below.
+    let copy = unsafe { libc::dup(lock.descriptor()) };
+    assert!(copy >= 0, "dup: {}", io::Error::last_os_error());
+
+    drop(lock);
+    assert_eq!(probe_held(fixture.header()), Some(false));
+    // And the next writer gets in rather than waiting for the copy to close.
+    drop(WriteLock::acquire(&fixture.lock_path()).unwrap());
+
+    // Safety: the copy is ours and nothing else holds it.
+    unsafe { libc::close(copy) };
+}
+
+#[test]
 fn the_probe_asks_about_the_lock_of_the_session_it_is_given() {
     // The second session is the one created last, which is the lock file a probe that followed the
     // newest session would ask about whichever session it was given.

@@ -358,6 +358,8 @@ pub fn may_set_the_clock() -> bool {
 /// since 10.11, but an SDK older than macOS 14 hides the definitions, so the numbers are spelled
 /// here rather than taken from bindings that follow a header which may not have them.
 const F_OFD_SETLKW: libc::c_int = 91;
+/// The same without waiting, which is also how a holder gives its lock up.
+const F_OFD_SETLK: libc::c_int = 90;
 /// The question of whether such a lock is held.
 const F_OFD_GETLK: libc::c_int = 92;
 
@@ -371,6 +373,18 @@ pub unsafe fn take_write_lock(fd: libc::c_int) -> libc::c_int {
     let request = crate::sync::lock_request();
     // Safety: the caller guarantees `fd`, and `request` is a live `flock`.
     unsafe { libc::fcntl(fd, F_OFD_SETLKW, &raw const request) }
+}
+
+/// Gives up the write lock the description behind `fd` owns, whichever descriptors still name that
+/// description. libc's convention.
+///
+/// # Safety
+/// `fd` must be an open descriptor on the lock file.
+#[must_use]
+pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
+    let request = crate::sync::unlock_request();
+    // Safety: the caller guarantees `fd`, and `request` is a live `flock`.
+    unsafe { libc::fcntl(fd, F_OFD_SETLK, &raw const request) }
 }
 
 /// Asks the kernel whether the write lock on `fd` is held, taking nothing. Fills `request`, which

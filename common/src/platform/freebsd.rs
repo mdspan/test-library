@@ -627,6 +627,17 @@ pub unsafe fn take_write_lock(fd: libc::c_int) -> libc::c_int {
     unsafe { libc::flock(fd, libc::LOCK_EX) }
 }
 
+/// Gives up the write lock the description behind `fd` owns, whichever descriptors still name that
+/// description. libc's convention.
+///
+/// # Safety
+/// `fd` must be an open descriptor on the lock file.
+#[must_use]
+pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
+    // Safety: the caller guarantees `fd`.
+    unsafe { libc::flock(fd, libc::LOCK_UN) }
+}
+
 /// Asks the kernel whether the write lock on `fd` is held, taking nothing. Fills `request`, which
 /// the caller has zeroed and filled with the question.
 ///
