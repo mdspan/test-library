@@ -73,7 +73,9 @@ directories that applies:
    in the environment or the [configuration file](CONFIGURATION.md#the-configuration-file).
 2. `$XDG_RUNTIME_DIR/libtimewarp`, when `XDG_RUNTIME_DIR` is set.
 3. `$TMPDIR/libtimewarp-<uid>`, or `/tmp/libtimewarp-<uid>` when `TMPDIR`
-   is unset.
+   is unset or empty. On macOS an unset `TMPDIR` means the system's
+   temporary directory for your user, which `getconf DARWIN_USER_TEMP_DIR`
+   prints, rather than `/tmp`.
 
 A relative directory is taken against the working directory of the program
 that creates the session. The library passes the session on to child programs

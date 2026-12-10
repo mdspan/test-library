@@ -33,8 +33,27 @@ pub fn session_dir(env: &impl EnvLookup, euid: u32, tmp: &Path) -> PathBuf {
 pub fn session_dir_from_env(env: &impl EnvLookup) -> io::Result<PathBuf> {
     // Safety: `geteuid` reads process state and cannot fail.
     let euid = unsafe { libc::geteuid() };
-    absolute(&session_dir(env, euid, &std::env::temp_dir()))
+    absolute(&session_dir(env, euid, &temp_dir(env)))
 }
+
+/// The temporary directory: `TMPDIR` where it names one, and the platform's own otherwise.
+///
+/// An empty `TMPDIR` names none, the way libc's own readers of the variable take it, where the
+/// standard library's answer would be the empty path, which [`absolute`] turns into the working
+/// directory.
+fn temp_dir(env: &impl EnvLookup) -> PathBuf {
+    match env.get(ENV_TMPDIR) {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        Some(_) => PathBuf::from(FALLBACK_TMP),
+        None => std::env::temp_dir(),
+    }
+}
+
+/// The variable naming the temporary directory.
+const ENV_TMPDIR: &str = "TMPDIR";
+
+/// The temporary directory a process with an empty `TMPDIR` uses.
+const FALLBACK_TMP: &str = "/tmp";
 
 /// `path` against the working directory, so it names the same file after the process changes
 /// directory.
@@ -144,6 +163,20 @@ mod tests {
         let dir = session_dir(&env(&[]), 1000, Path::new("/tmp"));
         assert_eq!(dir, Path::new("/tmp/libtimewarp-1000"));
         assert_ne!(dir, session_dir(&env(&[]), 1001, Path::new("/tmp")));
+    }
+
+    #[test]
+    fn the_temporary_directory_is_tmpdir_and_an_empty_one_names_none() {
+        assert_eq!(
+            temp_dir(&env(&[(ENV_TMPDIR, "/scratch")])),
+            Path::new("/scratch")
+        );
+        // Not the empty path, which made absolute is whatever directory the process is in.
+        assert_eq!(temp_dir(&env(&[(ENV_TMPDIR, "")])), Path::new("/tmp"));
+        let dir = session_dir_from_env(&env(&[(ENV_TMPDIR, "")])).unwrap();
+        // Safety: `geteuid` reads process state and cannot fail.
+        let euid = unsafe { libc::geteuid() };
+        assert_eq!(dir, Path::new("/tmp").join(format!("libtimewarp-{euid}")));
     }
 
     #[test]
