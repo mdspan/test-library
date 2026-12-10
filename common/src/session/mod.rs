@@ -730,7 +730,15 @@ pub fn create_named(
     if fd < 0 {
         return Err(io::Error::last_os_error().into());
     }
-    let published = publish(FdGuard(fd), &c_tmp, path, setup, &plan, &mut build);
+    let file = FdGuard(fd);
+    // The mode `open` takes passes through the umask, which may take the owner's own write bit,
+    // so say it again now that the file is ours: every process of the session maps it writable.
+    // Safety: `fd` is the descriptor just opened, and `fchmod` reads no memory.
+    let published = if unsafe { libc::fchmod(fd, 0o600) } == 0 {
+        publish(file, &c_tmp, path, setup, &plan, &mut build)
+    } else {
+        Err(io::Error::last_os_error().into())
+    };
     // The private name goes whichever way the build went: a session that was published has a name
     // of its own by now, and one that was not leaves nothing behind.
     // Safety: `c_tmp` names the temporary file created above.

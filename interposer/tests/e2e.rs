@@ -311,6 +311,35 @@ fn an_unusable_inherited_path_leaves_the_program_on_genuine_time() {
     );
 }
 
+/// A umask that takes the owner's own write bit passes through every mode a creator names, so the
+/// session file and its lock file would come out read-only and nothing could attach to them.
+#[test]
+fn a_umask_without_the_owners_write_bit_still_makes_a_session_children_join() {
+    use std::os::unix::process::CommandExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", "date -u +%Y; date -u +%Y"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env(harness::PRELOAD, harness::library())
+        .env("LIBTIMEWARP_SESSION_DIR", dir.path())
+        .env("LIBTIMEWARP_TIME", "2020-01-01T00:00:00Z");
+    let restrict = || {
+        // Safety: `umask` takes a number and changes only the mask of the process it runs in.
+        unsafe { libc::umask(0o277) };
+        Ok(())
+    };
+    // Safety: the closure calls `umask` alone, which is async-signal-safe and shares nothing.
+    unsafe { command.pre_exec(restrict) };
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // The shell made the session and both commands joined it, so all three read the session's year.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2020\n2020\n");
+    assert_eq!(session_files(dir.path()).len(), 1);
+}
+
 /// A wrapper that runs a target with a filesystem of `size` mounted over `dir`, in a user namespace
 /// and a mount namespace of its own, or `None` where this machine will not make one for this user.
 ///

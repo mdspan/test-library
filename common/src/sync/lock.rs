@@ -153,6 +153,11 @@ pub fn create(path: &Path) -> io::Result<()> {
 }
 
 /// Opens a lock file read-only, creating it if it is missing, and gives back the checked path.
+///
+/// The mode `open` takes passes through the umask, which may take the owner's own write bit and
+/// leave a file no writer could open, so a file of ours with another mode is given `0600` again.
+/// Only then: a file that already has it is left alone, so a process that attaches to a session on
+/// a read-only filesystem is not refused a change it does not need.
 fn open_checked(path: &Path) -> io::Result<CString> {
     let c_path = c_path(path)?;
     // Safety: `c_path` is a live NUL-terminated path.
@@ -160,12 +165,22 @@ fn open_checked(path: &Path) -> io::Result<CString> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let checked = ours(fd);
+    let checked = ours(fd).and_then(|mode| {
+        // Safety: `fd` is open on a file this process owns, and `fchmod` reads no memory.
+        if mode != MODE && unsafe { libc::fchmod(fd, MODE) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    });
     // Safety: we opened this descriptor and nothing else holds it.
     unsafe { libc::close(fd) };
     checked?;
     Ok(c_path)
 }
+
+/// The mode of every lock file: a wider one would let another user take a shared lock on it and
+/// block every writer for good.
+const MODE: libc::mode_t = 0o600;
 
 /// Names the lock file a reader of the session mapped at `header` probes, creating it if it is
 /// missing.
@@ -365,7 +380,7 @@ fn open_for_writing(path: &Path) -> io::Result<libc::c_int> {
         return Err(io::Error::last_os_error());
     }
     match ours(fd) {
-        Ok(()) => Ok(fd),
+        Ok(_) => Ok(fd),
         Err(err) => {
             // Safety: we opened this descriptor and nothing else holds it.
             unsafe { libc::close(fd) };
@@ -374,8 +389,9 @@ fn open_for_writing(path: &Path) -> io::Result<libc::c_int> {
     }
 }
 
-/// The lock file's half of the session's security checks: a regular file belonging to us.
-fn ours(fd: libc::c_int) -> io::Result<()> {
+/// The lock file's half of the session's security checks: a regular file belonging to us. Gives
+/// back the file's permission bits.
+fn ours(fd: libc::c_int) -> io::Result<libc::mode_t> {
     // Safety: `stat` is a plain-old-data struct, so an all-zero value is a valid one.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     // Safety: `fd` is open and `st` is a live `stat`.
@@ -389,7 +405,7 @@ fn ours(fd: libc::c_int) -> io::Result<()> {
     if st.st_uid != unsafe { libc::geteuid() } {
         return Err(io::Error::other("the lock file belongs to another user"));
     }
-    Ok(())
+    Ok(st.st_mode & 0o777)
 }
 
 fn c_path(path: &Path) -> io::Result<CString> {
