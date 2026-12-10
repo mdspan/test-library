@@ -113,6 +113,29 @@ fn a_line_below_the_level_is_not_written() {
     assert!(drain(&mut read_end).ends_with("error: kept\n"));
 }
 
+/// The limit on this process's descriptor numbers, which is one past the highest it may hold.
+fn descriptor_limit() -> c_int {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // Safety: `limit` is a live, correctly typed buffer.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    assert_eq!(read, 0);
+    c_int::try_from(limit.rlim_cur).unwrap_or(c_int::MAX)
+}
+
+/// Whether `named` can be duplicated to a number at or above `floor` right now.
+fn room_from(named: c_int, floor: c_int) -> bool {
+    // Safety: the call takes two numbers, and a floor past the limit is refused.
+    let probe = unsafe { libc::fcntl(named, libc::F_DUPFD_CLOEXEC, floor) };
+    if probe >= 0 {
+        // Safety: the probe is a descriptor this function just made and nothing else holds.
+        unsafe { libc::close(probe) };
+    }
+    probe >= 0
+}
+
 #[test]
 fn a_named_descriptor_is_written_through_a_private_copy() {
     let (mut read_end, write_end) = pipe();
@@ -120,13 +143,63 @@ fn a_named_descriptor_is_written_through_a_private_copy() {
     let sink = Sink::from_env(&env(&[(ENV_LOG_FD, named.to_string())])).unwrap();
 
     assert_ne!(sink.descriptor(), named);
-    assert!(sink.descriptor() >= private_fd_floor());
+    // Out of the way of the numbers a program hands out, wherever the process has one free up
+    // there. A copy is never closed, every case of this process that makes a destination keeps
+    // one, and a limit of 1024 descriptors has one number at the floor for all of them.
+    let floor = private_fd_floor();
+    assert!(
+        sink.descriptor() >= floor || !room_from(named, floor),
+        "the copy is {} with a number free at or above {floor}",
+        sink.descriptor()
+    );
 
     // The program closes the number it handed us and could now reuse it for a data file.
     drop(write_end);
     sink.write(Level::Error, format_args!("late"));
 
     assert!(drain(&mut read_end).ends_with("error: late\n"));
+}
+
+#[test]
+fn a_private_copy_takes_the_lowest_number_free_at_or_above_its_floor() {
+    let (_read_end, write_end) = pipe();
+    let named = write_end.as_raw_fd();
+    // Past every number this process has handed out, and well short of its limit, so the process
+    // has numbers free from here up whatever the other cases hold.
+    let floor = (descriptor_limit() / 2).min(2048);
+    assert!(floor > named, "the limit leaves no room to tell a floor by");
+
+    let copy = dup_from(named, floor).expect("the descriptor is open");
+    // Safety: the copy is a descriptor this case just made and nothing else holds.
+    unsafe { libc::close(copy) };
+    assert!(copy >= floor, "the copy is {copy}, below the floor {floor}");
+}
+
+#[test]
+fn a_private_copy_with_no_number_free_at_its_floor_takes_the_lowest_there_is() {
+    let (_read_end, write_end) = pipe();
+    let named = write_end.as_raw_fd();
+    // No descriptor may have the number the limit names, or any past it.
+    let floor = descriptor_limit();
+    if floor == c_int::MAX {
+        // A process with no limit has a number free at every floor.
+        return;
+    }
+    assert!(!room_from(named, floor));
+
+    let copy = dup_from(named, floor).expect("the descriptor is open");
+    // Safety: the copy is a descriptor this case just made and nothing else holds.
+    unsafe { libc::close(copy) };
+    assert!(
+        (0..floor).contains(&copy) && copy != named,
+        "the copy is {copy}"
+    );
+}
+
+#[test]
+fn a_descriptor_that_is_not_open_has_no_private_copy() {
+    // Past any limit a process has, so no descriptor is open under it.
+    assert_eq!(dup_from(c_int::MAX, 0), None);
 }
 
 #[test]

@@ -311,7 +311,13 @@ fn private_copy_of(value: &OsStr) -> Option<c_int> {
 /// Duplicates `named` to a private number at or above [`private_fd_floor`], falling back to the
 /// lowest free one for a process whose table is already crowded.
 fn dup_high(named: c_int) -> Option<c_int> {
-    [private_fd_floor(), 0].into_iter().find_map(|floor| {
+    dup_from(named, private_fd_floor())
+}
+
+/// Duplicates `named` to the lowest free number at or above `floor`, and with none free there, to
+/// the lowest free number there is.
+fn dup_from(named: c_int, floor: c_int) -> Option<c_int> {
+    [floor, 0].into_iter().find_map(|floor| {
         // Safety: `F_DUPFD_CLOEXEC` takes the floor as an `int`, and a descriptor that is not open
         // is refused rather than read.
         let copy = unsafe { libc::fcntl(named, libc::F_DUPFD_CLOEXEC, floor) };
