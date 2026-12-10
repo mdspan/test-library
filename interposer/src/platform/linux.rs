@@ -177,9 +177,9 @@ const SYS_TIME: Option<libc::c_long> = Some(libc::SYS_time);
 const SYS_TIME: Option<libc::c_long> = None;
 
 /// A call asked for by number. The three numbers that read a clock are the interposed reads, the
-/// two that sleep are the interposed sleeps, and a futex wait blocks for its timeout converted;
-/// every other number reaches the kernel exactly as it was given, and answers exactly what it
-/// answered.
+/// two that sleep are the interposed sleeps, a futex wait blocks for its timeout converted, and
+/// `statx` answers with the timestamps the session shows; every other number reaches the kernel
+/// exactly as it was given, and answers exactly what it answered.
 ///
 /// libc declares this variadic, and this takes the six arguments a Linux system call can have
 /// instead, which is the same register layout a variadic call builds and the same one libc's own
@@ -213,6 +213,15 @@ pub(super) unsafe extern "C" fn syscall(
         let timeout = converted.as_ref().map_or(arg3, as_arg);
         // Safety: as for `SYS_futex`.
         return unsafe { genuine_syscall(number, [arg0, arg1, arg2, timeout, arg4, arg5]) };
+    }
+    if number == libc::SYS_statx {
+        // Safety: the number and the arguments are the program's own, passed on untouched.
+        let result = unsafe { genuine_syscall(number, [arg0, arg1, arg2, arg3, arg4, arg5]) };
+        if result == 0 {
+            // Safety: the kernel answered 0, so it filled the buffer this number takes fifth.
+            unsafe { stamp::statx_filled(as_ptr(arg4)) };
+        }
+        return result;
     }
     if number == libc::SYS_clock_gettime {
         // Safety: the program passes this number a clock id and a `timespec`.

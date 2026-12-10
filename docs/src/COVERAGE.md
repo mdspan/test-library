@@ -135,7 +135,7 @@ faked clock, and a file's dates follow the faked wall clock's speed.
 | Platform | Functions |
 | --- | --- |
 | all | `stat`, `fstat`, `lstat`, `fstatat`, for the access, modification, change, and birth times; `utime`, `utimes`, `futimes`, `lutimes`, `utimensat`, `futimens` |
-| Linux | `statx` |
+| Linux | `statx`, and `syscall()` with `SYS_statx`, which is how Node reads a file's dates |
 | Linux, glibc | `__xstat`, `__fxstat`, `__lxstat`, `__fxstatat`, and their `64` spellings, which is how a program built against a glibc older than 2.33 calls `stat` and its neighbors |
 | where they exist | the `64` and `$INODE64` spellings of the above |
 

@@ -499,6 +499,26 @@ impl Statx {
             (filled & STATX_MTIME, &mut self.mtime),
         ]
     }
+
+    /// Shows what the session shows in every timestamp the kernel filled in.
+    fn show(&mut self) {
+        for (filled, stamp) in self.stamps() {
+            if filled == 0 {
+                continue;
+            }
+            let genuine = Nanos(
+                stamp
+                    .tv_sec
+                    .saturating_mul(Nanos::SECOND)
+                    .saturating_add(i64::from(stamp.tv_nsec)),
+            );
+            if let Some(faked) = shown(Func::Statx, genuine) {
+                let split = faked.to_timespec();
+                stamp.tv_sec = split.tv_sec;
+                stamp.tv_nsec = u32::try_from(split.tv_nsec).unwrap_or(0);
+            }
+        }
+    }
 }
 
 /// Linux's own `stat`, which carries the birth time the older buffers have no room for and says in
@@ -523,23 +543,26 @@ pub(crate) unsafe fn statx(
         return result;
     }
     // Safety: `buf` is non-null, the caller guarantees it, and the genuine call has filled it.
-    for (filled, stamp) in unsafe { &mut *buf }.stamps() {
-        if filled == 0 {
-            continue;
-        }
-        let genuine = Nanos(
-            stamp
-                .tv_sec
-                .saturating_mul(Nanos::SECOND)
-                .saturating_add(i64::from(stamp.tv_nsec)),
-        );
-        if let Some(faked) = shown(Func::Statx, genuine) {
-            let split = faked.to_timespec();
-            stamp.tv_sec = split.tv_sec;
-            stamp.tv_nsec = u32::try_from(split.tv_nsec).unwrap_or(0);
-        }
-    }
+    unsafe { &mut *buf }.show();
     result
+}
+
+/// Shows what the session shows in the timestamps of a `statx` buffer the kernel has just filled
+/// for a call made by number. libc has a function for that call, and libuv, and with it every
+/// program on Node, makes it through `syscall()` all the same.
+///
+/// The kernel copies the buffer out wherever it lies, so it is read and written back the same way.
+///
+/// # Safety
+/// `buf` must be valid for reads and writes of a `statx`, with no alignment asked of it.
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn statx_filled(buf: *mut Statx) {
+    // Safety: the caller guarantees `buf` for an unaligned read.
+    let mut filled = unsafe { buf.read_unaligned() };
+    filled.show();
+    // Safety: the caller guarantees `buf` for an unaligned write.
+    unsafe { buf.write_unaligned(filled) };
 }
 
 /// The pair of instants a set names, as `utimensat` takes them: the access time, then the

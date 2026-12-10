@@ -8,7 +8,8 @@
    case can ask whether the timestamps agree with the clock without knowing what the clock was set
    to. Each reader reports `<key>.atime`, `<key>.mtime` and `<key>.ctime` in nanoseconds. The birth
    time comes from `statx` where that is the only buffer with room for it, and from every `stat`
-   buffer where the platform keeps one there; `birth.in_stat` says which. The `64` spellings are
+   buffer where the platform keeps one there; `birth.in_stat` says which. `sys_statx` is `statx`
+   asked for by number. The `64` spellings are
    reported only where the libc has them, and on x86_64 macOS every reader here is compiled to the
    `$INODE64` spelling of its own name, which fills the buffer this file declares. On glibc the
    readers are reported a second time under the `__xstat` names, which is how a program built
@@ -39,6 +40,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 #define NS_PER_S 1000000000LL
 
@@ -195,25 +199,41 @@ static void read_them_all(void) {
     printf("birth.in_stat=%d\n", BIRTH_IN_STAT);
 }
 
-/* Linux's own reader, the one that carries a birth time. */
+#ifdef STATX_BASIC_STATS
+/* What one `statx` call filled in, under `key`. */
+static void report_statx(const char *key, const struct statx *sx) {
+    printf("%s.available=1\n", key);
+    printf("%s.atime=%lld\n", key, nanos(sx->stx_atime.tv_sec, sx->stx_atime.tv_nsec));
+    printf("%s.mtime=%lld\n", key, nanos(sx->stx_mtime.tv_sec, sx->stx_mtime.tv_nsec));
+    printf("%s.ctime=%lld\n", key, nanos(sx->stx_ctime.tv_sec, sx->stx_ctime.tv_nsec));
+    printf("%s.has_btime=%d\n", key, (sx->stx_mask & STATX_BTIME) ? 1 : 0);
+    if (sx->stx_mask & STATX_BTIME) {
+        printf("%s.btime=%lld\n", key, nanos(sx->stx_btime.tv_sec, sx->stx_btime.tv_nsec));
+    }
+}
+#endif
+
+/* Linux's own reader, the one that carries a birth time: by name, and then by number, which is how
+   libuv, and with it every program on Node, asks for it. */
 static void read_statx(void) {
 #ifdef STATX_BASIC_STATS
     struct statx sx;
-    if (statx(AT_FDCWD, path, 0, STATX_ALL, &sx) != 0) {
+    if (statx(AT_FDCWD, path, 0, STATX_ALL, &sx) == 0) {
+        report_statx("statx", &sx);
+    } else {
         printf("statx.available=0\n");
+    }
+#ifdef SYS_statx
+    memset(&sx, 0, sizeof sx);
+    if (syscall(SYS_statx, AT_FDCWD, path, 0, STATX_ALL, &sx) == 0) {
+        report_statx("sys_statx", &sx);
         return;
     }
-    printf("statx.available=1\n");
-    printf("statx.atime=%lld\n", nanos(sx.stx_atime.tv_sec, sx.stx_atime.tv_nsec));
-    printf("statx.mtime=%lld\n", nanos(sx.stx_mtime.tv_sec, sx.stx_mtime.tv_nsec));
-    printf("statx.ctime=%lld\n", nanos(sx.stx_ctime.tv_sec, sx.stx_ctime.tv_nsec));
-    printf("statx.has_btime=%d\n", (sx.stx_mask & STATX_BTIME) ? 1 : 0);
-    if (sx.stx_mask & STATX_BTIME) {
-        printf("statx.btime=%lld\n", nanos(sx.stx_btime.tv_sec, sx.stx_btime.tv_nsec));
-    }
+#endif
 #else
     printf("statx.available=0\n");
 #endif
+    printf("sys_statx.available=0\n");
 }
 
 /* What the file says after a setter ran: the round trip through both conversions. */

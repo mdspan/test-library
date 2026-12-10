@@ -88,6 +88,9 @@ const READERS: &[&str] = &[
 #[cfg(not(target_os = "linux"))]
 const READERS: &[&str] = &["stat", "fstat", "lstat", "fstatat"];
 
+/// The two ways the target asks for `statx`: by name, and by number through `syscall()`.
+const STATX_READERS: &[&str] = &["statx", "sys_statx"];
+
 /// The three timestamps every `stat` buffer carries.
 const STAMPS: &[&str] = &["atime", "mtime", "ctime"];
 
@@ -150,10 +153,12 @@ fn every_reading(report: &Report) -> Vec<String> {
     if birth_in_stat(report) {
         keys.extend(READERS.iter().map(|reader| format!("{reader}.btime")));
     }
-    if report.nanos("statx.available") == 1 {
-        keys.extend(STAMPS.iter().map(|stamp| format!("statx.{stamp}")));
-        if report.nanos("statx.has_btime") == 1 {
-            keys.push("statx.btime".to_owned());
+    for statx in STATX_READERS {
+        if report.nanos(&format!("{statx}.available")) == 1 {
+            keys.extend(STAMPS.iter().map(|stamp| format!("{statx}.{stamp}")));
+            if report.nanos(&format!("{statx}.has_btime")) == 1 {
+                keys.push(format!("{statx}.btime"));
+            }
         }
     }
     keys
@@ -205,18 +210,25 @@ fn statx_carries_a_birth_time_faked_with_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let report = stamps(dir.path(), &[("LIBTIMEWARP_SHIFT", "-2h")]);
 
-    assert_eq!(report.nanos("statx.available"), 1, "this system has statx");
-    assert_eq!(
-        report.nanos("statx.has_btime"),
-        1,
-        "this filesystem keeps a birth time"
-    );
-    assert_near(
-        "statx.btime",
-        report.nanos("statx.btime"),
-        report.before - 2 * HOUR,
-        2 * SECOND,
-    );
+    for statx in STATX_READERS {
+        assert_eq!(
+            report.nanos(&format!("{statx}.available")),
+            1,
+            "this system has {statx}"
+        );
+        assert_eq!(
+            report.nanos(&format!("{statx}.has_btime")),
+            1,
+            "this filesystem keeps a birth time"
+        );
+        let key = format!("{statx}.btime");
+        assert_near(
+            &key,
+            report.nanos(&key),
+            report.before - 2 * HOUR,
+            2 * SECOND,
+        );
+    }
 }
 
 /// The same where the birth time sits in the `stat` buffer itself, so every reader carries one and
