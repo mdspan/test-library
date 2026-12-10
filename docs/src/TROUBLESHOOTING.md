@@ -74,6 +74,8 @@ log.
   [configuration file](CONFIGURATION.md#the-configuration-file).
 - `libtimewarp info` may show a fault: an earlier wrong value sent the whole
   session to real time.
+- The session directory may have no room left for another session file; see
+  [Cleaning Up](SESSIONS.md#cleaning-up).
 
 **A child program ignores its own settings.** It joined its parent's
 session, as every child does. See

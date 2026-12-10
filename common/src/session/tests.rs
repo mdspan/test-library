@@ -245,6 +245,37 @@ fn a_name_that_collides_fails_instead_of_landing_on_a_live_session() {
 }
 
 #[test]
+fn a_file_is_given_every_one_of_its_bytes_as_a_zero() {
+    use std::os::fd::AsRawFd;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("filled");
+    let file = fs::File::create(&path).unwrap();
+    // Past one buffer of zeroes and short of a whole number of them.
+    let len = 40_000;
+    fill_with_zeroes(file.as_raw_fd(), len).unwrap();
+    drop(file);
+
+    let written = fs::read(&path).unwrap();
+    assert_eq!(written.len(), len);
+    assert!(written.iter().all(|&byte| byte == 0));
+}
+
+/// `/dev/full` refuses every write with `ENOSPC`, the answer of a filesystem with no room left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_with_no_room_for_its_bytes_is_refused() {
+    use std::os::fd::AsRawFd;
+
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let refused = fill_with_zeroes(full.as_raw_fd(), 8192).unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(libc::ENOSPC));
+}
+
+#[test]
 fn a_creator_that_cannot_make_its_lock_file_leaves_nothing_behind() {
     let tmp = tempfile::tempdir().unwrap();
     let setup = setup_in(tmp.path());

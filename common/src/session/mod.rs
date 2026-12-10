@@ -752,12 +752,7 @@ fn publish(
     build: &mut Build,
 ) -> Result<Session, SessionError> {
     let len = build.len;
-    // `len` is a handful of pages, so the conversion cannot fail.
-    let file_len = libc::off_t::try_from(len).unwrap_or(libc::off_t::MAX);
-    // Safety: the descriptor is open for writing.
-    if unsafe { libc::ftruncate(file.0, file_len) } != 0 {
-        return Err(io::Error::last_os_error().into());
-    }
+    fill_with_zeroes(file.0, len)?;
     let base = map(file.0, len)?;
     drop(file);
     let mut session = Session {
@@ -853,6 +848,33 @@ impl Build {
             fault,
         })
     }
+}
+
+/// Gives the empty file open at `fd` its `len` bytes, every one written as a zero.
+///
+/// Writing makes the filesystem allocate every block of the file here, where one with no room
+/// left answers `ENOSPC`, an error like any other. Every later store through the mapping, in the
+/// creator's constructor or in a hook writing its arena, lands on a block the file already has, so
+/// none raises the `SIGBUS` of a store that finds no block.
+fn fill_with_zeroes(fd: libc::c_int, len: usize) -> io::Result<()> {
+    const ZEROES: [u8; 16 * 1024] = [0; 16 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let chunk = left.min(ZEROES.len());
+        // Safety: the descriptor is open for writing, and the buffer holds `chunk` bytes.
+        let wrote = unsafe { libc::write(fd, ZEROES.as_ptr().cast(), chunk) };
+        match usize::try_from(wrote) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(wrote) => left = left.saturating_sub(wrote),
+            Err(_) => {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 struct FdGuard(libc::c_int);

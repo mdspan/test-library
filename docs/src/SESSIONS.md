@@ -108,6 +108,12 @@ rm -r "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/libtimewarp*
 Remove only sessions whose programs have exited. A running program keeps
 using its session, and the controller can no longer find a deleted one.
 
+A session file takes two pages or more, and a runtime directory is often a
+small in-memory filesystem. Once the directory has no room for another
+session file, a program started under the library logs an `error` line and
+runs on real time, or exits when
+[`LIBTIMEWARP_FAIL_CLOSED`](CONFIGURATION.md#failing-closed) is set.
+
 ## After an Upgrade
 
 A session file written by a different version of libtimewarp may have a

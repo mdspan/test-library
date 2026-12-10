@@ -311,6 +311,63 @@ fn an_unusable_inherited_path_leaves_the_program_on_genuine_time() {
     );
 }
 
+/// A wrapper that runs a target with a filesystem of `size` mounted over `dir`, in a user namespace
+/// and a mount namespace of its own, or `None` where this machine will not make one for this user.
+///
+/// After the target it reports `status`, what the target ended with, and `left`, how many entries
+/// the session directory holds, since nothing outside the namespace can look inside the mount.
+#[cfg(target_os = "linux")]
+fn on_a_filesystem_of(size: &str, dir: &Path) -> Option<Vec<String>> {
+    let mount = format!("mount -t tmpfs -o size={size} tmpfs \"$0\"");
+    let namespace = ["unshare", "-U", "-r", "-m", "sh", "-c"];
+    let mounts = std::process::Command::new(namespace[0])
+        .args(&namespace[1..])
+        .arg(&mount)
+        .arg(dir)
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !mounts {
+        return None;
+    }
+    let script = format!(
+        "{mount} || exit 1; \"$@\"; echo \"status=$?\"; \
+         echo \"left=$(ls -A \"$0/libtimewarp\" | wc -l)\""
+    );
+    let mut wrapper: Vec<String> = namespace.iter().map(|&word| word.to_owned()).collect();
+    wrapper.push(script);
+    wrapper.push(dir.to_string_lossy().into_owned());
+    Some(wrapper)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_directory_with_no_room_for_a_session_leaves_the_program_on_genuine_time() {
+    let dir = tempfile::tempdir().unwrap();
+    // One page, where a session file takes two.
+    let Some(wrapper) = on_a_filesystem_of("4k", dir.path()) else {
+        eprintln!("skipped: this machine will not mount a filesystem in a user namespace");
+        return;
+    };
+    let report = Run::prog("probe")
+        .through_resetting(&wrapper)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .run();
+
+    assert_eq!(
+        report.nanos("status"),
+        0,
+        "the target did not run to its end\n{}",
+        report.stderr
+    );
+    report.assert_wall_clock("probe", 0);
+    assert_eq!(
+        report.nanos("left"),
+        0,
+        "a creator that found no room left something behind"
+    );
+}
+
 #[test]
 fn the_session_directory_follows_xdg_runtime_dir_when_no_dir_is_named() {
     let dir = tempfile::tempdir().unwrap();
