@@ -1096,7 +1096,7 @@ fn a_faster_clock_stretches_the_distance_back_to_a_timestamp() {
 }
 
 #[test]
-fn a_timestamp_never_reads_before_the_epoch() {
+fn a_timestamp_from_after_the_epoch_never_reads_before_it() {
     let tmp = tempfile::tempdir().unwrap();
     let mut setup = setup_in(tmp.path());
     setup.realtime_at = Some(Nanos(Nanos::SECOND));
@@ -1112,6 +1112,22 @@ fn a_timestamp_never_reads_before_the_epoch() {
     }
     // And a timestamp the filesystem wrote at the epoch itself, which is older still.
     assert_eq!(timestamp_shown(header, Nanos::ZERO), Some(Nanos::ZERO));
+}
+
+#[test]
+fn a_timestamp_from_before_the_epoch_converts_like_any_other() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut setup = setup_in(tmp.path());
+    setup.realtime.shift = Nanos(-7_200 * Nanos::SECOND);
+    let session = create(&setup).unwrap();
+    let header = session.header();
+
+    // A whole number of hours back converts every instant exactly, so a file dated in 1969 shows
+    // two hours earlier still, and the date the program sets reads back as set.
+    let genuine = Nanos(-1_000_000 * Nanos::SECOND + 123_456_789);
+    let shown = Nanos(genuine.0 - 7_200 * Nanos::SECOND);
+    assert_eq!(timestamp_shown(header, genuine), Some(shown));
+    assert_eq!(timestamp_stored(header, shown), Some(genuine));
 }
 
 #[test]
