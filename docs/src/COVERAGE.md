@@ -15,7 +15,9 @@ the groups.
 | macOS | `mach_absolute_time`, `mach_continuous_time`, `mach_approximate_time`, `mach_continuous_approximate_time`, `clock_gettime_nsec_np`, and `clock_get_time` on a port from `host_get_clock_service` |
 
 A function that names no clock, `time` or `gettimeofday` for instance, reads
-the wall clock. Each clock follows its [family](CLOCKS.md).
+the wall clock, and one that reports CPU time reads the CPU clock of the
+process or thread it asks about. Each clock follows its
+[family](CLOCKS.md).
 
 The timezone `gettimeofday` can be handed is not faked: it comes back as
 the system leaves it without the library.
@@ -149,9 +151,21 @@ real current time.
 
 A date you set reads back as you set it, to the nanosecond, whichever call
 set it. Above a rate of 1 the faked clock skips nanoseconds, and a date
-reads back fewer than that many nanoseconds later. A date the system
+reads back fewer than that many nanoseconds later. With a wall clock
+[timebase](CLOCKS.md#timebases) other than `CLOCK_REALTIME`, each read and
+each set converts against its own pair of readings of the two clocks, so a
+date can move by microseconds from one read to the next, and one set to a
+whole second can read back just before it. A date the system
 refuses, such as a fraction of a second outside its range, gets the error
 the system gives it; macOS refuses none.
+
+**A live change to the wall clock moves every file's dates with it.** Each
+read and each set converts through the wall clock as it runs at that
+moment, so a [change](CONTROL.md) re-dates files dated before it too. After
+`libtimewarp shift realtime 1d`, a file you dated 2020-06-01 shows
+2020-06-02; after a rate change, a file's age is measured at the new rate
+back to when it was written; under a freeze, every file written in the
+session shows the frozen instant.
 
 ## Setting the Time
 
@@ -188,6 +202,11 @@ a time and a timezone; each gets `EINVAL`, as it does without the library.
 - A socket timeout set with `SO_RCVTIMEO` or `SO_SNDTIMEO`. The system
   counts it in real time, so at a rate other than 1 a blocking read or write
   on that socket times out early or late on the faked clock.
+- The CPU time `wait3` and `wait4` report for a child that ended, and
+  FreeBSD's `wait6`. Under a Cpu rate other than 1 they report the child's
+  real usage, where `getrusage(RUSAGE_CHILDREN)` and `times` report it
+  scaled, so a shell's `time` and GNU `time`, which read it through `wait4`
+  and `wait3`, disagree with what the child read of itself.
 - The clocks listed under [Which Clock Is in Which Family](CLOCKS.md#which-clock-is-in-which-family)
   as never faked.
 - Programs that read the time without the C library, beyond the ones

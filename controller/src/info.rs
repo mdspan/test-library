@@ -48,7 +48,9 @@ pub struct Info {
     pub boottime: FamilyInfo,
     /// The Cpu family, whose rate is fixed at creation.
     pub cpu: FamilyInfo,
-    /// Why the session stopped faking, or `None` while it still is.
+    /// The first thing a process of the session could not set up, or `None` while nothing has
+    /// failed. On the null keeper it is why the whole session runs on genuine time; on the affine
+    /// keeper only the process it names does.
     pub fault: Option<Fault>,
 }
 

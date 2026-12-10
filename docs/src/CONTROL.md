@@ -7,7 +7,8 @@ run. The piece that does this is the **controller**:
 ## Reading
 
 - **get** a family: what it shows right now, the same value every program
-  in the session is getting.
+  in the session is getting. In a session with a [hook](HOOKS.md), it is
+  what the programs get when the hook declines.
 - **info**: how the session was set up, each family's rate and timebase, and
   whether something went wrong.
 
@@ -37,6 +38,9 @@ The rules:
 - **A frozen program stays asleep.** Setting a rate back to non-zero leaves
   threads that slept while frozen asleep; see
   [Freezing is one way](COVERAGE.md#sleeps-timeouts-and-timers).
+- **File dates move with the wall clock.** A change to Realtime re-dates
+  every file the session's programs look at, the ones dated before the
+  change included; see [File Timestamps](COVERAGE.md#file-timestamps).
 - **Only one change at a time.** Two controllers changing the same session
   take turns. Programs keep reading the clock while a change is being
   prepared.

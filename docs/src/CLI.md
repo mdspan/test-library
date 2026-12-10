@@ -109,8 +109,10 @@ cpu.timebase=
 ```
 
 A non-empty `fault` means a program of the session hit a
-[wrong value](CONFIGURATION.md#when-a-value-is-wrong) and the session runs
-on real time; `fault-pid` is that program.
+[wrong value](CONFIGURATION.md#when-a-value-is-wrong), and `fault-pid` is
+that program. With `keeper=null` the whole session runs on real time; with
+`keeper=affine` only that program does, and the rest of the session keeps
+its faked clock.
 
 A change prints each family it touched once, in the order the family first
 appears on the command line: what the family shows after a `shift` or

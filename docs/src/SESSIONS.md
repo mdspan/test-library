@@ -13,10 +13,13 @@ Setting `LIBTIMEWARP_SHIFT` differently for a command run from a faked
 shell has no effect: that command joins the shell's session.
 
 To start an independent session from inside a faked shell, unset the
-variable that names the session:
+variable that names the session. The new session reads every other
+setting in its environment, the ones the shell was started with included,
+so unset those that contradict the new ones too, such as a
+`LIBTIMEWARP_TIME` beside a new `LIBTIMEWARP_SHIFT`:
 
 ```sh
-env -u LIBTIMEWARP__SHARED_FILE LIBTIMEWARP_SHIFT=-1d LD_PRELOAD=$TIMEWARP ./other-program
+env -u LIBTIMEWARP__SHARED_FILE -u LIBTIMEWARP_TIME LIBTIMEWARP_SHIFT=-1d LD_PRELOAD=$TIMEWARP ./other-program
 ```
 
 ## How Programs Find the Session
@@ -92,7 +95,13 @@ the programs of one user.
 
 Programs in different containers can share a session as long as they run as
 the same user and see the same directory. Set `LIBTIMEWARP_SESSION_DIR` to
-a directory mounted in both.
+a directory mounted in both. On Linux they also have to share a time
+namespace, and so does the [command-line tool](CLI.md) that changes the
+session: a container with offsets of its own for `CLOCK_MONOTONIC` and
+`CLOCK_BOOTTIME`, set by `unshare --time` or a runtime's `timeOffsets`,
+reads those clocks against another zero. Programs there see Monotonic and
+Boottime off by the offset, and a change made from outside moves them by
+it.
 
 Session names are generated, so you cannot pick one. The
 [command-line tool](CLI.md#picking-the-session) finds sessions by the

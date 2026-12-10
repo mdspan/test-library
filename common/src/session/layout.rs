@@ -66,7 +66,8 @@ impl Keeper {
 /// What a [`Fault`] says went wrong.
 ///
 /// One code covers everything this library can fail to set up, because the outcome is the same
-/// one: the null keeper with no hook. The log line beside it names the variable.
+/// one: genuine time for the process that hit it, and for the whole session, on the null keeper
+/// with no hook, when that process created it. The log line beside it names the variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum FaultCode {
@@ -93,11 +94,14 @@ impl std::fmt::Display for FaultCode {
     }
 }
 
-/// Why a session stopped faking: a [`FaultCode`] and the pid that hit it.
+/// What a process of the session could not set up: a [`FaultCode`] and the pid that hit it.
+///
+/// A fault in the creator puts the whole session on the null keeper, and one in a process that
+/// joined later sends that process alone to genuine time.
 ///
 /// The pair lives in one 64-bit word, the code in the low half and the pid in the high one, so it
 /// is written in a single store and a crash mid-write leaves a whole value behind. Zero is not a
-/// fault: it is what the slot holds while the session is still faking.
+/// fault: it is what the slot holds until a process records one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fault {
     /// What went wrong.
@@ -377,7 +381,7 @@ pub struct Header {
     pub creation_time: i64,
     /// The hook library an attacher loads, NUL-terminated. See [`Header::hook_path`].
     pub hook_path: [u8; HOOK_PATH_MAX],
-    /// Why the session stopped faking, or zero while it still is.
+    /// The first [`Fault`] a process of the session recorded, or zero while none has.
     pub fault: AtomicU64,
     /// The seqlock guarding [`Header::live`] and [`Header::shadow`].
     pub seqlock: SeqBlock,
@@ -492,7 +496,7 @@ impl Header {
             .is_ok()
     }
 
-    /// The fault this session carries, or `None` while it is still faking.
+    /// The first fault a process of the session recorded, or `None` while none has.
     #[must_use]
     pub fn fault(&self) -> Option<Fault> {
         Fault::from_word(self.fault.load(Ordering::Acquire))

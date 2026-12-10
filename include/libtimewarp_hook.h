@@ -169,7 +169,7 @@ enum libtimewarp_func {
 struct libtimewarp_call {
     uint32_t func;    /* which interposed function, from enum libtimewarp_func */
     uint32_t kind;    /* which conversion, from enum libtimewarp_kind */
-    int32_t clock;    /* the clock id the call names; CLOCK_REALTIME when it names none */
+    int32_t clock;    /* the clock id the call names, or one of the family it follows */
     int64_t value;    /* the number to convert, in nanoseconds */
     int64_t real_ns;  /* the genuine reading of clock, now */
     int64_t keeper;   /* what the keeper would return for this call */

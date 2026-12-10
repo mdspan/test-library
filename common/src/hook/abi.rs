@@ -276,7 +276,7 @@ pub struct Call {
     pub func: u32,
     /// Which of the four conversions, a [`Kind`].
     pub kind: u32,
-    /// The clock id the call names, or `CLOCK_REALTIME` when it names none.
+    /// The clock id the call names, or, when it names none, a clock of the family it follows.
     pub clock: i32,
     /// The number to convert.
     pub value: i64,

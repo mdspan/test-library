@@ -86,7 +86,7 @@ the error is logged and the programs run on real time.
 | --- | --- |
 | `func` | Which function the program called, from `enum libtimewarp_func`: `LIBTIMEWARP_FUNC_CLOCK_GETTIME`, `LIBTIMEWARP_FUNC_NANOSLEEP`, `LIBTIMEWARP_FUNC_STAT`, and so on. Aliases report the name they alias. A clock the Go runtime reads for itself arrives as `LIBTIMEWARP_FUNC_CLOCK_GETTIME`. |
 | `kind` | Which of the four conversions below this is. |
-| `clock` | The clock id being read or waited on. Calls that name no clock carry `CLOCK_REALTIME`. |
+| `clock` | The clock id being read or waited on. A call that names no clock carries one of the family it follows: `CLOCK_REALTIME` for a wall-clock read, a file timestamp, `alarm`, and setting the clock; the Monotonic family's timebase for a sleep or timeout given as a duration and for the elapsed time of `times`; `CLOCK_THREAD_CPUTIME_ID` for `getrusage` on the calling thread; and `CLOCK_PROCESS_CPUTIME_ID` for the rest of CPU time, such as `clock` and `setitimer(ITIMER_VIRTUAL)`. |
 | `value` | The number to convert, in nanoseconds. |
 | `real_ns` | The real reading of `clock` right now. |
 | `keeper` | The answer the call gets if the hook declines. |
@@ -157,6 +157,16 @@ has to hold up there:
 - keeps its stack frames small;
 - returns normally, since a `longjmp` out of the hook leaves that thread
   bypassing the hook from then on.
+
+A Go program built without the cgo runtime reads the clock on threads the
+C library never set up, and on Linux x86_64 their thread pointer is the Go
+runtime's own. A hook called there must not touch the C library's
+per-thread state: no `__thread` variables, and no function that can set
+`errno` or, in glibc, is a cancellation point, such as `write`, `read`,
+`open`, `close`, or `nanosleep`. A call of either kind crashes the program
+at its first clock read. A failing `libtimewarp_genuine_clock_gettime` sets
+`errno` too, so name only clocks the system has. A hook that makes its
+system calls itself, without a C library wrapper, holds up there.
 
 On Linux arm64, a clock read the Go runtime makes reaches the hook with
 every signal blocked. The runtime keeps its own state in a register that a

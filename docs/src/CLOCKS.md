@@ -43,10 +43,12 @@ A few clocks are never faked, so they keep reporting real time:
 
 - On Linux, clocks that belong to hardware devices, such as a PTP network
   card. Those exist to measure real time against the outside world.
-- The CPU clocks of other processes and threads, from
-  `clock_getcpuclockid` and `pthread_getcpuclockid`. The Cpu family changes
-  how a program sees its own usage, and a measurement of somebody else is
-  reported as it is.
+- The CPU clocks `clock_getcpuclockid` and `pthread_getcpuclockid` hand
+  out, the ones a program gets for itself and its own threads included.
+  The Cpu family changes how a program sees its own usage through
+  `CLOCK_PROCESS_CPUTIME_ID`, `CLOCK_THREAD_CPUTIME_ID`, and the calls
+  that report CPU time; a clock made for one particular process or thread
+  reports it as it is.
 
 A `clock_settime` of one of these goes to the system, which answers it as it
 would without the library; see [Setting the Time](COVERAGE.md#setting-the-time).
@@ -91,9 +93,12 @@ scaled on its own.
   Timeouts, uptime, and benchmarks are untouched.
 - **Speed a program up.** `LIBTIMEWARP_RATE=10` runs every elapsed-time
   clock ten times faster, and sleeps and timeouts finish ten times sooner.
-- **Freeze the date and keep timeouts working.** `LIBTIMEWARP_REALTIME_RATE=0`
-  freezes the wall clock alone. Programs that measure elapsed time with a
-  monotonic clock keep running normally.
+- **Freeze the date and keep monotonic timeouts working.**
+  `LIBTIMEWARP_REALTIME_RATE=0` freezes the wall clock alone. Programs that
+  measure elapsed time with a monotonic clock keep running normally, and so
+  do their waits on it. A wait on the wall clock never ends: `timeout`,
+  `alarm`, `setitimer(ITIMER_REAL)`, `sem_timedwait`, and a condition
+  variable on its default clock all wait for the frozen date to move.
 - **Freeze everything.** `LIBTIMEWARP_RATE=0`. Programs that sleep under
   it never wake; see
   [What Gets Faked](COVERAGE.md#sleeps-timeouts-and-timers).

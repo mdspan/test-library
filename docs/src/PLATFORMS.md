@@ -36,6 +36,13 @@ externally instead, which makes the program dynamically linked as well:
 CGO_ENABLED=1 go build -ldflags=-linkmode=external -o myprog .
 ```
 
+**On musl, as on Alpine, the program has to be linked externally too.**
+musl starts a preloaded library only from the C library's own start-up
+code, which a program Go's linker links on its own never runs. Such a
+program runs on real time and logs nothing, and every program it starts
+begins a session of its own. Built with `-ldflags=-linkmode=external`, as
+above, it starts through the C library and is faked.
+
 **`LIBTIMEWARP_EMULATE_VDSO` has to be on**, which is the default, and the
 library has to be built with its default features; see
 [Installation](INSTALL.md#leaving-out-go-support).

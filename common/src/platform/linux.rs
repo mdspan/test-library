@@ -65,7 +65,8 @@ pub mod clock {
     ///
     /// Everything Linux encodes below zero falls through: a dynamic clock names a hardware device
     /// that exists to measure true time, and an id from `clock_getcpuclockid` or
-    /// `pthread_getcpuclockid` is a reading about somebody else.
+    /// `pthread_getcpuclockid`, this process's own included, is a measurement of one particular
+    /// process or thread.
     #[must_use]
     pub const fn family_of(clock: clockid_t) -> Option<Family> {
         match clock {

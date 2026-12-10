@@ -115,8 +115,9 @@ pub mod clock {
     ///
     /// The names crossed over at 15.0: through 14.x nothing counts suspended time and
     /// `CLOCK_MONOTONIC` is the Monotonic family's; from 15.0 it counts suspended time and belongs
-    /// to Boottime, with `CLOCK_UPTIME` taking its place. Ids from `clock_getcpuclockid` fall
-    /// through: a reading about somebody else is a measurement, and the honest answer is the
+    /// to Boottime, with `CLOCK_UPTIME` taking its place. Ids from `clock_getcpuclockid` and
+    /// `pthread_getcpuclockid` fall through, this process's own included: a reading through one
+    /// is a measurement of one particular process or thread, and the honest answer is the
     /// genuine one.
     #[must_use]
     pub fn family_of(clock: clockid_t) -> Option<Family> {

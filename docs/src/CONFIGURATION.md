@@ -159,7 +159,13 @@ LIBTIMEWARP_SHIFT=-400d LIBTIMEWARP_SKIP_CMDS=curl,git,git-remote-https LD_PRELO
 ```
 
 An excluded program sees the real time, and the programs it starts are
-faked as usual. Set one list or the other, never both.
+faked as usual. An excluded program creates no
+[session](SESSIONS.md), though, so when the first program is excluded,
+such as the shell under `LIBTIMEWARP_ONLY_CMDS=date sh -c '...'`, every
+faked program it starts creates a session of its own and starts the clock
+afresh: two `date`s a second apart can show the same time. To keep one
+clock across them, start the faked commands from a program that is faked
+itself. Set one list or the other, never both.
 
 ## Logging
 

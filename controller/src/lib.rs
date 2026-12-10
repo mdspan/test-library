@@ -72,7 +72,9 @@ impl Controller {
     ///
     /// The read path a target takes, so the answer is the one every process of the session is
     /// getting at this instant. A session on the null keeper answers with the genuine reading,
-    /// which is what the null keeper hands its own processes.
+    /// which is what the null keeper hands its own processes. The hook is not consulted: in a
+    /// session with one, this is the keeper's answer, which a process gets where the hook
+    /// declines.
     ///
     /// # Errors
     /// [`Error::BadArgument`] for Cpu, which has one setting and no single value it shows now,
