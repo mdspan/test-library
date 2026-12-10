@@ -1432,6 +1432,69 @@ pub(crate) unsafe fn mq_timedreceive(
         .unwrap_or_else(unsupported_size)
 }
 
+/// The genuine timeout a `futex` call is handed in place of the program's, or `None` when the call
+/// goes to the kernel as the program wrote it: an operation that takes no timeout, a wait with
+/// none, a pair the kernel refuses, or a wait nothing fakes.
+///
+/// libc has no function for this call, so a program makes it by number. The libraries that build
+/// their own locks make it that way: libstdc++ behind `std::future` and the semaphores, Rust's
+/// standard library behind `Condvar`, `park_timeout` and the channels, and Qt and abseil. Each
+/// computes its deadline from the clock the program reads, which is the faked one.
+///
+/// The operation says how the kernel reads the fourth argument. `FUTEX_WAIT` carries a relative
+/// timeout, counted on the monotonic clock. `FUTEX_WAIT_BITSET`, `FUTEX_WAIT_REQUEUE_PI` and
+/// `FUTEX_LOCK_PI2` carry an absolute deadline, on the monotonic clock or with
+/// `FUTEX_CLOCK_REALTIME` on the wall clock, and `FUTEX_LOCK_PI` one on the wall clock always.
+/// Every other operation carries a number there, which is never read as a pointer here.
+///
+/// # Safety
+/// Where `op` is one of the five waits, `timeout` must be null or valid for reads of a `timespec`.
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn futex_timeout(
+    op: libc::c_int,
+    timeout: *const libc::timespec,
+) -> Option<libc::timespec> {
+    match op & libc::FUTEX_CMD_MASK {
+        // Safety: the operation is a wait, so the caller guarantees `timeout`.
+        libc::FUTEX_WAIT => unsafe {
+            relative_timeout(Func::Futex, monotonic_timebase(), timeout, None)
+        },
+        libc::FUTEX_WAIT_BITSET | libc::FUTEX_WAIT_REQUEUE_PI | libc::FUTEX_LOCK_PI2 => {
+            let on = if op & libc::FUTEX_CLOCK_REALTIME == 0 {
+                clock::MONOTONIC
+            } else {
+                clock::REALTIME
+            };
+            // Safety: as above.
+            unsafe { absolute_deadline(Func::Futex, on, timeout) }
+        }
+        // Safety: as above.
+        libc::FUTEX_LOCK_PI => unsafe { absolute_deadline(Func::Futex, clock::REALTIME, timeout) },
+        _ => None,
+    }
+}
+
+/// The genuine deadline a `futex_waitv` call is handed in place of the program's, under the rules
+/// [`futex_timeout`] applies. Its deadline is always absolute, on the clock the call names, and the
+/// kernel takes the monotonic clock and the wall clock there and refuses every other before it
+/// reads the deadline.
+///
+/// # Safety
+/// `timeout` must be null or valid for reads of a `timespec`.
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn futex_waitv_timeout(
+    on: libc::clockid_t,
+    timeout: *const libc::timespec,
+) -> Option<libc::timespec> {
+    if on != clock::MONOTONIC && on != clock::REALTIME {
+        return None;
+    }
+    // Safety: the caller guarantees `timeout`.
+    unsafe { absolute_deadline(Func::FutexWaitv, on, timeout) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

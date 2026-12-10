@@ -3,7 +3,8 @@
 
    The groups differ by platform: `epoll`, the two `clockwait` calls and the locks and the join
    that name their clock are Linux's, `kevent` is
-   the BSDs' and its wider form macOS's, and a call by number is Linux's way of asking for one.
+   the BSDs' and its wider form macOS's, and a call by number is Linux's way of asking for one,
+   and its only way of asking for a futex wait.
    macOS has none of the timed locks, timed semaphores, message queues or C11 threads calls, and no
    way to build a condition variable on a clock other than the wall clock. A wait a platform does
    not have is not reported at all, and the suite's own list for that platform does not name it.
@@ -36,6 +37,8 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #ifdef __linux__
+#include <linux/futex.h>
+#include <stdint.h>
 #include <sys/epoll.h>
 #include <sys/syscall.h>
 #endif
@@ -202,6 +205,75 @@ static void sleeps(void) {
     done("thrd_sleep", base_ns, thrd_sleep(&request, NULL));
 #endif
 }
+
+#ifdef __linux__
+/* ---- the futex waits, which libc has no function for, so a program asks for each by number ---- */
+
+/* The numbers and the shape that arrived after the call itself, defined here for the headers that
+   predate them. */
+#ifndef SYS_futex_waitv
+#define SYS_futex_waitv 449
+#endif
+#ifndef FUTEX_LOCK_PI2
+#define FUTEX_LOCK_PI2 13
+#endif
+#ifndef FUTEX_32
+#define FUTEX_32 2
+#endif
+
+/* One futex as `futex_waitv` takes it. */
+struct waited_futex {
+    uint64_t val;
+    uint64_t uaddr;
+    uint32_t flags;
+    uint32_t reserved;
+};
+
+/* What a futex wait answered: the wait itself, or that this kernel has no such operation. */
+static void futex_done(const char *key, long rc) {
+    if (rc == -1 && errno == ENOSYS) {
+        skipped(key);
+    } else {
+        done(key, base_ns, rc);
+    }
+}
+
+/* A word nothing changes and nothing wakes, so every wait on it runs its timeout out. */
+static uint32_t quiet_word;
+
+static void futex_waits(void) {
+    struct waited_futex waited = {0, (uint64_t)(uintptr_t)&quiet_word,
+                                  FUTEX_32 | FUTEX_PRIVATE_FLAG, 0};
+    struct timespec timeout;
+
+    /* A relative timeout, which the kernel counts on the monotonic clock. */
+    timeout = spec_of(base_ns);
+    begin();
+    done("sys_futex_wait", base_ns,
+         syscall(SYS_futex, &quiet_word, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, &timeout, NULL, 0));
+
+    /* An absolute deadline on the monotonic clock, and then one on the wall clock. */
+    timeout = deadline_on(CLOCK_MONOTONIC);
+    begin();
+    done("sys_futex_wait_bitset", base_ns,
+         syscall(SYS_futex, &quiet_word, FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG, 0, &timeout, NULL,
+                 FUTEX_BITSET_MATCH_ANY));
+
+    timeout = deadline_on(CLOCK_REALTIME);
+    begin();
+    done("sys_futex_wait_bitset_wall", base_ns,
+         syscall(SYS_futex, &quiet_word,
+                 FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME, 0, &timeout, NULL,
+                 FUTEX_BITSET_MATCH_ANY));
+
+    /* The wait on several futexes at once, whose deadline is read on the clock the call names. */
+    timeout = deadline_on(CLOCK_MONOTONIC);
+    begin();
+    errno = 0;
+    futex_done("sys_futex_waitv",
+               syscall(SYS_futex_waitv, &waited, 1, 0, &timeout, CLOCK_MONOTONIC));
+}
+#endif
 
 /* ---- a sleep cut short, whose remainder must come back in faketime ---- */
 
@@ -467,11 +539,18 @@ static pthread_rwlock_t held_rwlock = PTHREAD_RWLOCK_INITIALIZER;
 static mtx_t held_c11;
 static sem_t holder_ready;
 static sem_t holder_release;
+#ifdef __linux__
+/* The holder's thread id, which is what a priority-inheritance futex names its owner by. */
+static uint32_t holder_tid;
+#endif
 
 /* Takes every lock the timed locks below are measured against, and holds them until released. It
    waits on a plain semaphore, which is not a call the library takes over. */
 static void *holder(void *arg) {
     (void)arg;
+#ifdef __linux__
+    holder_tid = (uint32_t)syscall(SYS_gettid);
+#endif
     pthread_mutex_lock(&held_mutex);
     pthread_rwlock_wrlock(&held_rwlock);
     mtx_lock(&held_c11);
@@ -523,6 +602,8 @@ static void timed_locks(void) {
         skipped("pthread_rwlock_clockrdlock");
         skipped("pthread_rwlock_clockwrlock");
         skipped("pthread_clockjoin_np");
+        skipped("sys_futex_lock_pi");
+        skipped("sys_futex_lock_pi2");
 #endif
         return;
     }
@@ -562,6 +643,27 @@ static void timed_locks(void) {
             pthread_rwlock_clockwrlock(&held_rwlock, CLOCK_MONOTONIC, monotonic_deadline()));
     clocked("pthread_clockjoin_np",
             pthread_clockjoin_np(thread, NULL, CLOCK_MONOTONIC, monotonic_deadline()));
+
+    /* A priority-inheritance futex the holder owns: the word names its thread, which is all the
+       kernel asks of an owner. The older lock reads its deadline on the wall clock always, and the
+       newer one on the monotonic clock unless FUTEX_CLOCK_REALTIME is set. */
+    {
+        static uint32_t owned;
+
+        owned = holder_tid;
+        deadline = deadline_on(CLOCK_REALTIME);
+        begin();
+        errno = 0;
+        futex_done("sys_futex_lock_pi",
+                   syscall(SYS_futex, &owned, FUTEX_LOCK_PI | FUTEX_PRIVATE_FLAG, 0, &deadline,
+                           NULL, 0));
+
+        owned = holder_tid;
+        errno = 0;
+        futex_done("sys_futex_lock_pi2",
+                   syscall(SYS_futex, &owned, FUTEX_LOCK_PI2 | FUTEX_PRIVATE_FLAG, 0,
+                           monotonic_deadline(), NULL, 0));
+    }
 #endif
 
     sem_post(&holder_release);
@@ -730,6 +832,9 @@ int main(int argc, char **argv) {
     base_ns = atoll(argv[1]) * 1000000LL;
 
     sleeps();
+#ifdef __linux__
+    futex_waits();
+#endif
     interrupted_sleep();
     relative_timeouts();
     aio_timeout();

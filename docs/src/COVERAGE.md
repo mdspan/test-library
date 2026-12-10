@@ -39,6 +39,7 @@ ticks, which follows the Monotonic family.
 | timeouts | all | `poll`, `select`, `pselect`, `pthread_cond_timedwait`, `aio_suspend` |
 | timeouts | Linux, FreeBSD | `ppoll`, `pthread_mutex_timedlock`, `sem_timedwait`, `sigtimedwait`, `pthread_rwlock_timedrdlock`, `pthread_rwlock_timedwrlock`, `pthread_timedjoin_np`, `recvmmsg`, `cnd_timedwait`, `mtx_timedlock`, `mq_timedsend`, `mq_timedreceive` |
 | timeouts | Linux | `epoll_wait`, `epoll_pwait`, `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait`, `pthread_mutex_clocklock`, `pthread_rwlock_clockrdlock`, `pthread_rwlock_clockwrlock`, `pthread_clockjoin_np` |
+| timeouts | Linux | `syscall()` with `SYS_futex` or `SYS_futex_waitv` |
 | timeouts | FreeBSD, macOS | `kevent`, and on macOS `kevent64` |
 | timers | all | `setitimer`, `getitimer`, `alarm` |
 | timers | Linux, FreeBSD | `timer_settime`, `timer_gettime` |
@@ -58,6 +59,19 @@ Each wait follows the family of the clock it measures:
 - `sem_timedwait` and `alarm` follow Realtime.
 - `setitimer` follows Realtime for `ITIMER_REAL`, and Cpu for the other
   two.
+- A futex wait follows Monotonic, or Realtime where its operation reads the
+  deadline on the wall clock: `FUTEX_CLOCK_REALTIME`, `FUTEX_LOCK_PI`, and a
+  `futex_waitv` that names `CLOCK_REALTIME`.
+
+**A futex wait is covered where it goes through `syscall()`.** The C
+library has no function for one, so a library that builds its own locks asks
+for it by number: libstdc++ behind `std::future` and its semaphores, Rust's
+standard library behind `Condvar`, `thread::park_timeout`, and the channels,
+and GLib, Qt, and abseil. The timeout of `FUTEX_WAIT`, `FUTEX_WAIT_BITSET`,
+`FUTEX_WAIT_REQUEUE_PI`, `FUTEX_LOCK_PI`, and `FUTEX_LOCK_PI2` is converted,
+along with the deadline of `futex_waitv`. A program that makes the system
+call with an instruction of its own, the Go runtime for one, waits on real
+time.
 
 **A wall clock set before 1970 still times its deadlines.** A program
 under such a clock names deadlines before 1970, and its waits and timers

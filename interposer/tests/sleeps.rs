@@ -47,6 +47,10 @@ const MONOTONIC_WAITS: &[&str] = &[
     "clock_nanosleep_absolute",
     "sys_nanosleep",
     "sys_clock_nanosleep",
+    "sys_futex_wait",
+    "sys_futex_wait_bitset",
+    "sys_futex_waitv",
+    "sys_futex_lock_pi2",
     "sleep",
     "usleep",
     "thrd_sleep",
@@ -107,7 +111,26 @@ const MONOTONIC_WAITS: &[&str] = &[
 
 /// Every wait measured against the Realtime family: an absolute deadline on the wall clock,
 /// whether the call names that clock itself or takes it as the only one it has.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+const REALTIME_WAITS: &[&str] = &[
+    "clock_nanosleep_wall",
+    "pthread_mutex_timedlock",
+    "pthread_rwlock_timedrdlock",
+    "pthread_rwlock_timedwrlock",
+    "pthread_timedjoin_np",
+    "mtx_timedlock",
+    "sem_timedwait",
+    "pthread_cond_timedwait",
+    "pthread_cond_timedwait_after_destroy",
+    "cnd_timedwait",
+    "mq_timedreceive",
+    "mq_timedsend",
+    "sys_futex_wait_bitset_wall",
+    "sys_futex_lock_pi",
+];
+
+/// The same for FreeBSD, which has no futex to wait on.
+#[cfg(target_os = "freebsd")]
 const REALTIME_WAITS: &[&str] = &[
     "clock_nanosleep_wall",
     "pthread_mutex_timedlock",
@@ -146,10 +169,14 @@ fn waits_program() -> PathBuf {
 }
 
 /// One run of it, asking every wait for `base_millis` of faketime.
+///
+/// The run is given a bound to end within, so a wait that outlasts what it was asked for by far
+/// fails its test.
 fn waits(dir: &Path, base_millis: i64, env: &[(&str, &str)]) -> Report {
     let mut run = Run::new(waits_program())
         .without_library()
         .session_dir(dir)
+        .within(std::time::Duration::from_secs(120))
         .arg(base_millis.to_string());
     for (name, value) in env {
         run = run.env(name, value);
@@ -179,13 +206,13 @@ fn assert_blocked(report: &Report, key: &str, expected: i64) {
 
 /// How many of the waits above a run may find missing.
 ///
-/// On Linux `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait` and the three locks and the
-/// join that name their clock, each on a kernel or a libc older than the suite runs on. On FreeBSD
-/// the two timed message queues, which need the `mqueuefs` module loaded, and the asynchronous
-/// read, which a kernel may have turned off. On macOS the asynchronous read alone, for the same
-/// reason.
+/// On Linux `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait`, the three locks and the
+/// join that name their clock, `futex_waitv` and the two priority-inheritance futex locks, each on
+/// a kernel or a libc older than the suite runs on. On FreeBSD the two timed message queues, which
+/// need the `mqueuefs` module loaded, and the asynchronous read, which a kernel may have turned
+/// off. On macOS the asynchronous read alone, for the same reason.
 #[cfg(target_os = "linux")]
-const MAY_BE_MISSING: usize = 7;
+const MAY_BE_MISSING: usize = 10;
 #[cfg(target_os = "freebsd")]
 const MAY_BE_MISSING: usize = 3;
 #[cfg(target_os = "macos")]
@@ -535,7 +562,8 @@ fn shared_wait_funcs() -> Vec<(&'static str, i64, i64)> {
 
 /// The ones only Linux has, plus the four this platform reaches under their own names: glibc keeps
 /// `thrd_sleep`, `cnd_timedwait`, `mtx_timedlock` and `recvmmsg` inside libc, over names no loader
-/// can reach, so each arrives at the hook as itself.
+/// can reach, so each arrives at the hook as itself. A futex wait has no name in libc at all and
+/// arrives under a number of its own.
 #[cfg(target_os = "linux")]
 fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let monotonic = i64::from(libc::CLOCK_MONOTONIC);
@@ -550,6 +578,8 @@ fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
         ("mtx_timedlock", 220, realtime),
         ("mq_timedsend", 221, realtime),
         ("mq_timedreceive", 222, realtime),
+        ("a futex wait by number", 228, monotonic),
+        ("a futex wait by number on the wall clock", 228, realtime),
     ]
 }
 
@@ -585,6 +615,7 @@ fn wait_funcs() -> Vec<(&'static str, i64, i64)> {
 #[cfg(target_os = "linux")]
 fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let monotonic = i64::from(libc::CLOCK_MONOTONIC);
+    let realtime = i64::from(libc::CLOCK_REALTIME);
     vec![
         ("epoll_pwait2", 206, monotonic),
         ("pthread_cond_clockwait", 209, monotonic),
@@ -593,6 +624,9 @@ fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
         ("pthread_rwlock_clockrdlock", 225, monotonic),
         ("pthread_rwlock_clockwrlock", 226, monotonic),
         ("pthread_clockjoin_np", 227, monotonic),
+        ("sys_futex_lock_pi", 228, realtime),
+        ("sys_futex_lock_pi2", 228, monotonic),
+        ("sys_futex_waitv", 229, monotonic),
     ]
 }
 

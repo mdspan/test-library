@@ -175,8 +175,10 @@ const SYS_TIME: Option<libc::c_long> = Some(libc::SYS_time);
 #[cfg(not(target_arch = "x86_64"))]
 const SYS_TIME: Option<libc::c_long> = None;
 
-/// A call asked for by number. The three numbers that read a clock are the interposed reads; every
-/// other number reaches the kernel exactly as it was given, and answers exactly what it answered.
+/// A call asked for by number. The three numbers that read a clock are the interposed reads, the
+/// two that sleep are the interposed sleeps, and a futex wait blocks for its timeout converted;
+/// every other number reaches the kernel exactly as it was given, and answers exactly what it
+/// answered.
 ///
 /// libc declares this variadic, and this takes the six arguments a Linux system call can have
 /// instead, which is the same register layout a variadic call builds and the same one libc's own
@@ -195,6 +197,22 @@ pub(super) unsafe extern "C" fn syscall(
     arg4: libc::c_long,
     arg5: libc::c_long,
 ) -> libc::c_long {
+    if number == libc::SYS_futex {
+        // Safety: the program passes this number an operation, and a `timespec` beside it where
+        // the operation is a wait.
+        let converted = unsafe { wait::futex_timeout(as_int(arg1), as_ptr(arg3)) };
+        let timeout = converted.as_ref().map_or(arg3, as_arg);
+        // Safety: the timeout is ours or the program's, and every other argument is the program's
+        // own, passed on untouched.
+        return unsafe { genuine_syscall(number, [arg0, arg1, arg2, timeout, arg4, arg5]) };
+    }
+    if number == libc::SYS_futex_waitv {
+        // Safety: the program passes this number a `timespec` and the clock it is read on.
+        let converted = unsafe { wait::futex_waitv_timeout(as_clock(arg4), as_ptr(arg3)) };
+        let timeout = converted.as_ref().map_or(arg3, as_arg);
+        // Safety: as for `SYS_futex`.
+        return unsafe { genuine_syscall(number, [arg0, arg1, arg2, timeout, arg4, arg5]) };
+    }
     if number == libc::SYS_clock_gettime {
         // Safety: the program passes this number a clock id and a `timespec`.
         let result = unsafe { interpose::clock_gettime(as_clock(arg0), as_ptr(arg1)) };
@@ -246,6 +264,11 @@ pub(super) unsafe extern "C" fn syscall(
 /// The pointer a system call argument carries.
 fn as_ptr<T>(arg: libc::c_long) -> *mut T {
     std::ptr::with_exposed_provenance_mut(usize::try_from(arg.cast_unsigned()).unwrap_or(0))
+}
+
+/// A value of ours as the system call argument that points at it.
+fn as_arg<T>(value: &T) -> libc::c_long {
+    libc::c_long::try_from(std::ptr::from_ref(value).expose_provenance().cast_signed()).unwrap_or(0)
 }
 
 /// The `int` a system call argument carries: the low half of the register, which is what the

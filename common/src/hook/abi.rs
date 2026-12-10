@@ -212,6 +212,10 @@ funcs! {
     PthreadRwlockClockwrlock = 226, "LIBTIMEWARP_FUNC_PTHREAD_RWLOCK_CLOCKWRLOCK";
     /// `pthread_clockjoin_np`.
     PthreadClockjoinNp = 227, "LIBTIMEWARP_FUNC_PTHREAD_CLOCKJOIN_NP";
+    /// Linux `futex`, which libc has no function for: a wait made through `syscall()`.
+    Futex = 228, "LIBTIMEWARP_FUNC_FUTEX";
+    /// Linux `futex_waitv`, made through `syscall()` as well.
+    FutexWaitv = 229, "LIBTIMEWARP_FUNC_FUTEX_WAITV";
 
     /// `setitimer`.
     Setitimer = 300, "LIBTIMEWARP_FUNC_SETITIMER";
