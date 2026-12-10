@@ -532,6 +532,45 @@ pub(crate) unsafe fn nanosleep(
     unsafe { slept(wait, rem) }
 }
 
+/// The same sleep asked for by number through `syscall()`, which ends in the system call itself
+/// and answers as `syscall()` answers: 0, or -1 beside an `errno`. `syscall()` is no cancellation
+/// point and libc's `nanosleep` is one, so a thread with a cancellation pending sleeps through
+/// here and is cancelled where the program next lets it be.
+///
+/// # Safety
+/// As [`nanosleep`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn nanosleep_by_number(
+    req: *const libc::timespec,
+    rem: *mut libc::timespec,
+) -> libc::c_long {
+    let by_number = |req: *const libc::timespec, rem: *mut libc::timespec| {
+        let arg = |pointer: usize| libc::c_long::try_from(pointer).unwrap_or(0);
+        // Safety: the arguments are ours or the caller's, under the contract the kernel gives the
+        // call.
+        unsafe {
+            platform::genuine_syscall(
+                libc::SYS_nanosleep,
+                [arg(req.addr()), arg(rem.addr()), 0, 0, 0, 0],
+            )
+        }
+    };
+    // Safety: `req` is the caller's, read only where it is non-null.
+    let wait = unsafe { relative_wait(Func::Nanosleep, monotonic_timebase(), req) };
+    let Some(wait) = wait else {
+        return by_number(req, rem);
+    };
+    let request = wait.genuine.to_timespec();
+    let mut unused = Unused::of(rem);
+    let result = by_number(&raw const request, unused.slot());
+    if result != 0 {
+        // Safety: `rem` is the pointer `unused` was built from.
+        unsafe { unused.report(wait, rem) };
+    }
+    result
+}
+
 /// The conversion behind a relative sleep, or `None` when the call passes through as the program
 /// wrote it.
 ///

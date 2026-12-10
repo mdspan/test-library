@@ -1005,3 +1005,25 @@ fn every_spelling_of_select_refuses_what_it_refuses_without_the_library() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_asked_for_by_number_cancels_no_thread() {
+    let program = harness::program_with("syscall_cancel", &["-pthread"]);
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = Run::new(program.clone()).without_library().run();
+    let faked = Run::new(program)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_RATE", "2")
+        .run();
+    for (how, report) in [("with no library", &genuine), ("under a session", &faked)] {
+        // `syscall()` is no cancellation point, so the thread comes back from all six calls.
+        assert_eq!(
+            (report.nanos("cancel.stage"), report.nanos("cancel.reached")),
+            (6, 1),
+            "the thread was cancelled inside a call {how}\n{}",
+            report.stdout
+        );
+        assert_eq!(report.nanos("cancel.canceled"), 1, "{how}");
+    }
+}

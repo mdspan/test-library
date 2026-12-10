@@ -131,7 +131,7 @@ const SYS_TIME: Option<libc::c_long> = Some(libc::SYS_time);
 const SYS_TIME: Option<libc::c_long> = None;
 
 /// A call asked for by number. The three numbers that read a clock are the interposed reads, the
-/// two that sleep are the interposed sleeps, a futex wait blocks for its timeout converted, and
+/// two that sleep and a futex wait block in the system call itself for their time converted, and
 /// `statx` answers with the timestamps the session shows; every other number reaches the kernel
 /// exactly as it was given, and answers exactly what it answered.
 ///
@@ -204,8 +204,7 @@ pub(super) unsafe extern "C" fn syscall(
     }
     if number == libc::SYS_nanosleep {
         // Safety: the program passes this number two `timespec`s.
-        let result = unsafe { wait::nanosleep(as_ptr(arg0), as_ptr(arg1)) };
-        return libc::c_long::from(result);
+        return unsafe { wait::nanosleep_by_number(as_ptr(arg0), as_ptr(arg1)) };
     }
     if number == libc::SYS_clock_nanosleep {
         // The wait answers the `errno` itself, the way libc's function of that name does, and the
