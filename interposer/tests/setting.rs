@@ -24,7 +24,7 @@
 
 mod harness;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
@@ -87,7 +87,12 @@ impl Target {
 
     /// One run of `prog` under this target, its sessions landing in `dir`.
     fn run(&self, prog: &str, dir: &SessionDir) -> Run {
-        let run = Run::prog(prog).session_dir(dir.path());
+        self.run_built(harness::program(prog), dir)
+    }
+
+    /// The same, of a program built already: one that links more than libc.
+    fn run_built(&self, program: PathBuf, dir: &SessionDir) -> Run {
+        let run = Run::new(program).session_dir(dir.path());
         if self.resets_env {
             run.through_resetting(&self.wrapper)
         } else {
@@ -866,6 +871,45 @@ fn two_processes_in_one_session_see_the_same_move() {
             report.before,
         );
     }
+}
+
+#[test]
+fn a_thread_with_a_cancellation_pending_finishes_every_set_it_makes() {
+    let Some(target) = privileged_or_fall_back("the sets made with a cancellation pending") else {
+        return;
+    };
+    let dir = SessionDir::for_target(target);
+    let report = target
+        .run_built(harness::program_with("setter_cancel", &["-pthread"]), &dir)
+        .arg(TARGET.to_string())
+        .run();
+    assert_eq!(report.nanos("target"), TARGET);
+    assert_eq!(report.nanos("last_s"), LAST_S);
+
+    // No set of the clock is a cancellation point, so the thread ran past all three and was
+    // cancelled where the program let it be.
+    assert_eq!(
+        report.nanos("set.reached"),
+        1,
+        "the thread was cancelled inside a set: {target:?}\n{}",
+        report.stdout
+    );
+    assert_eq!(report.nanos("set.canceled"), 1, "{}", report.stdout);
+    assert_the_machine_is_untouched(&report);
+
+    for setter in ["clock_settime", "adjtime", "settimeofday"] {
+        if target.privileged {
+            assert_succeeded(&report, setter);
+        } else {
+            assert_refused(&report, setter, libc::EPERM);
+        }
+    }
+    let wanted = if target.privileged {
+        TARGET + LAST_S * SECOND
+    } else {
+        report.before
+    };
+    assert_near("after", report.nanos("after"), wanted);
 }
 
 #[test]

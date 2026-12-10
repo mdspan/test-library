@@ -305,6 +305,9 @@ fn permitted(header: &Header) -> Result<(), Refused> {
 
 /// **W1** through **W12**: one transaction of one operation on the Realtime family, the same write
 /// section a controller's commit runs.
+///
+/// With cancellation held off from the first step to the last, so the set stays what it is for
+/// the kernel: no cancellation point.
 #[expect(
     clippy::significant_drop_tightening,
     reason = "a transaction is consumed by `commit`, which is where its lock is released; the lint \
@@ -312,6 +315,7 @@ fn permitted(header: &Header) -> Result<(), Refused> {
               compile"
 )]
 fn transact(header: &Header, motion: Motion) -> Result<(), Refused> {
+    let _uncancelled = Uncancelled::enter();
     // Installing a session names its lock file in the same breath, so a session word without one
     // is a state nothing can leave behind.
     let lock_file = state::lock_file().ok_or(Refused::Denied)?;
@@ -323,6 +327,47 @@ fn transact(header: &Header, motion: Motion) -> Result<(), Refused> {
     transaction.commit()?;
     Ok(())
 }
+
+/// This thread with cancellation held off, and as it was again once this is dropped.
+///
+/// A transaction opens the lock file, waits for the write lock and closes the descriptor through
+/// libc, and each of those calls is a cancellation point. A thread with a cancellation pending
+/// that sets the clock under this finishes the set, and is cancelled at the next cancellation
+/// point the program itself reaches.
+struct Uncancelled {
+    /// The state the thread had, or `None` where libc would not change it.
+    before: Option<libc::c_int>,
+}
+
+impl Uncancelled {
+    fn enter() -> Self {
+        let mut before = 0;
+        // Safety: `before` is a live `int`, which is all the call writes.
+        let held = unsafe { pthread_setcancelstate(CANCEL_DISABLE, &raw mut before) } == 0;
+        Self {
+            before: held.then_some(before),
+        }
+    }
+}
+
+impl Drop for Uncancelled {
+    fn drop(&mut self) {
+        if let Some(before) = self.before {
+            let mut held = 0;
+            // Safety: `held` is a live `int`, which is all the call writes.
+            unsafe { pthread_setcancelstate(before, &raw mut held) };
+        }
+    }
+}
+
+unsafe extern "C" {
+    /// Sets whether the calling thread acts on a cancellation, and answers what it was set to.
+    /// Every libc here has it, and the crate libc is bound through declares it for none of them.
+    fn pthread_setcancelstate(state: libc::c_int, oldstate: *mut libc::c_int) -> libc::c_int;
+}
+
+/// `PTHREAD_CANCEL_DISABLE`, which libSystem numbers 0 and glibc, musl and FreeBSD's libc 1.
+const CANCEL_DISABLE: libc::c_int = if cfg!(target_os = "macos") { 0 } else { 1 };
 
 /// The microseconds a `timeval`'s field holds, in whatever width the platform gives it:
 /// `suseconds_t` is 64 bits on Linux and FreeBSD and 32 on macOS.
