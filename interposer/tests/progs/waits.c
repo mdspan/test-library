@@ -66,8 +66,16 @@ extern int libtimewarp_genuine_clock_gettime(clockid_t clock, struct timespec *t
 /* The fake duration every wait is asked for, from argv[1]. */
 static long long base_ns;
 
-/* How much genuine time the interrupter lets a sleep have before it cuts it short. */
-#define INTERRUPT_AFTER_NS 20000000LL
+/* How much genuine time the interrupter lets a sleep have before it cuts it short, and then again
+   between signals until the sleep has returned, since a signal can land before the sleep began. */
+#define INTERRUPT_EVERY_NS 20000000LL
+
+/* The faketime the sleep that is cut short asks for: long beside any delay a loaded machine can put
+   between the sleep starting and the signal landing. */
+#define INTERRUPTED_FAKE_NS (10 * NS_PER_S)
+
+/* The whole seconds the `sleep` that is cut short asks for. */
+#define INTERRUPTED_SECONDS 30u
 
 static long long nanos(const struct timespec *ts) {
     return (long long)ts->tv_sec * NS_PER_S + ts->tv_nsec;
@@ -279,39 +287,68 @@ static void futex_waits(void) {
 
 static pthread_t sleeping_thread;
 
+/* Set once the sleep that is cut short has returned, which stops the interrupter. */
+static volatile sig_atomic_t returned;
+
 static void woken(int signal) { (void)signal; }
 
 static void *interrupter(void *arg) {
     (void)arg;
-    burn(INTERRUPT_AFTER_NS);
-    pthread_kill(sleeping_thread, SIGUSR1);
+    do {
+        burn(INTERRUPT_EVERY_NS);
+        if (!returned) {
+            pthread_kill(sleeping_thread, SIGUSR1);
+        }
+    } while (!returned);
     return NULL;
 }
 
-static void interrupted_sleep(void) {
+/* Starts the interrupter on the calling thread, or answers 0 when it cannot be started. */
+static int interrupting(pthread_t *helper) {
     struct sigaction action;
-    pthread_t helper;
-    struct timespec request = spec_of(base_ns);
-    struct timespec remaining = {0, 0};
-    long long rc;
-    int failure;
 
     memset(&action, 0, sizeof action);
     action.sa_handler = woken;
     sigaction(SIGUSR1, &action, NULL);
-
     sleeping_thread = pthread_self();
-    if (pthread_create(&helper, NULL, interrupter, NULL) != 0) {
+    returned = 0;
+    return pthread_create(helper, NULL, interrupter, NULL) == 0;
+}
+
+static void interrupted_sleep(void) {
+    pthread_t helper;
+    struct timespec request = spec_of(INTERRUPTED_FAKE_NS);
+    struct timespec remaining = {0, 0};
+    unsigned int left;
+    long long rc;
+    int failure;
+
+    if (!interrupting(&helper)) {
         skipped("nanosleep_interrupted");
+        skipped("sleep_interrupted");
         return;
     }
     begin();
     rc = nanosleep(&request, &remaining);
     failure = errno;
-    done("nanosleep_interrupted", base_ns, rc);
+    returned = 1;
+    pthread_join(helper, NULL);
+    done("nanosleep_interrupted", INTERRUPTED_FAKE_NS, rc);
     say("nanosleep_interrupted.remaining=%lld\n", nanos(&remaining));
     say("nanosleep_interrupted.errno=%d\n", failure);
+
+    /* `sleep` answers the whole seconds it still owes, which is what a loop that sleeps them out
+       again goes by. */
+    if (!interrupting(&helper)) {
+        skipped("sleep_interrupted");
+        return;
+    }
+    begin();
+    left = sleep(INTERRUPTED_SECONDS);
+    returned = 1;
     pthread_join(helper, NULL);
+    done("sleep_interrupted", (long long)INTERRUPTED_SECONDS * NS_PER_S, 0);
+    say("sleep_interrupted.left=%u\n", left);
 }
 
 /* ---- the timeouts that name a relative duration ---- */

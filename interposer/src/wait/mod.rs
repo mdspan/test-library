@@ -205,15 +205,61 @@ pub(crate) fn genuine_duration(func: Func, clock: libc::clockid_t, fake: Nanos) 
 /// early breaks it.
 #[inline]
 pub(crate) fn deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> Option<Nanos> {
-    deadline_from(func, clock, at, interpose::reading(func, clock)?)
+    let reading = Reading::of(func, clock)?;
+    deadline_from(func, clock, at, reading)
+}
+
+/// What a program reads on a clock: the value, and whether the session faked it or it is the
+/// genuine clock's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reading {
+    /// The value the program would read.
+    pub(crate) showing: Nanos,
+    /// Whether the hook or the keeper answered it, rather than the genuine clock.
+    pub(crate) faked: bool,
+}
+
+impl Reading {
+    /// `clock` as the program would read it, or `None` when the kernel refuses the clock.
+    fn of(func: Func, clock: libc::clockid_t) -> Option<Self> {
+        match interpose::faked(func, clock) {
+            Some(showing) => Some(Self {
+                showing,
+                faked: true,
+            }),
+            None => Some(Self {
+                showing: platform::genuine_nanos(clock)?,
+                faked: false,
+            }),
+        }
+    }
 }
 
 /// The same, from a reading of `clock` the caller already took.
 #[inline]
-fn deadline_from(func: Func, clock: libc::clockid_t, at: Nanos, showing: Nanos) -> Option<Nanos> {
-    let wait = converted(func, clock, remaining_until(at, showing)?)?;
+fn deadline_from(func: Func, clock: libc::clockid_t, at: Nanos, reading: Reading) -> Option<Nanos> {
+    let remaining = remaining_until(at, reading.showing)?;
+    let genuine = genuine_remaining(func, clock, remaining, reading.faked)?;
     let genuine_now = platform::genuine_nanos(clock)?;
-    Some(genuine_now.saturating_add(wait.genuine))
+    Some(genuine_now.saturating_add(genuine))
+}
+
+/// The genuine time a fake one still to run comes to, measured from a reading that was `faked` or
+/// not, or `None` when the wait passes through as the program wrote it.
+///
+/// A duration nothing converts is still owed on the genuine clock where the reading it was
+/// measured from was faked: a hook that answers the session's clock reads and declines its
+/// durations, over the null keeper, has said the clock moves at the genuine clock's pace, and a
+/// deadline in the program's own terms means nothing to the kernel.
+#[inline]
+pub(crate) fn genuine_remaining(
+    func: Func,
+    clock: libc::clockid_t,
+    remaining: Nanos,
+    faked: bool,
+) -> Option<Nanos> {
+    converted(func, clock, remaining)
+        .map_or_else(|| faked.then_some(remaining), |wait| Some(wait.genuine))
 }
 
 /// The fake duration a clock showing `showing` still has to advance to reach the deadline `at`,
@@ -245,11 +291,11 @@ pub(crate) fn nearest(
     func: Func,
     candidates: &[libc::clockid_t],
     at: Nanos,
-) -> Option<(libc::clockid_t, Nanos)> {
+) -> Option<(libc::clockid_t, Reading)> {
     candidates
         .iter()
-        .filter_map(|&clock| Some((clock, interpose::reading(func, clock)?)))
-        .min_by_key(|&(_, showing)| at.0.abs_diff(showing.0))
+        .filter_map(|&clock| Some((clock, Reading::of(func, clock)?)))
+        .min_by_key(|&(_, reading)| at.0.abs_diff(reading.showing.0))
 }
 
 /// The instant a deadline's `timespec` names, or `None` when its fraction is one the genuine
@@ -565,11 +611,16 @@ pub(crate) fn sleep(seconds: libc::c_uint) -> libc::c_uint {
     if unsafe { slept(wait, &raw mut left) } == 0 {
         return 0;
     }
-    // Rounded up, because a fraction of a second left is a second the program has not had.
-    let owed = Nanos::from_timespec(&left)
-        .0
-        .saturating_add(Nanos::SECOND - 1)
-        / Nanos::SECOND;
+    // Counted as the platform's libc counts it: glibc and musl answer the whole seconds left,
+    // dropping the fraction, and FreeBSD's libc and libSystem count a fraction as a second. A
+    // program that sleeps what `sleep` answers again, as a loop finishing a sleep that signals keep
+    // cutting short does, only finishes where the count goes down to zero.
+    let left = Nanos::from_timespec(&left).0;
+    let owed = if cfg!(target_os = "linux") {
+        left / Nanos::SECOND
+    } else {
+        left.saturating_add(Nanos::SECOND - 1) / Nanos::SECOND
+    };
     libc::c_uint::try_from(owed).unwrap_or(seconds)
 }
 
@@ -752,10 +803,10 @@ pub(crate) unsafe fn select(
     // time, so the program gets the fake duration that stands for. musl, FreeBSD and macOS leave
     // the struct as they found it, which comes back as the duration the program itself wrote.
     let left = wait.remaining(Nanos::from_timeval(&request));
-    // Written only where it differs from what is there. A platform that leaves the timeout as it
-    // found it never writes one, and a program there may keep its timeout where nothing can be
-    // written.
-    if left != wait.asked {
+    // Written only where libc writes it, glibc, and only where it differs from what is there. A
+    // platform that leaves the timeout as it found it never writes one, a timeout that converted
+    // to nothing included, and a program there may keep its timeout where nothing can be written.
+    if cfg!(all(target_os = "linux", target_env = "gnu")) && left != wait.asked {
         // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this write.
         unsafe { *timeout = left.to_timeval() };
     }
@@ -1012,16 +1063,23 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-/// Forgets the variable's clock, and reads no time.
+/// Forgets the variable's clock once libc has destroyed it, and reads no time.
+///
+/// Only then: FreeBSD's libthr refuses to destroy a variable threads still wait on, with `EBUSY`,
+/// and the variable lives on with its clock. A refusal can only come back to the thread that asked,
+/// before the program can free the memory, so no other variable is at that address yet.
 ///
 /// # Safety
 /// `cond` must be valid for writes of a `pthread_cond_t`.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[inline]
 pub(crate) unsafe fn pthread_cond_destroy(cond: *mut libc::pthread_cond_t) -> libc::c_int {
-    cond::forget(cond);
     // Safety: the variable is the caller's, passed on unchanged.
-    unsafe { genuine::pthread_cond_destroy(cond) }.unwrap_or(libc::ENOSYS)
+    let result = unsafe { genuine::pthread_cond_destroy(cond) }.unwrap_or(libc::ENOSYS);
+    if result == 0 {
+        cond::forget(cond);
+    }
+    result
 }
 
 /// # Safety
@@ -1072,8 +1130,8 @@ unsafe fn unrecorded_cond_timedwait(
         .then(|| instant_of(unsafe { &*abstime }))
         .flatten();
     let converted = asked.and_then(|at| {
-        let (on, showing) = nearest(func, &clocks::LIKELIEST, at)?;
-        Some((on, deadline_from(func, on, at, showing)?.to_timespec()))
+        let (on, reading) = nearest(func, &clocks::LIKELIEST, at)?;
+        Some((on, deadline_from(func, on, at, reading)?.to_timespec()))
     });
     let Some((on, at)) = converted else {
         // Safety: the variable, the mutex and the deadline are the caller's, passed on unchanged.

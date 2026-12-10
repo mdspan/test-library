@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use common::hook::{Func, Kind};
 use common::platform::{
-    CLOCKS_PER_SEC, clock, genuine_clock_gettime, genuine_getrusage, genuine_nanos, genuine_times,
+    CLOCKS_PER_SEC, clock, genuine_clock_gettime, genuine_getrusage, genuine_times,
     monotonic_timebase,
 };
 use common::session::{clock_now, cpu_scaled};
@@ -66,9 +66,10 @@ pub(crate) fn faked(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
 /// A reading of `clock` as the program should see it: faked where the session fakes it, genuine
 /// where it does not. `None` only when the kernel refuses the clock, which every caller reports the
 /// way its own function reports a failure.
+#[cfg(any(target_os = "freebsd", all(test, target_os = "linux")))]
 #[inline]
 pub(crate) fn reading(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
-    faked(func, clock).or_else(|| genuine_nanos(clock))
+    faked(func, clock).or_else(|| common::platform::genuine_nanos(clock))
 }
 
 /// The same for a function that reports a failure through `errno`, which a refusal leaves saying

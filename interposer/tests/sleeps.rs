@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use common::hook::{Func, Kind};
-use common::time::Family;
+use common::time::{Family, Nanos};
 use controller::Controller;
 use harness::{Report, Run, Seen, calls_seen, only_session};
 
@@ -330,15 +330,48 @@ fn a_sleep_cut_short_reports_the_faketime_it_still_owes() {
         i64::from(libc::EINTR)
     );
 
-    // A fake second at ten times speed is a tenth of a genuine one, and the signal landed about
-    // 20 ms into that. So the genuine remainder is around 80 ms, and the fake one the program is
-    // owed is ten times that: a number no genuine remainder of this sleep could ever be.
+    // Ten fake seconds at ten times speed are one genuine second, and the first signal lands about
+    // 20 ms into it. Whatever the delay, a genuine remainder of this sleep is at most that second,
+    // and the fake one the program is owed is ten times its genuine remainder: more than a second
+    // as long as the signal landed in the first nine tenths of the sleep.
     let remaining = report.nanos("nanosleep_interrupted.remaining");
     assert!(
-        (300 * MILLI..=950 * MILLI).contains(&remaining),
+        (Nanos::SECOND + 1..=10 * Nanos::SECOND).contains(&remaining),
         "the sleep reported {} ms left, which is not the faketime it owes",
         remaining / MILLI
     );
+}
+
+/// What `sleep` answers when a signal cuts it short is the whole seconds it still owes, counted
+/// the way the platform's libc counts them: glibc and musl drop the fraction of a second left,
+/// FreeBSD and macOS count it as a second. A loop that sleeps that answer again ends only where
+/// the count reaches zero.
+#[test]
+fn a_sleep_of_whole_seconds_cut_short_answers_them_as_libc_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    // At half speed a fake second is two genuine ones, so a signal landing within the first second
+    // or so leaves between 29 and 30 seconds owed, which only the way of counting tells apart.
+    let report = waits(dir.path(), 50, &[("LIBTIMEWARP_RATE", "0.5")]);
+
+    assert_eq!(report.nanos("sleep_interrupted.available"), 1);
+    let owed = if cfg!(target_os = "linux") { 29 } else { 30 };
+    assert_eq!(report.nanos("sleep_interrupted.left"), owed);
+}
+
+/// A hook that answers the wall clock and declines every duration, over the null keeper, has said
+/// the wall clock moves at the genuine clock's pace from wherever it reads. A deadline on that
+/// clock is a duration from that reading, owed on the genuine clock, rather than an instant the
+/// kernel could take as it stands.
+#[test]
+fn a_hooks_wall_clock_over_the_null_keeper_times_its_deadlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = format!("{}@4096", harness::hook_library("arena_clock").display());
+    let report = waits(
+        dir.path(),
+        200,
+        &[("LIBTIMEWARP_KEEPER", "null"), ("LIBTIMEWARP_HOOK", &hook)],
+    );
+    assert_every_wait(&report, (1, 1), (1, 1));
 }
 
 /// Starts `sleeper` on a fake duration and waits until it says the conversion is behind it.

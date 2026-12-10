@@ -409,9 +409,14 @@ unsafe fn armed_unrecorded(
     if expiry.0 == 0 {
         return None;
     }
-    let (clock, showing) = wait::nearest(func, &clocks::LIKELIEST, expiry)?;
-    let remaining = wait::remaining_until(expiry, showing)?;
-    let expiry = still_set(wait::genuine_duration(func, clock, remaining)?);
+    let (clock, reading) = wait::nearest(func, &clocks::LIKELIEST, expiry)?;
+    let remaining = wait::remaining_until(expiry, reading.showing)?;
+    let expiry = still_set(wait::genuine_remaining(
+        func,
+        clock,
+        remaining,
+        reading.faked,
+    )?);
     let interval = genuine_interval(func, clock, interval)?;
     Some(libc::itimerspec {
         it_interval: interval.to_timespec(),
