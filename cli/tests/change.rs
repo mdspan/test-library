@@ -89,9 +89,18 @@ fn one_operation_prints_what_it_touched() {
     assert_eq!(shifted.keys(), ["realtime.ns", "realtime.iso"]);
     let shifted = session.run(&["shift", "boottime", "1s"]).ok();
     assert_eq!(shifted.keys(), ["boottime.ns", "boottime.elapsed"]);
-    let set = session.run(&["set-time", "monotonic", "30d"]).ok();
+    // Thirty days past what it shows, which a fresh session takes from the machine's uptime: a
+    // value of its own would be a move backwards on a machine up for longer.
+    let showing = session
+        .run(&["get", "monotonic"])
+        .ok()
+        .number("monotonic.ns");
+    let later = showing + 30 * 24 * HOUR;
+    let set = session
+        .run(&["set-time", "monotonic", &format!("{later}ns")])
+        .ok();
     assert_eq!(set.keys(), ["monotonic.ns", "monotonic.elapsed"]);
-    assert!(set.number("monotonic.ns") >= 30 * 24 * HOUR);
+    assert!(set.number("monotonic.ns") >= later);
     let rated = session.run(&["set-rate", "boottime", "0.5"]).ok();
     assert_eq!(rated.keys(), ["boottime.rate"]);
     assert_eq!(rated.get("boottime.rate"), "0.500000000");

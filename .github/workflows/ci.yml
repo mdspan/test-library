@@ -207,6 +207,8 @@ jobs:
             other: aarch64-apple-darwin
     env:
       PLATFORM: macos ${{ matrix.arch }} ${{ matrix.release }}
+      # Named, so a Go case that cannot build its program fails rather than skipping, as on Linux.
+      GO: go
       # The cases that set the clock run a target as root through passwordless sudo, inside a
       # sandbox that denies setting the time, which a check through the same command confirms
       # before any case relies on it. Set, so a case that cannot have that target fails rather than
@@ -217,6 +219,12 @@ jobs:
 
       - name: Install the toolchain rust-toolchain.toml pins
         run: rustup toolchain install
+
+      # The Go cases check that a Go program, which reaches the clock through libSystem here, is
+      # faked and passes its session on to the programs it starts.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
 
       - name: Formatting
         run: cargo fmt --all --check
@@ -445,8 +453,15 @@ jobs:
             # status past tee.
             set -o pipefail
             status=0
-            cargo test --locked --workspace --all-features --no-fail-fast 2>&1 | tee test.log \
-              || status=1
+            # The aarch64 guest is emulated, ten to a hundred times slower than the others, and a
+            # wait there wakes late by as much as the threads around it keep the guest busy. Two
+            # test threads keep that within the windows the timing cases allow.
+            threads=
+            if [ "${{ matrix.arch }}" = aarch64 ]; then
+              threads="--test-threads=2"
+            fi
+            cargo test --locked --workspace --all-features --no-fail-fast -- $threads 2>&1 \
+              | tee test.log || status=1
             if [ $status -ne 0 ]; then
               echo "=== freebsd failed ==="
               grep -E '^test .+ \.\.\. FAILED$' test.log || true

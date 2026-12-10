@@ -80,6 +80,19 @@ const REALTIME_TIMERS: &[&str] = &["setitimer_real", "alarm"];
 /// Every timer measured against the Cpu family, which counts consumption rather than elapsed time.
 const CPU_TIMERS: &[&str] = &["itimer_virtual"];
 
+/// How much consumption a timer that counts it may be charged at once, and so how much sooner than
+/// its share it may fire.
+///
+/// FreeBSD charges `ITIMER_VIRTUAL` and `ITIMER_PROF` a whole hardclock tick each time a tick finds
+/// the thread running (`hardclock_itimer`), whatever the thread really consumed, and a FreeBSD guest
+/// ticks at 100 Hz. A timer armed for two ticks of consumption can then fire just past the first,
+/// half its share. Linux and macOS charge what was consumed.
+const CPU_TICK: i64 = if cfg!(target_os = "freebsd") {
+    10 * MILLI
+} else {
+    0
+};
+
 /// Every query answered in the units of an elapsed-time family.
 #[cfg(target_os = "linux")]
 const MONOTONIC_QUERIES: &[&str] = &["timer_gettime", "timerfd_gettime"];
@@ -175,13 +188,16 @@ fn run_timers(dir: &Path, base_millis: i64, cpu: bool, env: &[(&str, &str)]) -> 
 /// later, and so can `leeway`, the most the kernel may defer the timer by. It still has to exclude
 /// the duration the timer was armed for, which is what the cases below choose their rates and
 /// durations to keep clear of.
+///
+/// `early` is how much sooner than the window's floor the kernel may fire the timer, which is
+/// nothing but for a timer counting consumption on FreeBSD; see [`CPU_TICK`].
 #[track_caller]
-fn assert_fired(report: &Report, key: &str, expected: i64, leeway: i64) -> bool {
+fn assert_fired(report: &Report, key: &str, expected: i64, leeway: i64, early: i64) -> bool {
     if report.nanos(&format!("{key}.available")) == 0 {
         return false;
     }
     let genuine = report.nanos(&format!("{key}.genuine"));
-    let low = expected * 3 / 5;
+    let low = (expected * 3 / 5 - early).max(0);
     let high = expected * 2 + 60 * MILLI + leeway;
     assert!(
         (low..=high).contains(&genuine),
@@ -235,20 +251,21 @@ fn assert_every_timer(
     cpu: Option<(i64, i64)>,
 ) {
     // A timer on elapsed time may fire as late as the kernel's leeway allows. One that counts
-    // consumption is measured in the consumption itself, which no leeway reaches.
+    // consumption is measured in the consumption itself, which no leeway reaches, and which some
+    // kernels charge a tick at a time.
     let mut groups = vec![
-        (MONOTONIC_TIMERS, monotonic, harness::TIMER_LEEWAY),
-        (REALTIME_TIMERS, realtime, harness::TIMER_LEEWAY),
+        (MONOTONIC_TIMERS, monotonic, harness::TIMER_LEEWAY, 0),
+        (REALTIME_TIMERS, realtime, harness::TIMER_LEEWAY, 0),
     ];
     if let Some(cpu) = cpu {
-        groups.push((CPU_TIMERS, cpu, 0));
+        groups.push((CPU_TIMERS, cpu, 0, CPU_TICK));
     }
 
     let mut measured = 0;
-    for (keys, (numerator, denominator), leeway) in groups {
+    for (keys, (numerator, denominator), leeway, early) in groups {
         for key in keys {
             let expected = owed(report, key, numerator, denominator);
-            if assert_fired(report, key, expected, leeway) {
+            if assert_fired(report, key, expected, leeway, early) {
                 measured += 1;
             }
         }
