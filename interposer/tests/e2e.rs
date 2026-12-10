@@ -419,6 +419,39 @@ fn a_session_directory_with_no_room_for_a_session_leaves_the_program_on_genuine_
 }
 
 #[test]
+fn a_file_size_limit_below_a_session_leaves_the_program_on_genuine_time() {
+    let dir = tempfile::tempdir().unwrap();
+    // Four blocks of 512 or 1024 bytes, as the shell counts them, where a session file takes two
+    // pages or more.
+    let script = "ulimit -f 4 || exit 1; \"$@\"; echo \"status=$?\"; \
+                  echo \"left=$(ls -A \"$0/libtimewarp\" | wc -l)\"";
+    let wrapper = [
+        "sh".to_owned(),
+        "-c".to_owned(),
+        script.to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    ];
+    let report = Run::prog("probe")
+        .through_resetting(&wrapper)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .run();
+
+    assert_eq!(
+        report.nanos("status"),
+        0,
+        "the target did not run to its end\n{}",
+        report.stderr
+    );
+    report.assert_wall_clock("probe", 0);
+    assert_eq!(
+        report.nanos("left"),
+        0,
+        "a creator held to the limit left something behind"
+    );
+}
+
+#[test]
 fn the_session_directory_follows_xdg_runtime_dir_when_no_dir_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let report = Run::prog("probe")

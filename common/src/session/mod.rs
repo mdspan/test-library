@@ -873,8 +873,14 @@ impl Build {
 /// left answers `ENOSPC`, an error like any other. Every later store through the mapping, in the
 /// creator's constructor or in a hook writing its arena, lands on a block the file already has, so
 /// none raises the `SIGBUS` of a store that finds no block.
+///
+/// A file-size limit too low for the file is `EFBIG` here: a write past it would raise
+/// `SIGXFSZ`, which kills a process that has not caught it.
 fn fill_with_zeroes(fd: libc::c_int, len: usize) -> io::Result<()> {
     const ZEROES: [u8; 16 * 1024] = [0; 16 * 1024];
+    if !platform::file_size_allowed(len) {
+        return Err(io::Error::from_raw_os_error(libc::EFBIG));
+    }
     let mut left = len;
     while left > 0 {
         let chunk = left.min(ZEROES.len());

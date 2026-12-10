@@ -104,6 +104,26 @@ pub fn monotonic_timebase() -> libc::clockid_t {
     default_timebase(Family::Monotonic).unwrap_or(clock::REALTIME)
 }
 
+/// Whether this process's file-size limit lets it write a file of `len` bytes.
+///
+/// A write that would carry a file past the limit raises `SIGXFSZ`, so a file the library writes
+/// for itself is held to it before the first byte. A limit the kernel will not report counts as
+/// none.
+#[must_use]
+pub fn file_size_allowed(len: usize) -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: libc::RLIM_INFINITY,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // Safety: `limit` is a live buffer of the shape `getrlimit` fills.
+    if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0
+        || limit.rlim_cur == libc::RLIM_INFINITY
+    {
+        return true;
+    }
+    libc::rlim_t::try_from(len).is_ok_and(|len| len <= limit.rlim_cur)
+}
+
 /// Whether `family` may track passage against `clock`.
 ///
 /// Any clock of the Monotonic or Boottime family serves every family. `CLOCK_REALTIME` serves the
