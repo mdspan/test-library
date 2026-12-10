@@ -565,29 +565,96 @@ pub(crate) unsafe fn clock_nanosleep(
     req: *const libc::timespec,
     rem: *mut libc::timespec,
 ) -> libc::c_int {
+    let by_name = |clock, flags, req, rem| {
+        // Safety: the arguments are ours or the caller's, under the contract libc gives the call.
+        unsafe { genuine::clock_nanosleep(clock, flags, req, rem) }.unwrap_or(libc::ENOSYS)
+    };
+    // Safety: the caller guarantees both pointers, and libc's own call takes them.
+    unsafe { sleep_on(clock, flags, req, rem, by_name) }
+}
+
+/// The same sleep asked for by number through `syscall()`, which ends in the system call itself
+/// rather than in libc's function: a program that asks by number asked the kernel, and libc's
+/// function answers some clocks with refusals of its own, `CLOCK_THREAD_CPUTIME_ID` among them.
+///
+/// # Safety
+/// As [`clock_nanosleep`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn clock_nanosleep_by_number(
+    clock: libc::clockid_t,
+    flags: libc::c_int,
+    req: *const libc::timespec,
+    rem: *mut libc::timespec,
+) -> libc::c_int {
+    let by_number = |clock: libc::clockid_t,
+                     flags: libc::c_int,
+                     req: *const libc::timespec,
+                     rem: *mut libc::timespec| {
+        let arg = |pointer: usize| libc::c_long::try_from(pointer).unwrap_or(0);
+        // Safety: the arguments are ours or the caller's, under the contract the kernel gives the
+        // call.
+        let result = unsafe {
+            platform::genuine_syscall(
+                libc::SYS_clock_nanosleep,
+                [
+                    libc::c_long::from(clock),
+                    libc::c_long::from(flags),
+                    arg(req.addr()),
+                    arg(rem.addr()),
+                    0,
+                    0,
+                ],
+            )
+        };
+        if result == 0 {
+            0
+        } else {
+            std::io::Error::last_os_error()
+                .raw_os_error()
+                .unwrap_or(libc::EINVAL)
+        }
+    };
+    // Safety: the caller guarantees both pointers, and the kernel's call takes them.
+    unsafe { sleep_on(clock, flags, req, rem, by_number) }
+}
+
+/// A sleep on `clock`, relative or absolute as `flags` say, ended in `genuine`, which answers the
+/// `errno` itself as `clock_nanosleep` does.
+///
+/// # Safety
+/// `req` must be null or valid for reads of a `timespec`, and `rem` null or valid for writes of
+/// one, and `genuine` must take them under the contract of `clock_nanosleep`.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[inline]
+unsafe fn sleep_on(
+    clock: libc::clockid_t,
+    flags: libc::c_int,
+    req: *const libc::timespec,
+    rem: *mut libc::timespec,
+    genuine: impl Fn(
+        libc::clockid_t,
+        libc::c_int,
+        *const libc::timespec,
+        *mut libc::timespec,
+    ) -> libc::c_int,
+) -> libc::c_int {
     if flags & libc::TIMER_ABSTIME != 0 {
         // Safety: `req` is the caller's, read only where it is non-null.
         let converted = unsafe { absolute_deadline(Func::ClockNanosleep, clock, req) };
         let until = converted.as_ref().map_or(req, ptr::from_ref);
-        // Safety: the deadline is ours or the caller's, and `rem`, which an absolute sleep never
-        // fills, passes on unchanged.
-        return unsafe { genuine::clock_nanosleep(clock, flags, until, rem) }
-            .unwrap_or(libc::ENOSYS);
+        // The deadline is ours or the caller's, and `rem`, which an absolute sleep never fills,
+        // passes on unchanged.
+        return genuine(clock, flags, until, rem);
     }
     // Safety: `req` is the caller's, read only where it is non-null.
     let wait = unsafe { relative_wait(Func::ClockNanosleep, clock, req) };
     let Some(wait) = wait else {
-        // Safety: both pointers are the caller's, passed on unchanged.
-        return unsafe { genuine::clock_nanosleep(clock, flags, req, rem) }.unwrap_or(libc::ENOSYS);
+        return genuine(clock, flags, req, rem);
     };
     let request = wait.genuine.to_timespec();
     let mut unused = Unused::of(rem);
-    // Safety: `request` is a live `timespec` and the slot is null or our own buffer.
-    let Some(result) =
-        (unsafe { genuine::clock_nanosleep(clock, flags, &raw const request, unused.slot()) })
-    else {
-        return libc::ENOSYS;
-    };
+    let result = genuine(clock, flags, &raw const request, unused.slot());
     if result == libc::EINTR {
         // Safety: `rem` is the pointer `unused` was built from.
         unsafe { unused.report(wait, rem) };

@@ -208,12 +208,16 @@ pub(super) unsafe extern "C" fn syscall(
         return libc::c_long::from(result);
     }
     if number == libc::SYS_clock_nanosleep {
-        // The kernel answers this number the negative of what refused it, which `genuine_syscall`
-        // has already turned into -1 and an `errno`; libc's own function is the one that answers
-        // the `errno` itself, so the two spellings part here.
+        // The wait answers the `errno` itself, the way libc's function of that name does, and the
+        // program asked in the convention of `syscall`, -1 beside an `errno`.
         // Safety: the program passes this number a clock id, flags, and two `timespec`s.
         let refused = unsafe {
-            wait::clock_nanosleep(as_clock(arg0), as_int(arg1), as_ptr(arg2), as_ptr(arg3))
+            wait::clock_nanosleep_by_number(
+                as_clock(arg0),
+                as_int(arg1),
+                as_ptr(arg2),
+                as_ptr(arg3),
+            )
         };
         if refused == 0 {
             return 0;
