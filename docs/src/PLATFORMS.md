@@ -83,7 +83,11 @@ their own. See
 
 ## Linux
 
-- Both glibc and musl work.
+- Both glibc and musl work. On musl, as on Alpine, the library needs
+  `libgcc_s.so.1` at run time, for the unwinder Rust links it with: a system
+  without it, such as a minimal Alpine image, refuses to load the library,
+  and every program started with it preloaded fails before `main`. Install
+  `libgcc` (`apk add libgcc`) wherever the library is preloaded.
 - Setting the clock from a faked program needs the `CAP_SYS_TIME`
   capability, the same as setting the real clock; see
   [Setting the Time](COVERAGE.md#setting-the-time). The capabilities a

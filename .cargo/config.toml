@@ -1,2 +1,10 @@
 [alias]
 lint = ["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"]
+
+# Rust links a musl target statically by default, and a static target builds no shared library, so
+# the library a program preloads could not be built there at all.
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=-crt-static"]
+
+[target.aarch64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=-crt-static"]
