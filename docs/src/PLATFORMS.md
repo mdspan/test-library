@@ -136,6 +136,15 @@ clock there.
 - Setting the clock from a faked program needs the privilege setting the
   real clock needs: root outside a jail, root in a jail made with
   `allow.settime`, or a user a MAC policy such as `mac_ntpd` grants it to.
+- A program built against the FreeBSD 11 ABI calls `stat`, `fstat`,
+  `lstat`, `fstatat`, and `kevent` in the form FreeBSD kept for it when
+  release 12 widened their structures. The library leaves those five calls
+  to the system there, so such a program reads real file dates and waits in
+  `kevent` on real time; everything else it does is faked. A Rust program
+  built with a `libc` crate older than 0.2.176 is such a program, on
+  whatever release it was built.
+- Build the library with the system's linker, lld. GNU ld from binutils
+  refuses the symbol version the library gives those five names.
 - The two columns in [Which Clock Is in Which Family](CLOCKS.md#which-clock-is-in-which-family)
   matter: FreeBSD 15 moved `CLOCK_MONOTONIC` into Boottime.
 - `clock` and `times` answer in a 32-bit `clock_t` at 128 ticks a second,

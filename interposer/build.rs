@@ -1,5 +1,6 @@
 //! Decides which names of libSystem's this build can reach: the suffixed spellings it keeps on some
-//! architectures, and the Mach counters a deployment target may predate.
+//! architectures, and the Mach counters a deployment target may predate. For FreeBSD it names the
+//! symbol version five of the library's definitions carry.
 //!
 //! macOS keeps several spellings of one function, and which of them exist is the architecture's:
 //! `x86_64` carries the suffixed forms the ABI a program was compiled against picks, and aarch64
@@ -21,6 +22,29 @@ fn main() {
     }
 
     darwin_names();
+    freebsd_versions();
+}
+
+/// Names `FBSD_1.5` to the linker as a version node of the library, for the five definitions the
+/// FreeBSD arm puts under it.
+///
+/// A version script of its own, beside the anonymous one rustc lists the exports in. lld, the
+/// linker FreeBSD ships, takes the two together; GNU ld refuses an anonymous script beside a named
+/// node, so on FreeBSD the library links with lld alone.
+fn freebsd_versions() {
+    if var("CARGO_CFG_TARGET_OS").as_deref() != Some("freebsd") {
+        return;
+    }
+    let Some(out) = var("OUT_DIR") else {
+        return;
+    };
+    let script = PathBuf::from(out).join("freebsd-versions.map");
+    if std::fs::write(&script, "FBSD_1.5 {\n};\n").is_ok() {
+        println!(
+            "cargo::rustc-cdylib-link-arg=-Wl,--version-script={}",
+            script.display()
+        );
+    }
 }
 
 /// The `cfg` that says the `stat` filling the buffer this libc declares is spelled `stat$INODE64`,

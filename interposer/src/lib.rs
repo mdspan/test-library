@@ -4,9 +4,10 @@
 //!
 //! What the shared object exports is exactly the `no_mangle` items below and in `platform`:
 //! rustc's own version script hides the rest, and a second one of ours cannot be added because a
-//! linker takes only one anonymous version tag. dyld is told the same list another way, as the
-//! exported symbols of the image, and what puts those in front of a program there is the
-//! interpose table rather than the name.
+//! linker takes only one anonymous version tag. FreeBSD adds five names the assembler defines
+//! under a symbol version, which libc keeps in an older shape beside the current one. dyld is told
+//! the same list another way, as the exported symbols of the image, and what puts those in front
+//! of a program there is the interpose table rather than the name.
 
 // The auxiliary vector, found past the environment the kernel laid out: what the vDSO and the
 // FreeBSD Go fallback are posed through, and what tells that environment from a copy of it.

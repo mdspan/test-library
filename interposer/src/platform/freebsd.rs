@@ -15,6 +15,9 @@
 //! at the call it delegates to, which converts it exactly once. glibc reaches the same five
 //! through internal names no loader can reach, which is why the Linux arm defines them itself.
 //!
+//! Five names are defined under a symbol version: `stat`, `fstat`, `lstat`, `fstatat` and
+//! `kevent`, which this libc keeps in two shapes; [`versioned`] has the reason.
+//!
 //! A Go runtime that skips libc is caught by [`crate::go_shim`] and [`crate::go_locate`].
 
 use std::ffi::c_char;
@@ -25,6 +28,67 @@ use crate::setter;
 use crate::stamp;
 use crate::timer;
 use crate::wait;
+
+/// Defines each function named as `name@@FBSD_1.5`, the version this libc gives the name's current
+/// shape. Every other function here is defined under its bare name.
+///
+/// libc keeps these five names twice. FreeBSD 12 widened `struct stat` and `struct kevent`, gave
+/// the functions that take them the version `FBSD_1.5`, and kept the functions of the narrower
+/// structs for the programs built before it, as `stat@FBSD_1.0`, `fstat@FBSD_1.0`,
+/// `lstat@FBSD_1.0`, `fstatat@FBSD_1.1` and `kevent@FBSD_1.0`. A Rust program built with a `libc`
+/// crate older than 0.2.176 is such a program, whatever release it was built on. The loader binds
+/// a reference of any version to a definition that has no version, and a reference to `FBSD_1.5`
+/// alone to a definition under `FBSD_1.5`. So each function here answers the callers that pass
+/// the current structs, and a reference to an older version goes on to libc, whose function of
+/// that version fills in the narrower struct its caller holds.
+///
+/// A symbol version is set in assembly, with `.symver`, and only on a symbol the same assembly
+/// defines. So each name gets a one-instruction function that jumps to the Rust body, renamed to
+/// the versioned name. The build names `FBSD_1.5` to the linker as a version node.
+macro_rules! versioned {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[cfg(target_arch = "x86_64")]
+            core::arch::global_asm!(
+                concat!(".pushsection .text.libtimewarp_", stringify!($name), ",\"ax\",@progbits"),
+                concat!(".globl libtimewarp_versioned_", stringify!($name)),
+                concat!(".type libtimewarp_versioned_", stringify!($name), ",@function"),
+                concat!("libtimewarp_versioned_", stringify!($name), ":"),
+                "jmp {body}",
+                concat!(
+                    ".size libtimewarp_versioned_", stringify!($name),
+                    ", . - libtimewarp_versioned_", stringify!($name),
+                ),
+                concat!(
+                    ".symver libtimewarp_versioned_", stringify!($name),
+                    ", ", stringify!($name), "@@@FBSD_1.5",
+                ),
+                ".popsection",
+                body = sym $name,
+            );
+            #[cfg(target_arch = "aarch64")]
+            core::arch::global_asm!(
+                concat!(".pushsection .text.libtimewarp_", stringify!($name), ",\"ax\",@progbits"),
+                concat!(".globl libtimewarp_versioned_", stringify!($name)),
+                concat!(".type libtimewarp_versioned_", stringify!($name), ",@function"),
+                concat!("libtimewarp_versioned_", stringify!($name), ":"),
+                "b {body}",
+                concat!(
+                    ".size libtimewarp_versioned_", stringify!($name),
+                    ", . - libtimewarp_versioned_", stringify!($name),
+                ),
+                concat!(
+                    ".symver libtimewarp_versioned_", stringify!($name),
+                    ", ", stringify!($name), "@@@FBSD_1.5",
+                ),
+                ".popsection",
+                body = sym $name,
+            );
+        )*
+    };
+}
+
+versioned!(stat, fstat, lstat, fstatat, kevent);
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -232,8 +296,7 @@ pub(super) unsafe extern "C" fn pselect(
 ///
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn kevent(
+unsafe extern "C" fn kevent(
     kq: libc::c_int,
     changelist: *const libc::kevent,
     nchanges: libc::c_int,
@@ -472,32 +535,28 @@ pub(super) extern "C" fn timer_delete(timerid: libc::timer_t) -> libc::c_int {
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn stat(path: *const c_char, buf: *mut libc::stat) -> libc::c_int {
+unsafe extern "C" fn stat(path: *const c_char, buf: *mut libc::stat) -> libc::c_int {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { stamp::stat(path, buf) }
 }
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn fstat(fd: libc::c_int, buf: *mut libc::stat) -> libc::c_int {
+unsafe extern "C" fn fstat(fd: libc::c_int, buf: *mut libc::stat) -> libc::c_int {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { stamp::fstat(fd, buf) }
 }
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn lstat(path: *const c_char, buf: *mut libc::stat) -> libc::c_int {
+unsafe extern "C" fn lstat(path: *const c_char, buf: *mut libc::stat) -> libc::c_int {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { stamp::lstat(path, buf) }
 }
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn fstatat(
+unsafe extern "C" fn fstatat(
     dirfd: libc::c_int,
     path: *const c_char,
     buf: *mut libc::stat,

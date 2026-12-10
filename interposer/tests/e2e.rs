@@ -555,10 +555,12 @@ fn the_library_exports_the_interposed_names_and_nothing_else() {
         .expect("nm");
     assert!(output.status.success());
 
+    // A name defined under a symbol version is listed with the version after it by some `nm`s,
+    // `stat@@FBSD_1.5` for one, and bare by others.
     let mut exported: Vec<String> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| line.split_whitespace().nth(2))
-        .map(str::to_string)
+        .map(|name| name.split('@').next().unwrap_or(name).to_owned())
         .collect();
     exported.sort();
 
@@ -572,6 +574,33 @@ fn the_library_exports_the_interposed_names_and_nothing_else() {
             "{absent} is interposed, and it should pass through"
         );
     }
+}
+
+/// A caller of the `stat` and the `kevent` FreeBSD keeps for programs built before 12, whose
+/// structs are narrower than the ones the library's definitions fill in. Each reaches libc's own
+/// function of that shape, and nothing is written past the narrower struct.
+#[cfg(target_os = "freebsd")]
+#[test]
+fn a_caller_of_the_older_stat_and_kevent_is_left_to_libc() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = Run::prog("older_abi")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_SHIFT", "-2h")
+        .within(std::time::Duration::from_secs(60))
+        .run();
+
+    assert_eq!(report.nanos("older.stat.rc"), 0, "{}", report.stdout);
+    assert_eq!(
+        report.nanos("older.stat.intact"),
+        1,
+        "the older stat was answered with the current struct"
+    );
+    assert_eq!(report.nanos("older.kevent.rc"), 1, "{}", report.stdout);
+    assert_eq!(
+        report.nanos("older.kevent.intact"),
+        1,
+        "the older kevent was answered with the current struct"
+    );
 }
 
 #[test]
