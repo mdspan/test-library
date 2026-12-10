@@ -72,8 +72,66 @@
 //! here is converted twice or converted back.
 
 use std::ffi::{c_char, c_void};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{genuine, interpose, mach, setter, stamp, timer, wait};
+
+/// Whether the main executable is a program the Go toolchain linked, as [`recognise_go`] found.
+static GO_PROGRAM: AtomicBool = AtomicBool::new(false);
+
+/// What the Go linker starts a program's build information with.
+const GO_BUILD_INFO_MAGIC: &[u8] = b"\xff Go buildinf:";
+
+unsafe extern "C" {
+    /// The main executable's Mach-O header, mapped for the life of the process. Opaque here:
+    /// nothing reads it but the call below.
+    fn _NSGetMachExecuteHeader() -> *const c_void;
+    /// Where the section `segment,section` of the image at `header` is mapped, with its length in
+    /// `size`, or null for a section the image does not have.
+    fn getsectiondata(
+        header: *const c_void,
+        segment: *const c_char,
+        section: *const c_char,
+        size: *mut libc::c_ulong,
+    ) -> *mut u8;
+}
+
+/// Finds out whether the program is Go's. The Go linker keeps a program's build information in
+/// `__DATA,__go_buildinfo`, whether it links the program itself or hands it to the system linker.
+pub(crate) fn recognise_go() {
+    // Safety: takes nothing, and answers a header that stays mapped.
+    let header = unsafe { _NSGetMachExecuteHeader() };
+    if header.is_null() {
+        return;
+    }
+    let mut size: libc::c_ulong = 0;
+    // Safety: `header` is the main executable's, and both names are NUL-terminated.
+    let data = unsafe {
+        getsectiondata(
+            header,
+            c"__DATA".as_ptr(),
+            c"__go_buildinfo".as_ptr(),
+            &raw mut size,
+        )
+    };
+    if data.is_null() || usize::try_from(size).map_or(true, |len| len < GO_BUILD_INFO_MAGIC.len()) {
+        return;
+    }
+    // Safety: `getsectiondata` answered at least this many bytes mapped at `data`.
+    let start = unsafe { std::slice::from_raw_parts(data, GO_BUILD_INFO_MAGIC.len()) };
+    GO_PROGRAM.store(start == GO_BUILD_INFO_MAGIC, Ordering::Relaxed);
+}
+
+/// Whether the program is Go's.
+///
+/// Its runtime makes its own pauses through `usleep` here, a yield and the backoff of its scheduler
+/// and its locks, where on Linux and FreeBSD it makes them without libc, and Go code sleeps on the
+/// runtime's timers rather than through `usleep`. So in a Go program the row for `usleep` leaves
+/// every call genuine: converted, those pauses would stretch with the rate, and a frozen clock
+/// would leave a thread of the scheduler waiting for good.
+pub(crate) fn go_program() -> bool {
+    GO_PROGRAM.load(Ordering::Relaxed)
+}
 
 /// One row of the table dyld reads at load: the replacement, and the function it stands in for.
 #[repr(C)]
@@ -404,10 +462,15 @@ replacements! {
         wait::sleep(seconds)
     }
 
-    /// Microseconds of sleep, which takes a count and so needs no contract.
+    /// Microseconds of sleep, which takes a count and so needs no contract. Genuine in a Go
+    /// program, for the reason [`go_program`] gives.
     replaces libc::usleep;
     fn libtimewarp_usleep(micros: libc::useconds_t) -> libc::c_int {
-        wait::usleep(micros)
+        if go_program() {
+            wait::genuine_usleep(micros)
+        } else {
+            wait::usleep(micros)
+        }
     }
 
     /// A sleep to an absolute deadline in ticks of the counter above, which converts through the

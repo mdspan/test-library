@@ -107,6 +107,9 @@ fn start() {
     // And the ratio the Mach counter runs at, which every reading of it converts through.
     #[cfg(target_os = "macos")]
     mach::prime();
+    // And whether the program is Go's, whose runtime pauses through `usleep` here.
+    #[cfg(target_os = "macos")]
+    platform::recognise_go();
     // The environment the kernel laid out, and on Linux and FreeBSD the auxiliary vector behind it,
     // before libc's pointer can be moved off it: `publish` below writes a variable of ours, and a
     // libc that grows the environment moves it to a copy.

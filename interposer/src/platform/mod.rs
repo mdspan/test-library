@@ -10,6 +10,7 @@ cfg_if::cfg_if! {
         mod freebsd;
     } else if #[cfg(target_os = "macos")] {
         mod macos;
+        pub(crate) use macos::recognise_go;
     } else {
         compile_error!(
             "libtimewarp supports Linux, macOS, and FreeBSD. Add an arm under \

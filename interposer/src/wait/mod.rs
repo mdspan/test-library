@@ -696,11 +696,17 @@ pub(crate) fn sleep(seconds: libc::c_uint) -> libc::c_uint {
 pub(crate) fn usleep(micros: libc::useconds_t) -> libc::c_int {
     let fake = Nanos(i64::from(micros).saturating_mul(NANOS_PER_MICRO));
     let Some(wait) = converted(Func::Usleep, monotonic_timebase(), fake) else {
-        // Safety: the count is the caller's, passed on unchanged.
-        return unsafe { genuine::usleep(micros) }.unwrap_or_else(unsupported);
+        return genuine_usleep(micros);
     };
     // Safety: this sleep reports no remainder, so it needs no buffer for one.
     unsafe { slept(wait, ptr::null_mut()) }
+}
+
+/// The same sleep on genuine time, the count passed on unchanged.
+#[inline]
+pub(crate) fn genuine_usleep(micros: libc::useconds_t) -> libc::c_int {
+    // Safety: `usleep` takes a count, the caller's.
+    unsafe { genuine::usleep(micros) }.unwrap_or_else(unsupported)
 }
 
 /// C11's own sleep, which answers 0, -1 for a signal, and something lower for a failure.

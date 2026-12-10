@@ -5,7 +5,11 @@
 `time.Now`, `time.Since`, timers, and tickers follow the faked clock. On
 macOS, Go calls the system library like any other program, and nothing
 below applies but
-[The Programs a Go Program Starts](#the-programs-a-go-program-starts). On
+[The Programs a Go Program Starts](#the-programs-a-go-program-starts).
+There, `usleep` stays real in a Go program: the Go runtime pauses its own
+threads through it, and a frozen clock would otherwise stall them, while
+Go code itself sleeps through timers, which are faked. C code in a cgo
+program that calls `usleep` sleeps real time as well. On
 Linux and FreeBSD, the Go runtime reads the clock without calling the C
 library, and libtimewarp fakes those reads under three conditions.
 

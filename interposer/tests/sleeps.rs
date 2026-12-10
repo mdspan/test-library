@@ -505,6 +505,56 @@ fn a_frozen_clock_holds_a_sleeper_and_thawing_does_not_release_it() {
     // guard does it once the case ends.
 }
 
+/// A Go runtime pauses its own threads through `usleep` on macOS, to yield in its locks and its
+/// scheduler, where Linux and FreeBSD see it make the same calls without libc. A frozen clock holds
+/// none of those pauses on any of them: many goroutines contending for one channel finish as they
+/// do on genuine time.
+#[test]
+fn a_frozen_clock_leaves_the_go_runtime_s_own_pauses_alone() {
+    let Some(program) = harness::go_program("go_contend") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let report = Run::new(&program)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_RATE", "0")
+        .within(std::time::Duration::from_secs(60))
+        .run();
+
+    assert_eq!(report.nanos("go.total"), 64 * 20_000);
+}
+
+/// The rule that keeps those pauses genuine on macOS covers every `usleep` of a Go program, C code
+/// in it included, since the call cannot tell the runtime's from the C code's. Elsewhere the C
+/// code's sleep converts like any other.
+#[test]
+fn a_go_program_s_usleep_stays_genuine_on_macos_alone() {
+    let Some(program) = harness::go_program_with_cgo("go_usleep") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let report = Run::new(&program)
+        .arg("200000")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_MONOTONIC_RATE", "10")
+        .run();
+
+    // Two hundred milliseconds asked for, on a clock ten times as fast as the genuine one: two
+    // seconds of it when the sleep is genuine, and the two hundred asked for when it converts.
+    let slept = report.nanos("go.slept");
+    let wanted = if cfg!(target_os = "macos") {
+        2_000 * MILLI
+    } else {
+        200 * MILLI
+    };
+    assert!(
+        (wanted..wanted * 3).contains(&slept),
+        "usleep took {} ms of the program's clock, not about {} ms",
+        slept / MILLI,
+        wanted / MILLI
+    );
+}
+
 /// The waits `holds` makes here: the relative timeouts, and on macOS each spelling of `select`
 /// and `pselect` that has a row. macOS refuses a `select`, `pselect`, `kevent` or `kevent64`
 /// timeout past a limit of its own, far short of the longest duration a frozen family converts to.
