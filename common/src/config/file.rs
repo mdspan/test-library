@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, ErrorKind, Read as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use toml::Spanned;
@@ -311,24 +311,31 @@ fn line_of(text: &[u8], offset: usize) -> u32 {
     u32::try_from(lines.count()).unwrap_or(u32::MAX)
 }
 
-/// A file's bytes, or `None` when there is no file at `path`: nothing by that name, or a path
-/// through something that is not a directory, which is where `HOME=/dev/null` puts the user's file.
+/// A file's bytes, or `None` when there is no file at `path`: nothing by that name, a path through
+/// something that is not a directory, which is where `HOME=/dev/null` puts the user's file, or a
+/// path through a directory this process may not search, as a home is to a process that changed
+/// user and kept `HOME`. A file this process can see and may not read is one that cannot be read.
 fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, FileReason> {
     match read_file(path) {
         Ok(text) => Ok(Some(text)),
         Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             Ok(None)
         }
+        Err(why) if why.kind() == ErrorKind::PermissionDenied && path.metadata().is_err() => {
+            Ok(None)
+        }
         Err(_) => Err(FileReason::Unreadable),
     }
 }
 
-/// The bytes of the regular file at `path`.
+/// The bytes of the regular file at `path`, or none at all from the null device.
 ///
 /// Every process reads this file before its `main`, so the open must come back whatever sits at
 /// the path: `O_NONBLOCK` makes the open of a FIFO with no writer return at once, and anything
-/// that is no regular file, a FIFO or a device among them, is a file that cannot be read. A
-/// symbolic link is followed, since a user's file is often one.
+/// else that is no regular file, a FIFO or another device among them, is a file that cannot be
+/// read. The null device is the one exception, read as the empty file it stands for, because
+/// naming it is how a run reads no file at all. A symbolic link is followed, since a user's file
+/// is often one.
 #[expect(
     clippy::verbose_file_reads,
     reason = "the file is opened with `O_NONBLOCK` and checked to be a regular file before it is \
@@ -339,12 +346,23 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        if is_null_device(&metadata) {
+            return Ok(Vec::new());
+        }
         return Err(ErrorKind::InvalidInput.into());
     }
     let mut text = Vec::new();
     file.read_to_end(&mut text)?;
     Ok(text)
+}
+
+/// Whether `metadata` is the null device's: the character device `/dev/null` is, wherever the
+/// path that reached it lies.
+fn is_null_device(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_char_device()
+        && std::fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == metadata.rdev())
 }
 
 /// The environment over the configuration file. A variable set in the environment hides the file's
@@ -379,6 +397,8 @@ impl<E: EnvLookup> EnvLookup for Settings<E> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     fn parsed(text: &str) -> ConfigFile {
@@ -640,6 +660,63 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn the_null_device_named_as_the_file_is_no_file_at_all() {
+        let env = |name: &str| (name == ENV_CONFIG).then(|| "/dev/null".into());
+        assert_eq!(ConfigFile::load(&env), Ok(ConfigFile::default()));
+    }
+
+    #[test]
+    fn another_device_named_as_the_file_cannot_be_read() {
+        let env = |name: &str| (name == ENV_CONFIG).then(|| "/dev/zero".into());
+        assert_eq!(
+            ConfigFile::load(&env),
+            Err(FileError {
+                path: PathBuf::from("/dev/zero"),
+                reason: FileReason::Unreadable
+            })
+        );
+    }
+
+    #[test]
+    fn a_home_this_process_may_not_search_holds_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(CONFIG_HOME_UNDER_HOME).join("libtimewarp")).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let searched = home.clone();
+        let env = move |name: &str| (name == "HOME").then(|| searched.clone().into());
+        // A process with the privilege to search it anyway finds no file there either.
+        let loaded = ConfigFile::load(&env);
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(loaded, Ok(ConfigFile::default()));
+    }
+
+    #[test]
+    fn a_file_this_process_may_not_read_cannot_be_read() {
+        // Safety: `geteuid` reads process state and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            // The superuser reads any file whatever its mode, so there is no refusal to see.
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("closed.toml");
+        std::fs::write(&path, "rate = 2\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let config_home = dir.path().to_path_buf();
+        std::fs::create_dir_all(config_home.join("libtimewarp")).unwrap();
+        let user = config_home.join(USER_FILE);
+        std::fs::rename(&path, &user).unwrap();
+        let env = move |name: &str| (name == "XDG_CONFIG_HOME").then(|| config_home.clone().into());
+        assert_eq!(
+            ConfigFile::load(&env),
+            Err(FileError {
+                path: user,
+                reason: FileReason::Unreadable
+            })
+        );
     }
 
     #[test]
