@@ -339,9 +339,11 @@ fn a_umask_without_the_owners_write_bit_still_makes_a_session_children_join() {
     use std::os::unix::process::CommandExt as _;
 
     let dir = tempfile::tempdir().unwrap();
-    let mut command = std::process::Command::new("sh");
+    // Programs of the suite's own: a system binary on Apple silicon is arm64e, which refuses a
+    // library built for arm64.
+    let mut command = std::process::Command::new(harness::program("execer"));
     command
-        .args(["-c", "date -u +%Y; date -u +%Y"])
+        .arg(harness::program("probe"))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env(harness::PRELOAD, harness::library())
@@ -356,8 +358,25 @@ fn a_umask_without_the_owners_write_bit_still_makes_a_session_children_join() {
     unsafe { command.pre_exec(restrict) };
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    // The shell made the session and both commands joined it, so all three read the session's year.
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "2020\n2020\n");
+
+    // The creator made the session, and the program it became opened it again by its path, as
+    // every child does, so both read the session's year.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let fact = |key: &str| {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+            .unwrap_or_else(|| panic!("no `{key}` in {stdout}"))
+            .to_owned()
+    };
+    for tag in ["before", "after"] {
+        let seconds: i64 = fact(&format!("{tag}.time")).parse().unwrap();
+        assert!(
+            (1_577_836_800..1_577_836_860).contains(&seconds),
+            "{tag} read {seconds}"
+        );
+    }
+    assert_eq!(fact("after.shared"), fact("before.shared"));
     assert_eq!(session_files(dir.path()).len(), 1);
 }
 
