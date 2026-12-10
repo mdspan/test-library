@@ -821,6 +821,18 @@ const ABSOLUTE_TIMERS: &[&str] = &["timer", "timerfd"];
 #[cfg(target_os = "freebsd")]
 const ABSOLUTE_TIMERS: &[&str] = &["timer"];
 
+/// How far past the distance to its deadline a timer armed for an absolute expiry may say it has
+/// left, when asked at once.
+///
+/// Linux counts what is left on the clock the program read its deadline from, so nothing. FreeBSD
+/// through 14.x counts it from the time of the kernel's last tick (`getnanotime`), which lags that
+/// clock by up to a tick, a hundredth of a second where the kernel runs as a guest; 15.0 reads the
+/// clock itself. Two ticks, for a guest that takes one late.
+#[cfg(target_os = "linux")]
+const ABSOLUTE_QUERY_SLACK: i64 = 0;
+#[cfg(target_os = "freebsd")]
+const ABSOLUTE_QUERY_SLACK: i64 = 20 * MILLI;
+
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn a_wall_clock_set_before_1970_times_its_absolute_deadlines_and_timers() {
@@ -853,7 +865,7 @@ fn a_wall_clock_set_before_1970_times_its_absolute_deadlines_and_timers() {
         );
         let left = report.nanos(&format!("ahead.{timer}.left"));
         assert!(
-            left > 0 && left <= expected,
+            left > 0 && left <= expected + ABSOLUTE_QUERY_SLACK,
             "{timer} has {left} ns left of {expected}"
         );
         // A second before 1970 is a decade ahead of this clock, so the arm stands.
