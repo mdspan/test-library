@@ -14,14 +14,21 @@
 //! The claims live in a fixed set of slots walked by linear probing, like every other table this
 //! library keeps for objects it must recognise again. A thread that finds no free slot in its
 //! window runs the keeper alone, which is the answer the gate gives a nested call too: the wrong
-//! answer to give is the hook twice.
+//! answer to give is the hook twice. The keeper's answer is still not the hook's, so the table is
+//! sized for a window to fill only with thousands of threads inside the hook at once, which a
+//! hook that blocks its callers, to step them with a simulator for one, can hold there.
+//!
+//! A fork copies the table, with the claims of threads the child does not have, so the child
+//! starts by freeing every slot: [`handle_forks`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::platform::thread_id;
 
-/// How many threads can be inside the hook at once.
-const SLOTS: usize = 256;
+/// How many slots the table has. A thread is refused once the [`PROBES`] slots from the one it
+/// hashes to are all held, which with a thousand threads inside the hook is about one claim in a
+/// hundred thousand.
+const SLOTS: usize = 4096;
 
 /// How far a claim walks from the slot a thread hashes to before it gives up.
 const PROBES: usize = 8;
@@ -38,6 +45,11 @@ pub(super) struct Gate([AtomicU64; SLOTS]);
 static INSIDE: Gate = Gate::new();
 
 impl Gate {
+    #[expect(
+        clippy::large_stack_arrays,
+        reason = "the gate of the process is a static, which this fills in place, and only a test \
+                  builds one on a stack"
+    )]
     const fn new() -> Self {
         Self([const { AtomicU64::new(FREE) }; SLOTS])
     }
@@ -45,7 +57,12 @@ impl Gate {
     /// Takes the gate, or `None` when this thread already holds it or the window is full.
     #[inline]
     fn take(&self) -> Option<Held<'_>> {
-        let me = thread_id();
+        self.take_as(thread_id())
+    }
+
+    /// Takes the gate for the thread named `me`.
+    #[inline]
+    fn take_as(&self, me: u64) -> Option<Held<'_>> {
         if me == FREE {
             // A thread we cannot name is one whose nested call we could not tell apart, so it runs
             // the keeper.
@@ -76,6 +93,13 @@ impl Gate {
         let mixed = thread.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let at = usize::try_from(mixed >> 32).ok()?.wrapping_add(probe) % SLOTS;
         self.0.get(at)
+    }
+
+    /// Frees every slot, whoever holds it.
+    fn clear(&self) {
+        for slot in &self.0 {
+            slot.store(FREE, Ordering::Release);
+        }
     }
 
     /// Whether this thread is inside the hook. For the tests; the gate itself is [`Gate::take`].
@@ -109,6 +133,31 @@ impl Drop for Held<'_> {
 #[inline]
 pub(super) fn enter() -> Option<Held<'static>> {
     INSIDE.take()
+}
+
+/// Whether the handler that frees the gate in a forked child is in place.
+static FORKS_HANDLED: AtomicBool = AtomicBool::new(false);
+
+/// Has every child forked from this process start with a gate nobody holds. Called where a hook
+/// is loaded, since only a process with a hook ever takes the gate.
+///
+/// The child is the one thread that forked, under an id of its own, and its copy of the table
+/// holds the claims of every thread that was inside the hook when the copy was made. None of
+/// those threads exists in the child to release its claim, so the child frees every slot before
+/// it runs anything else.
+///
+/// A handler that could not be put in place leaves the gate as a fork finds it.
+pub(super) fn handle_forks() {
+    if FORKS_HANDLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    // Safety: the handler is a function of this library, which is never unloaded, and it only
+    // stores to atomics, which is async-signal-safe, so a fork made in a signal handler may run it.
+    let _refused = unsafe { libc::pthread_atfork(None, None, Some(after_fork_in_child)) };
+}
+
+extern "C" fn after_fork_in_child() {
+    INSIDE.clear();
 }
 
 #[cfg(test)]
@@ -199,6 +248,59 @@ mod tests {
         assert_ne!(mine, FREE);
         let theirs = std::thread::spawn(thread_id).join().expect("it ran");
         assert_ne!(mine, theirs);
+    }
+
+    /// A thousand threads inside the hook at once, named the way the kernel names threads, in a
+    /// run of ids.
+    #[test]
+    fn a_thousand_threads_inside_the_hook_each_hold_a_claim_of_their_own() {
+        let gate = Gate::new();
+        let inside: Vec<_> = (70_000..71_000_u64)
+            .map(|thread| {
+                gate.take_as(thread)
+                    .unwrap_or_else(|| panic!("thread {thread} found no room"))
+            })
+            .collect();
+        // Each is still told apart from a call of its own inside the hook.
+        for thread in 70_000..71_000_u64 {
+            assert!(gate.take_as(thread).is_none(), "{thread} was let in twice");
+        }
+        drop(inside);
+        assert!(gate.take_as(70_000).is_some(), "the claims were released");
+    }
+
+    /// A forked child inherits the claims of threads it does not have, and frees them.
+    #[test]
+    fn a_forked_child_starts_with_a_gate_nobody_holds() {
+        handle_forks();
+        // Stands for a thread inside the hook while the fork is made: a claim held across the
+        // fork, under an id no thread has.
+        let stranger = INSIDE
+            .take_as(u64::MAX - 7)
+            .expect("the gate has room for one more");
+
+        // Safety: the child reads atomics and leaves through `_exit`, both async-signal-safe, the
+        // limit POSIX sets for a child forked from a process with other threads.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", std::io::Error::last_os_error());
+        if child == 0 {
+            let held = INSIDE
+                .0
+                .iter()
+                .any(|slot| slot.load(Ordering::Acquire) != FREE);
+            // Safety: `_exit` ends the child, so nothing here can be reached afterwards.
+            unsafe { libc::_exit(i32::from(held)) };
+        }
+        drop(stranger);
+
+        let mut status = 0;
+        // Safety: `child` is a child of ours and `status` is a live buffer.
+        let reaped = unsafe { libc::waitpid(child, &raw mut status, 0) };
+        assert_eq!(reaped, child);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "the child inherited a claim: {status:#x}"
+        );
     }
 
     /// Threads crowding one window take the keeper rather than the hook twice.

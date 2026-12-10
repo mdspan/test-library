@@ -200,6 +200,7 @@ pub fn load(path: &Path) -> Result<Hook, HookError> {
     if initialize.is_none() {
         clear_loader_error();
     }
+    gate::handle_forks();
 
     Ok(Hook {
         answer,

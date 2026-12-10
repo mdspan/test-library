@@ -136,6 +136,16 @@ once.
   value of another clock.
 - `libtimewarp_genuine_clock_gettime`, declared in the same header, returns
   the real value of any clock.
+- The library distinguishes such a nested call by a table of the threads
+  inside the hook. A thread that finds no room in the table skips the hook,
+  like a nested call, and gets the answer it would have had without the
+  hook. The table is sized for that to take thousands of threads inside the
+  hook at once: with a thousand of them, about one call in a hundred
+  thousand finds no room. Only a hook that holds its callers inside the
+  call, to step them in time with a simulator for instance, has that many
+  there.
+- A program made by `fork` starts with no thread inside the hook, however
+  many threads of its parent were inside the hook at the time.
 
 ## Writing a Safe Hook
 

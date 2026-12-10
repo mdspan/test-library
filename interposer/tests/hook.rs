@@ -61,6 +61,48 @@ fn assert_near(what: &str, value: i64, wanted: i64) {
     );
 }
 
+/// The whole second `lingers` answers every wall clock read with: 2020-01-01T00:00:00Z.
+const LINGERS_SECONDS: i64 = START_NS / 1_000_000_000;
+
+/// One run of `crowd`: `threads` threads reading the wall clock under a hook that keeps each of
+/// them inside it for a while, and a main thread that forks meanwhile when `forking`.
+fn crowd(threads: u32, forking: bool) -> harness::Report {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = Run::new(harness::program_with("crowd", &["-pthread"]))
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_HOOK", hook_value("lingers", None))
+        .within(std::time::Duration::from_secs(120))
+        .arg(threads.to_string())
+        .arg(LINGERS_SECONDS.to_string());
+    if forking {
+        run = run.arg("fork");
+    }
+    run.run()
+}
+
+#[test]
+fn every_thread_of_a_crowd_inside_the_hook_gets_the_hooks_answer() {
+    let report = crowd(400, false);
+    assert_eq!(report.nanos("crowd.threads"), 400, "{}", report.stdout);
+    assert_eq!(report.nanos("crowd.reads"), 4_000);
+    assert_eq!(
+        report.nanos("crowd.missed"),
+        0,
+        "a read made while other threads were inside the hook got the keeper's answer"
+    );
+}
+
+#[test]
+fn a_child_forked_while_a_crowd_is_inside_the_hook_gets_the_hooks_answer() {
+    let report = crowd(300, true);
+    assert_eq!(
+        report.nanos("crowd.children_missed"),
+        0,
+        "a child was held to the claims of threads it does not have"
+    );
+    assert_eq!(report.nanos("crowd.missed"), 0);
+}
+
 #[test]
 fn the_hook_answers_the_wall_clock_from_the_arena_and_declines_the_rest() {
     let dir = tempfile::tempdir().unwrap();
