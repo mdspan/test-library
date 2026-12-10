@@ -80,6 +80,8 @@ pub const DT_STRSZ: i64 = 10;
 pub const DT_SYMENT: i64 = 11;
 /// The object's own name, in the string table.
 pub const DT_SONAME: i64 = 14;
+/// The GNU hash table, which a linker writes beside [`DT_HASH`] or in place of it.
+pub const DT_GNU_HASH: i64 = 0x6fff_fef5;
 /// A version index per symbol.
 pub const DT_VERSYM: i64 = 0x6fff_fff0;
 /// The version definitions.
@@ -253,7 +255,7 @@ pub struct Genuine {
     symbols: usize,
     /// Where the string table starts.
     strings: usize,
-    /// How many symbols there are, which the hash table's chain count gives.
+    /// How many symbols there are, which either hash table of the object gives.
     count: usize,
 }
 
@@ -292,7 +294,7 @@ impl Genuine {
         }
 
         let (bias, load, dynamic) = (bias?, load?, dynamic?);
-        let (mut symbols, mut strings, mut count) = (None, None, None);
+        let (mut symbols, mut strings, mut count, mut gnu_hash) = (None, None, None, None);
         for index in 0..MAX_DYNAMIC {
             let at = dynamic.checked_add(index.checked_mul(size_of::<Dyn>())?)?;
             // Safety: the program header says the dynamic array sits here.
@@ -309,16 +311,26 @@ impl Genuine {
                     count =
                         Some(usize::try_from(unsafe { read::<u32>(value.checked_add(4)?) }).ok()?);
                 }
+                DT_GNU_HASH => gnu_hash = Some(value),
                 _ => {}
             }
         }
+        // An object carries one hash table or both, as its linker was told or defaults to. The
+        // kernel links the `x86_64` vDSO with both and the `aarch64` one, from 6.11, with the
+        // linker's default, which on some distributions is the GNU table alone.
+        let count = match (count, gnu_hash) {
+            (Some(count), _) => count,
+            // Safety: the dynamic array says the GNU hash table sits here.
+            (None, Some(table)) => unsafe { gnu_hash_count(table) }?,
+            (None, None) => return None,
+        };
 
         Some(Self {
             bias,
             load,
             symbols: symbols?,
             strings: strings?,
-            count: count?,
+            count,
         })
     }
 
@@ -360,6 +372,58 @@ impl Genuine {
 /// How far a dynamic array is walked before it is taken for something other than one. Longer than
 /// any vDSO's, which runs to a couple of dozen entries.
 const MAX_DYNAMIC: usize = 128;
+
+/// How many buckets, filter words or chained symbols a GNU hash table is walked through before it
+/// is taken for something other than one. A vDSO exports about a dozen symbols.
+const MAX_HASHED: usize = 4096;
+
+/// How many symbols the table a GNU hash table indexes holds, or `None` when what is at `table`
+/// does not walk as one.
+///
+/// The table carries no count. After four words, how many buckets it has, the first symbol it
+/// indexes, and the length and shift of its Bloom filter, come the filter, the buckets, and one
+/// chain word for each symbol indexed. A bucket names the first symbol of its chain, the chains
+/// lie in symbol order, and the last word of each has its low bit set. So the symbol the chain of
+/// the highest bucket ends on is the last in the table, and with every bucket empty the table
+/// holds the symbols it skips and no more.
+///
+/// # Safety
+/// `table` must be the address a [`DT_GNU_HASH`] entry carries, in an object that is mapped.
+unsafe fn gnu_hash_count(table: usize) -> Option<usize> {
+    let word = |at: usize| {
+        // Safety: the caller guarantees a GNU hash table at `table`, and each word read below is
+        // one of its header, its buckets, or the chain its last bucket starts.
+        usize::try_from(unsafe { read::<u32>(at) }).ok()
+    };
+    let buckets = word(table)?;
+    let first_indexed = word(table.checked_add(4)?)?;
+    let filter_words = word(table.checked_add(8)?)?;
+    if buckets > MAX_HASHED || filter_words > MAX_HASHED {
+        return None;
+    }
+    let bucket_at = table
+        .checked_add(16)?
+        .checked_add(filter_words.checked_mul(size_of::<u64>())?)?;
+    let chain_at = bucket_at.checked_add(buckets.checked_mul(size_of::<u32>())?)?;
+
+    let mut last_chain = 0;
+    for index in 0..buckets {
+        let starts = word(bucket_at.checked_add(index.checked_mul(size_of::<u32>())?)?)?;
+        last_chain = last_chain.max(starts);
+    }
+    if last_chain < first_indexed {
+        return Some(first_indexed);
+    }
+    for symbol in last_chain..last_chain.checked_add(MAX_HASHED)? {
+        let link = symbol
+            .checked_sub(first_indexed)?
+            .checked_mul(size_of::<u32>())?;
+        if word(chain_at.checked_add(link)?)? & 1 == 1 {
+            return symbol.checked_add(1);
+        }
+    }
+    None
+}
 
 /// Whether the NUL-terminated string at `at` is `name`.
 ///
@@ -571,6 +635,250 @@ mod tests {
         let found = kernel.own_address_of(name);
         assert!(found.is_some());
         assert_eq!(found, kernel.address_of(name));
+    }
+
+    /// A GNU hash table over symbols `first_indexed..`, as the words it is made of: the header,
+    /// one filter word, the buckets, and the chain word of each symbol, the last of every chain
+    /// with its low bit set.
+    fn gnu_hash_table(first_indexed: u32, buckets: &[u32], chains: &[u32]) -> Vec<u32> {
+        let mut words = vec![u32::try_from(buckets.len()).unwrap(), first_indexed, 1, 6];
+        // The filter is one 64-bit word, which no count reads.
+        words.extend([0xdead_beef, 0xfeed_face]);
+        words.extend(buckets);
+        words.extend(chains);
+        words
+    }
+
+    #[test]
+    fn a_gnu_hash_table_holds_as_many_symbols_as_its_last_chain_ends_on() {
+        // Six symbols past the null one, in two chains: 1 and 2, then 3 through 6.
+        let table = gnu_hash_table(1, &[1, 3, 0], &[0x10, 0x21, 0x30, 0x40, 0x50, 0x61]);
+        // Safety: the address is a table built above, which the count walks no further than.
+        assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, Some(7));
+
+        // The buckets are in no order of their own: the highest is the one whose chain ends last.
+        let table = gnu_hash_table(1, &[4, 0, 1], &[0x10, 0x20, 0x31, 0x40, 0x50, 0x61]);
+        // Safety: as above.
+        assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, Some(7));
+
+        // A chain of one symbol ends where it starts.
+        let table = gnu_hash_table(1, &[1], &[0x11]);
+        // Safety: as above.
+        assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, Some(2));
+
+        // With every bucket empty the table holds the symbols it skips and no more.
+        let table = gnu_hash_table(3, &[0, 0], &[]);
+        // Safety: as above.
+        assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, Some(3));
+    }
+
+    #[test]
+    fn what_walks_as_no_gnu_hash_table_holds_no_count() {
+        // More buckets than any table of an object this reads has, which is no table at all.
+        let table = [u32::MAX, 1, 1, 6];
+        // Safety: the count is refused at the header, before anything past it is read.
+        assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, None);
+        let table = [1, 1, u32::MAX, 6];
+        // Safety: as above.
+        assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, None);
+    }
+
+    /// An object mapped at the address its first word lands at, with one function, `tick`, and the
+    /// hash tables asked for: the shape a vDSO has, cut down to what a reader of one walks.
+    struct Object {
+        /// The image, in words so that it is aligned for everything written into it.
+        image: Vec<u64>,
+    }
+
+    impl Object {
+        /// Where the function `tick` sits, counted from the start of the image.
+        const TICK: usize = 0x38;
+
+        /// The header of an object whose two program headers follow it.
+        fn header() -> Ehdr {
+            let mut ident = [0; 16];
+            ident[..4].copy_from_slice(&MAGIC);
+            ident[4] = CLASS_64;
+            ident[5] = DATA_LSB;
+            ident[6] = VERSION;
+            Ehdr {
+                ident,
+                kind: TYPE_DYN,
+                machine: MACHINE,
+                version: u32::from(VERSION),
+                entry: 0,
+                phoff: size_of::<Ehdr>() as u64,
+                shoff: 0,
+                flags: 0,
+                ehsize: 64,
+                phentsize: 56,
+                phnum: 2,
+                shentsize: 0,
+                shnum: 0,
+                shstrndx: 0,
+            }
+        }
+
+        fn with(sysv_hash: bool, gnu_hash: bool) -> Self {
+            const PHDRS: usize = size_of::<Ehdr>();
+            const DYNAMIC: usize = PHDRS + 2 * size_of::<Phdr>();
+            const SYMBOLS: usize = DYNAMIC + 6 * size_of::<Dyn>();
+            const STRINGS: usize = SYMBOLS + 2 * size_of::<Sym>();
+            const SYSV: usize = STRINGS + 8;
+            const GNU: usize = SYSV + size_of::<[u32; 6]>();
+            const END: usize = GNU + size_of::<[u32; 8]>();
+
+            let mut object = Self {
+                image: vec![0; END.div_ceil(size_of::<u64>())],
+            };
+            object.write(0, Self::header());
+            let segment = |kind, offset: usize, len: usize| Phdr {
+                kind,
+                flags: PF_R | PF_X,
+                offset: offset as u64,
+                vaddr: offset as u64,
+                paddr: offset as u64,
+                filesz: len as u64,
+                memsz: len as u64,
+                align: 8,
+            };
+            object.write(PHDRS, segment(PT_LOAD, 0, END));
+            object.write(
+                PHDRS + size_of::<Phdr>(),
+                segment(PT_DYNAMIC, DYNAMIC, 6 * size_of::<Dyn>()),
+            );
+
+            let mut entries = vec![(DT_SYMTAB, SYMBOLS), (DT_STRTAB, STRINGS)];
+            if sysv_hash {
+                entries.push((DT_HASH, SYSV));
+            }
+            if gnu_hash {
+                entries.push((DT_GNU_HASH, GNU));
+            }
+            entries.push((DT_NULL, 0));
+            for (index, (tag, value)) in entries.into_iter().enumerate() {
+                object.write(
+                    DYNAMIC + index * size_of::<Dyn>(),
+                    Dyn {
+                        tag,
+                        value: value as u64,
+                    },
+                );
+            }
+
+            // The null symbol the format puts first is the zeroes already there.
+            object.write(
+                SYMBOLS + size_of::<Sym>(),
+                Sym {
+                    name: 1,
+                    info: GLOBAL_FUNC,
+                    other: 0,
+                    shndx: SHN_DEFINED,
+                    value: Self::TICK as u64,
+                    size: 4,
+                },
+            );
+            object.write(STRINGS, *b"\0tick\0\0");
+            // One bucket and two chains, the second symbol's alone in its bucket.
+            object.write(SYSV, [1u32, 2, 1, 0, 0, 0]);
+            object.write(GNU, [1u32, 1, 1, 6, 0, 0, 1, 0x7c9e_6865 | 1]);
+            object
+        }
+
+        /// Writes `value` at `offset` bytes into the image.
+        fn write<T>(&mut self, offset: usize, value: T) {
+            assert!(offset + size_of::<T>() <= self.image.len() * size_of::<u64>());
+            // Safety: the assertion holds the offset inside the image.
+            let at = unsafe { self.image.as_mut_ptr().cast::<u8>().add(offset) };
+            // Safety: the assertion holds the whole of the write inside the image too, and an
+            // unaligned write asks nothing more of the address.
+            unsafe { at.cast::<T>().write_unaligned(value) };
+        }
+
+        fn base(&self) -> usize {
+            self.image.as_ptr().addr()
+        }
+    }
+
+    #[test]
+    fn an_object_with_either_hash_table_or_both_gives_up_its_function() {
+        for (sysv_hash, gnu_hash) in [(true, false), (false, true), (true, true)] {
+            let object = Object::with(sysv_hash, gnu_hash);
+            // Safety: the address is an object built above, laid out the way a vDSO is.
+            let parsed = unsafe { Genuine::parse(object.base()) }
+                .unwrap_or_else(|| panic!("no object read with {sysv_hash} and {gnu_hash}"));
+            assert_eq!(
+                parsed.own_address_of(b"tick"),
+                Some(object.base() + Object::TICK),
+                "with {sysv_hash} and {gnu_hash}"
+            );
+            assert_eq!(parsed.address_of(b"tock"), None);
+        }
+    }
+
+    #[test]
+    fn an_object_with_no_hash_table_names_no_symbol_count() {
+        let object = Object::with(false, false);
+        // Safety: the address is an object built above.
+        assert!(unsafe { Genuine::parse(object.base()) }.is_none());
+    }
+
+    /// Where the running kernel's vDSO keeps the tables `tags` name, in the order asked, each
+    /// `None` where the object has no such table.
+    #[cfg(target_os = "linux")]
+    fn tables_of_the_kernel_vdso<const N: usize>(tags: [i64; N]) -> [Option<usize>; N] {
+        // Safety: `getauxval` takes a tag and answers a number.
+        let base = unsafe { libc::getauxval(crate::platform::AT_SYSINFO_EHDR) };
+        let base = usize::try_from(base).unwrap();
+        assert_ne!(base, 0, "the kernel mapped no vDSO into this process");
+        // Safety: the address is the one the auxiliary vector carries for the vDSO.
+        let header: Ehdr = unsafe { read(base) };
+        let headers = (0..usize::from(header.phnum)).map(|index| {
+            let at = base
+                + usize::try_from(header.phoff).unwrap()
+                + index * usize::from(header.phentsize);
+            // Safety: the header says a program header sits here.
+            unsafe { read::<Phdr>(at) }
+        });
+        let (mut bias, mut dynamic) = (None, None);
+        for phdr in headers {
+            let at = base + usize::try_from(phdr.offset).unwrap();
+            match phdr.kind {
+                PT_LOAD if bias.is_none() => {
+                    bias = Some(at.wrapping_sub(usize::try_from(phdr.vaddr).unwrap()));
+                }
+                PT_DYNAMIC => dynamic = Some(at),
+                _ => {}
+            }
+        }
+        let (bias, dynamic) = (bias.unwrap(), dynamic.unwrap());
+        let mut found = [None; N];
+        for index in 0..MAX_DYNAMIC {
+            // Safety: the program header says the dynamic array sits here.
+            let entry: Dyn = unsafe { read(dynamic + index * size_of::<Dyn>()) };
+            if entry.tag == DT_NULL {
+                break;
+            }
+            if let Some(slot) = tags.iter().position(|&tag| tag == entry.tag) {
+                found[slot] = Some(bias.wrapping_add(usize::try_from(entry.value).unwrap()));
+            }
+        }
+        found
+    }
+
+    /// The count each table gives has to be the one count there is. Checked wherever the kernel
+    /// links its vDSO with both tables, which is the only place the two can be held against each
+    /// other.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn both_hash_tables_of_the_kernel_vdso_count_the_same_symbols() {
+        let [Some(sysv), Some(gnu)] = tables_of_the_kernel_vdso([DT_HASH, DT_GNU_HASH]) else {
+            return;
+        };
+        // Safety: the dynamic array says each table sits where it was found.
+        let chained = usize::try_from(unsafe { read::<u32>(sysv + 4) }).unwrap();
+        // Safety: as above.
+        assert_eq!(unsafe { gnu_hash_count(gnu) }, Some(chained));
     }
 
     #[test]

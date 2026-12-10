@@ -4,7 +4,10 @@
    The walk below is the one the Go runtime makes, step for step: the program headers for the load
    segment and the dynamic array, the dynamic array for the symbol table, the strings and the hash
    table, the version definitions for the version the entries are defined under, and then the hash
-   chain for the name. A symbol found any other way would prove nothing about Go.
+   chain for the name. The hash table is the GNU one where the object has it and the older one
+   where it does not: the kernel links its `x86_64` object with both and its `aarch64` one, from
+   6.11, with whichever its linker defaults to. A symbol found any other way would prove nothing
+   about Go.
 
    With no arguments it reports one reading through each entry, and one of each through libc beside
    it, so a case can compare the two. `vdso.refused` is what the object's `clock_gettime` answers
@@ -67,6 +70,7 @@ struct vdso {
     Elf64_Sym *sym;
     const char *str;
     Elf64_Word *hash;
+    Elf64_Word *gnu_hash;
     Elf64_Half *versym;
     Elf64_Verdef *verdef;
 };
@@ -79,6 +83,15 @@ static unsigned elf_hash(const char *name) {
             value ^= high >> 24;
         }
         value &= ~high;
+    }
+    return value;
+}
+
+/* The hash a GNU hash table buckets a name by. */
+static unsigned gnu_hash(const char *name) {
+    unsigned value = 5381;
+    for (; *name; name++) {
+        value = value * 33 + (unsigned char)*name;
     }
     return value;
 }
@@ -119,12 +132,13 @@ static int vdso_open(struct vdso *v) {
         case DT_STRTAB: v->str = (const char *)at; break;
         case DT_SYMTAB: v->sym = (Elf64_Sym *)at; break;
         case DT_HASH: v->hash = (Elf64_Word *)at; break;
+        case DT_GNU_HASH: v->gnu_hash = (Elf64_Word *)at; break;
         case DT_VERSYM: v->versym = (Elf64_Half *)at; break;
         case DT_VERDEF: v->verdef = (Elf64_Verdef *)at; break;
         default: break;
         }
     }
-    return v->str && v->sym && v->hash;
+    return v->str && v->sym && (v->hash || v->gnu_hash);
 }
 
 /* The index the version's own definition carries, or -1 when the object defines no such version. */
@@ -152,30 +166,74 @@ static int vdso_version(const struct vdso *v, const char *want) {
     }
 }
 
-/* Walks the hash chain for `name`. A `version` below zero asks for the name under any version,
-   which is how the aliases are found, and a `callable` of zero takes a name of any type, which is
-   how a name that is there to be found rather than called is. */
+/* Where symbol `index` is, when it is `name` under `version` and of the type asked for, and null
+   when it is not. A `version` below zero asks for the name under any version, which is how the
+   aliases are found, and a `callable` of zero takes a name of any type, which is how a name that
+   is there to be found rather than called is. */
+static void *matched(const struct vdso *v, unsigned index, const char *name, int version,
+                     int callable) {
+    Elf64_Sym *s = &v->sym[index];
+
+    if (s->st_shndx == SHN_UNDEF || !s->st_value) {
+        return 0;
+    }
+    if (callable && ELF64_ST_TYPE(s->st_info) != STT_FUNC) {
+        return 0;
+    }
+    if (strcmp(v->str + s->st_name, name) != 0) {
+        return 0;
+    }
+    if (version >= 0 && v->versym && (v->versym[index] & 0x7fff) != version) {
+        return 0;
+    }
+    return (void *)(v->base + s->st_value);
+}
+
+/* Walks the GNU hash table for `name`: four words of header, the filter, the buckets, and one
+   chain word a symbol from the first the table indexes, the last of each chain with its low bit
+   set. */
+static void *lookup_gnu(const struct vdso *v, const char *name, int version, int callable) {
+    unsigned nbucket = v->gnu_hash[0], first = v->gnu_hash[1], filter_words = v->gnu_hash[2];
+    unsigned *bucket = (unsigned *)(v->gnu_hash + 4) + filter_words * (sizeof(size_t) / 4);
+    unsigned *chain = bucket + nbucket;
+    unsigned wanted = gnu_hash(name), index;
+
+    if (!nbucket) {
+        return 0;
+    }
+    index = bucket[wanted % nbucket];
+    if (index < first) {
+        return 0;
+    }
+    for (;; index++) {
+        unsigned link = chain[index - first];
+        void *found = (link | 1) == (wanted | 1) ? matched(v, index, name, version, callable) : 0;
+
+        if (found) {
+            return found;
+        }
+        if (link & 1) {
+            return 0;
+        }
+    }
+}
+
+/* Walks the hash chain for `name`, in the GNU table where the object has one. */
 static void *lookup(const struct vdso *v, const char *name, int version, int callable) {
     unsigned nbucket, *bucket, *chain, index;
 
+    if (v->gnu_hash) {
+        return lookup_gnu(v, name, version, callable);
+    }
     nbucket = v->hash[0];
     bucket = (unsigned *)(v->hash + 2);
     chain = bucket + nbucket;
     for (index = bucket[elf_hash(name) % nbucket]; index; index = chain[index]) {
-        Elf64_Sym *s = &v->sym[index];
-        if (s->st_shndx == SHN_UNDEF || !s->st_value) {
-            continue;
+        void *found = matched(v, index, name, version, callable);
+
+        if (found) {
+            return found;
         }
-        if (callable && ELF64_ST_TYPE(s->st_info) != STT_FUNC) {
-            continue;
-        }
-        if (strcmp(v->str + s->st_name, name) != 0) {
-            continue;
-        }
-        if (version >= 0 && v->versym && (v->versym[index] & 0x7fff) != version) {
-            continue;
-        }
-        return (void *)(v->base + s->st_value);
     }
     return 0;
 }
