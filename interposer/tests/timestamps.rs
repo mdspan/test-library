@@ -390,6 +390,54 @@ fn a_clock_far_in_the_past_clamps_a_timestamp_at_zero() {
 }
 
 #[test]
+fn a_date_before_1970_or_past_the_range_of_a_clock_reads_back_as_it_does_without_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = Run::prog("stamps")
+        .without_library()
+        .arg(dir.path().to_string_lossy())
+        .arg(TARGET_SECONDS.to_string())
+        .run();
+    let dir = tempfile::tempdir().unwrap();
+    let faked = stamps(dir.path(), &[("LIBTIMEWARP_SHIFT", "-2h")]);
+
+    // A whole number of hours converts every instant inside the range exactly, and one outside it
+    // passes through both ways, so a date the filesystem keeps as asked reads back as asked. A
+    // filesystem that keeps another date in its place may put it inside the range, where it shows
+    // two hours back like any other, so only the dates kept as asked are compared.
+    let mut kept = Vec::new();
+    for edge in ["before_epoch", "far_past", "far_future"] {
+        for setter in ["utimensat", "utimes"] {
+            let key = format!("edge.{edge}.{setter}");
+            for field in ["rc", "errno"] {
+                let field = format!("{key}.{field}");
+                assert_eq!(faked.get(&field), genuine.get(&field), "{field}");
+            }
+            let pair = |report: &Report, at: &str| {
+                (
+                    report.nanos(&format!("{at}.sec")),
+                    report.nanos(&format!("{at}.nsec")),
+                )
+            };
+            let asked = pair(&genuine, &key);
+            for reader in ["stat", "statx"] {
+                let read = format!("{key}.{reader}");
+                if !genuine.has(&format!("{read}.sec")) || pair(&genuine, &read) != asked {
+                    continue;
+                }
+                assert_eq!(pair(&faked, &read), asked, "{read}");
+                kept.push(read);
+            }
+        }
+    }
+    // Every filesystem in use keeps a date in 1969, so that much is always compared.
+    assert!(
+        kept.iter()
+            .any(|read| read.starts_with("edge.before_epoch.")),
+        "no date before 1970 was kept: {kept:?}"
+    );
+}
+
+#[test]
 fn only_the_realtime_family_reaches_a_file_timestamp() {
     let dir = tempfile::tempdir().unwrap();
     let report = stamps(

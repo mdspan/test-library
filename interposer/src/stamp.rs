@@ -122,11 +122,24 @@ impl Stamped for libc::stat64 {
     }
 }
 
+/// The instant a timestamp's `(seconds, nanoseconds)` pair names, or `None` when it lies outside
+/// the range a count of nanoseconds holds, about 1678 to 2262. A filesystem holds timestamps past
+/// that range, and each such one passes through unconverted.
+#[inline]
+fn instant(seconds: i64, nanos: i64) -> Option<Nanos> {
+    seconds
+        .checked_mul(Nanos::SECOND)?
+        .checked_add(nanos)
+        .map(Nanos)
+}
+
 /// Rewrites every timestamp of a buffer the genuine call has just filled.
 #[inline]
 fn show_stamps<T: Stamped>(func: Func, buf: &mut T) {
     for (seconds, nanos) in buf.stamps() {
-        let stamp = Nanos(seconds.saturating_mul(Nanos::SECOND).saturating_add(*nanos));
+        let Some(stamp) = instant(*seconds, *nanos) else {
+            continue;
+        };
         if let Some(faked) = shown(func, stamp) {
             let split = faked.to_timespec();
             *seconds = split.tv_sec;
@@ -579,12 +592,9 @@ impl Statx {
             if filled == 0 {
                 continue;
             }
-            let genuine = Nanos(
-                stamp
-                    .tv_sec
-                    .saturating_mul(Nanos::SECOND)
-                    .saturating_add(i64::from(stamp.tv_nsec)),
-            );
+            let Some(genuine) = instant(stamp.tv_sec, i64::from(stamp.tv_nsec)) else {
+                continue;
+            };
             if let Some(faked) = shown(Func::Statx, genuine) {
                 let split = faked.to_timespec();
                 stamp.tv_sec = split.tv_sec;
@@ -722,7 +732,10 @@ fn stored_pair(func: Func, mut pair: Pair) -> Option<Pair> {
         if asked.tv_nsec == libc::UTIME_NOW || asked.tv_nsec == libc::UTIME_OMIT {
             continue;
         }
-        if let Some(genuine) = stored(func, Nanos::from_timespec(asked)) {
+        let Some(asked_instant) = instant(asked.tv_sec, asked.tv_nsec) else {
+            continue;
+        };
+        if let Some(genuine) = stored(func, asked_instant) {
             *asked = genuine.to_timespec();
             converted = true;
         }
@@ -758,7 +771,21 @@ unsafe fn stored_timevals(func: Func, times: *const libc::timeval) -> Option<Pai
     if asked.iter().any(refused_timeval) {
         return None;
     }
-    stored_pair(func, asked.map(|tv| Nanos::from_timeval(&tv).to_timespec()))
+    stored_pair(func, asked.map(|tv| timespec_of(&tv)))
+}
+
+/// The `timespec` that names what a `timeval` names, field by field, so a pair outside the range
+/// an instant holds reaches the genuine call as written. The microseconds are 64 bits on Linux and
+/// FreeBSD and 32 on macOS.
+#[inline]
+fn timespec_of(tv: &libc::timeval) -> libc::timespec {
+    fn nanos_of<T: Into<i64>>(micros: T) -> i64 {
+        micros.into().saturating_mul(1_000)
+    }
+    libc::timespec {
+        tv_sec: tv.tv_sec,
+        tv_nsec: nanos_of(tv.tv_usec),
+    }
 }
 
 /// The same for the pair of whole seconds `utime` takes, which no platform refuses.
@@ -1057,10 +1084,7 @@ unsafe fn set_without_following(path: *const c_char, times: *const libc::timeval
         let second = unsafe { times.add(1) };
         // Safety: `second` is the second of the pair, which the caller guarantees.
         let second = unsafe { *second };
-        [first, second].map(|tv| libc::timespec {
-            tv_sec: tv.tv_sec,
-            tv_nsec: i64::from(tv.tv_usec).saturating_mul(1_000),
-        })
+        [first, second].map(|tv| timespec_of(&tv))
     };
     let mut asked = libc::attrlist {
         bitmapcount: libc::ATTR_BIT_MAP_COUNT,

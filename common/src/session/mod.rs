@@ -1137,8 +1137,10 @@ pub fn timer_remaining(header: &Header, clock: libc::clockid_t, genuine: Nanos) 
 /// A timestamp must agree with the clock: a file written just now shows a modification time of
 /// about now. So the genuine instant is placed against a paired sample of the two nows and carried
 /// forward at the family's rate, `fake_now + rate * (ts - real_now)`. A result below zero clamps
-/// there: that case is a clock set far into the past with an old file, and no timestamp reads
-/// before the epoch because of us.
+/// there when the genuine timestamp is at or past the epoch: that case is a clock set far into the
+/// past with an old file, and no timestamp reads before the epoch because of us. A timestamp the
+/// filesystem already holds before the epoch is converted like any other, so a session that
+/// changes nothing shows it as it is.
 ///
 /// The rule is the Realtime family's alone, because a file timestamp is a wall-clock instant.
 ///
@@ -1152,7 +1154,12 @@ pub fn timestamp_shown(header: &Header, stamp: Nanos) -> Option<Nanos> {
     match Keeper::from_tag(header.keeper)? {
         Keeper::Affine => sync::read(header, |params| {
             let (line, passage, real_now) = realtime_readings(params)?;
-            Some(Nanos(line.show_instant(passage, real_now, stamp).0.max(0)))
+            let shown = line.show_instant(passage, real_now, stamp);
+            Some(if stamp < Nanos::ZERO {
+                shown
+            } else {
+                Nanos(shown.0.max(0))
+            })
         }),
         // Genuine time underneath, so a timestamp reads as the filesystem wrote it.
         Keeper::Null => None,

@@ -25,9 +25,14 @@
    which must leave the round trip where it was, and `UTIME_NOW` on the access time, which must
    land at the clock's own now.
 
-   Last, every setter that takes a fraction is handed one out of its range, on the file and on a
+   Then every setter that takes a fraction is handed one out of its range, on the file and on a
    path that does not exist. `range.<case>.rc` and `range.<case>.errno` are the answer, and where
-   the call succeeded `range.<case>.mtime` is what the file then shows. */
+   the call succeeded `range.<case>.mtime` is what the file then shows.
+
+   Last, `utimensat` and `utimes` each set a date before 1970 and two outside the years a count of
+   nanoseconds since 1970 holds. `edge.<case>.<setter>.sec` and `.nsec` are what the setter asked
+   for, `.rc` and `.errno` its answer, and `.<reader>.sec` and `.<reader>.nsec` the modification
+   time `stat`, and `statx` where there is one, then read. */
 #define _GNU_SOURCE
 #define _LARGEFILE64_SOURCE
 #include <errno.h>
@@ -384,6 +389,71 @@ static void set_out_of_range(void) {
     }
 }
 
+/* The dates at the edges: 1969-12-20, 1653 and 2400. */
+static const struct {
+    const char *name;
+    long long seconds;
+} edge_cases[] = {
+    {"before_epoch", -1000000LL},
+    {"far_past", -10000000000LL},
+    {"far_future", 13569465600LL},
+};
+
+/* One edge case: what the setter answered, and on a success the modification time the file then
+   shows to each reader. */
+static void report_edge(const char *key, int set, int error) {
+    struct stat st;
+    printf("%s.rc=%d\n", key, set);
+    printf("%s.errno=%d\n", key, set == 0 ? 0 : error);
+    if (set != 0) {
+        return;
+    }
+    if (stat(path, &st) == 0) {
+        printf("%s.stat.sec=%lld\n", key, (long long)MTIME_OF(&st).tv_sec);
+        printf("%s.stat.nsec=%lld\n", key, (long long)MTIME_OF(&st).tv_nsec);
+    }
+#ifdef STATX_BASIC_STATS
+    {
+        struct statx sx;
+        if (statx(AT_FDCWD, path, 0, STATX_BASIC_STATS, &sx) == 0) {
+            printf("%s.statx.sec=%lld\n", key, (long long)sx.stx_mtime.tv_sec);
+            printf("%s.statx.nsec=%lld\n", key, (long long)sx.stx_mtime.tv_nsec);
+        }
+    }
+#endif
+}
+
+/* Every edge case, set on both timestamps through a `timespec` and through a `timeval`. */
+static void set_the_edges(void) {
+    char key[64];
+    size_t i;
+    int set;
+
+    for (i = 0; i < sizeof(edge_cases) / sizeof(edge_cases[0]); i++) {
+        struct timespec ts[2];
+        struct timeval tv[2];
+
+        ts[0].tv_sec = (time_t)edge_cases[i].seconds;
+        ts[0].tv_nsec = FRACTION;
+        ts[1] = ts[0];
+        snprintf(key, sizeof(key), "edge.%s.utimensat", edge_cases[i].name);
+        printf("%s.sec=%lld\n%s.nsec=%lld\n", key, edge_cases[i].seconds, key, FRACTION);
+        errno = 0;
+        set = utimensat(AT_FDCWD, path, ts, 0);
+        report_edge(key, set, errno);
+
+        tv[0].tv_sec = (time_t)edge_cases[i].seconds;
+        tv[0].tv_usec = FRACTION / 1000;
+        tv[1] = tv[0];
+        snprintf(key, sizeof(key), "edge.%s.utimes", edge_cases[i].name);
+        printf("%s.sec=%lld\n%s.nsec=%lld\n", key, edge_cases[i].seconds, key,
+               FRACTION / 1000 * 1000);
+        errno = 0;
+        set = utimes(path, tv);
+        report_edge(key, set, errno);
+    }
+}
+
 /* The two flags that name no instant, on a file whose timestamps are the round trip above. */
 static void set_the_flags(void) {
     struct timespec ts[2];
@@ -428,6 +498,7 @@ int main(int argc, char **argv) {
     set_them_all();
     set_the_flags();
     set_out_of_range();
+    set_the_edges();
 
     close(fd);
     fflush(stdout);
