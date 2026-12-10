@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use toml::Spanned;
@@ -170,7 +171,7 @@ impl ConfigFile {
         };
         if let Some(named) = env.nonempty(ENV_CONFIG) {
             let path = PathBuf::from(named);
-            let text = std::fs::read(&path).map_err(|_| fail(&path, FileReason::Unreadable))?;
+            let text = read_file(&path).map_err(|_| fail(&path, FileReason::Unreadable))?;
             return Self::parse(&text).map_err(|why| fail(&path, why));
         }
         let user = env
@@ -313,13 +314,37 @@ fn line_of(text: &[u8], offset: usize) -> u32 {
 /// A file's bytes, or `None` when there is no file at `path`: nothing by that name, or a path
 /// through something that is not a directory, which is where `HOME=/dev/null` puts the user's file.
 fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, FileReason> {
-    match std::fs::read(path) {
+    match read_file(path) {
         Ok(text) => Ok(Some(text)),
         Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
             Ok(None)
         }
         Err(_) => Err(FileReason::Unreadable),
     }
+}
+
+/// The bytes of the regular file at `path`.
+///
+/// Every process reads this file before its `main`, so the open must come back whatever sits at
+/// the path: `O_NONBLOCK` makes the open of a FIFO with no writer return at once, and anything
+/// that is no regular file, a FIFO or a device among them, is a file that cannot be read. A
+/// symbolic link is followed, since a user's file is often one.
+#[expect(
+    clippy::verbose_file_reads,
+    reason = "the file is opened with `O_NONBLOCK` and checked to be a regular file before it is \
+              read, and `fs::read` takes a path, not an open file"
+)]
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut text = Vec::new();
+    file.read_to_end(&mut text)?;
+    Ok(text)
 }
 
 /// The environment over the configuration file. A variable set in the environment hides the file's
@@ -588,6 +613,47 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!("{}: cannot be read", missing.display())
+        );
+    }
+
+    #[test]
+    fn a_fifo_where_the_file_goes_cannot_be_read_and_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_home = dir.path().join("xdg");
+        std::fs::create_dir_all(config_home.join("libtimewarp")).unwrap();
+        let fifo = config_home.join(USER_FILE);
+        let c_fifo = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // Safety: `c_fifo` is a live NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        // Named outright, and found where the user's file goes. The FIFO has no writer.
+        let named = fifo.clone();
+        let by_name = move |name: &str| (name == ENV_CONFIG).then(|| named.clone().into());
+        let by_default =
+            move |name: &str| (name == "XDG_CONFIG_HOME").then(|| config_home.clone().into());
+        for error in [ConfigFile::load(&by_name), ConfigFile::load(&by_default)] {
+            assert_eq!(
+                error,
+                Err(FileError {
+                    path: fifo.clone(),
+                    reason: FileReason::Unreadable
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_where_the_file_goes_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let named = path.clone();
+        let env = move |name: &str| (name == ENV_CONFIG).then(|| named.clone().into());
+        assert_eq!(
+            ConfigFile::load(&env),
+            Err(FileError {
+                path,
+                reason: FileReason::Unreadable
+            })
         );
     }
 
