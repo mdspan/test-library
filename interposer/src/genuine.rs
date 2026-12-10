@@ -136,6 +136,17 @@ fn resolve(slot: &AtomicPtr<c_void>, name: &[u8]) -> Option<NonNull<c_void>> {
 }
 
 genuine! {
+    /// libc's own `setenv`, past any the program defines. bash exports one of its own, which takes
+    /// a call made by name before the shell has started and keeps the variable in a table of the
+    /// shell's, while libc's environment stays the array the kernel laid out. On macOS the import
+    /// is bound to libSystem's whatever the program defines, so nothing needs looking up there.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn setenv(
+        name: *const libc::c_char,
+        value: *const libc::c_char,
+        overwrite: libc::c_int,
+    ) -> libc::c_int;
+
     /// The genuine `gettimeofday`, which is asked for the one thing ours has no answer of its own
     /// for: the obsolete timezone, which each libc fills, zeroes or leaves alone in its own way.
     fn gettimeofday(tv: *mut libc::timeval, tz: *mut c_void) -> libc::c_int;

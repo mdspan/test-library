@@ -16,7 +16,7 @@ itself.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_CONFIG` | none | Read this configuration file in place of the defaults. |
+| `LIBTIMEWARP_CONFIG` | none | Read this configuration file in place of the defaults. A relative path is taken against the directory the first faked program started in. |
 
 Settings you use every time can go in a [TOML](https://toml.io) file.
 Without `LIBTIMEWARP_CONFIG`, the library reads
@@ -165,7 +165,7 @@ faked as usual. Set one list or the other, never both.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_LOG` | none | Append log lines to this file. |
+| `LIBTIMEWARP_LOG` | none | Append log lines to this file. A relative path is taken against the directory the first faked program started in. |
 | `LIBTIMEWARP_LOG_FD` | none | Write log lines to this open file descriptor, `2` for standard error. Wins over `LIBTIMEWARP_LOG`. |
 | `LIBTIMEWARP_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace`. |
 

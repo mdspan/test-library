@@ -189,11 +189,49 @@ fn publish(session: session::Session) {
 /// Names `path`, which [`session::Session::path`] keeps absolute, as the session whatever this
 /// process execs attaches to: in libc's environment, and then in the one the process started with,
 /// which is what a Go runtime hands its children.
+///
+/// The paths the configuration file and the log are named by go to the children absolute too, the
+/// way the session's own path does: each process reads them again, and a relative one would name
+/// another file, or none, in a child that changed directory.
 fn name_for_children(path: &Path) {
-    // Safety: a constructor runs before `main`, so nothing in the program is reading `environ` yet
-    // to race this write.
-    unsafe { std::env::set_var(ENV_SHARED_FILE, path) };
+    set_variable(ENV_SHARED_FILE, path.as_os_str());
     initial_env::name_session(path);
+    for name in [config::ENV_CONFIG, config::ENV_LOG] {
+        let Some(value) = ProcessEnv.nonempty(name) else {
+            continue;
+        };
+        let given = Path::new(&value);
+        if given.is_absolute() {
+            continue;
+        }
+        if let Ok(absolute) = naming::absolute(given) {
+            set_variable(name, absolute.as_os_str());
+            initial_env::rename(name, absolute.as_os_str());
+        }
+    }
+}
+
+/// Sets `name` to `value` in libc's environment, through libc's own `setenv` on Linux and FreeBSD,
+/// where a program that defines a `setenv` of its own, as bash does, would otherwise take the call.
+fn set_variable(name: &str, value: &std::ffi::OsStr) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        if let (Ok(name), Ok(value)) = (
+            std::ffi::CString::new(name),
+            std::ffi::CString::new(value.as_bytes()),
+        ) {
+            // Safety: both strings are live and NUL-terminated, and a constructor runs before
+            // `main`, so nothing in the program is reading `environ` yet to race this write.
+            let set = unsafe { genuine::setenv(name.as_ptr(), value.as_ptr(), 1) };
+            if set.is_some() {
+                return;
+            }
+        }
+    }
+    // Safety: as above.
+    unsafe { std::env::set_var(name, value) };
 }
 
 /// Hands the session to the process for good: the mapped header, the hook in front of its keeper,

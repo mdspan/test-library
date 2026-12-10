@@ -48,6 +48,26 @@ fn the_named_file_sets_the_clock() {
     report.assert_wall_clock("probe", -2 * HOUR);
 }
 
+/// A relative path names the file against the directory the program started in, and the programs
+/// it starts read the same file wherever they run.
+#[test]
+fn a_relative_named_file_reaches_a_child_that_changed_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    write_file(&dir.path().join("timewarp.toml"), "shift = \"-2h\"\n");
+    std::fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+    let report = Run::new("/bin/sh")
+        .arg("-c")
+        .arg("cd elsewhere && exec \"$0\"")
+        .arg(harness::program("probe").to_string_lossy())
+        .current_dir(dir.path())
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_CONFIG", "timewarp.toml")
+        .run();
+
+    report.assert_wall_clock("probe", -2 * HOUR);
+    assert_eq!(session_count(dir.path()), 1);
+}
+
 #[test]
 fn the_environment_wins_over_the_file() {
     let dir = tempfile::tempdir().unwrap();

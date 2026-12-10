@@ -149,6 +149,60 @@ pub(crate) fn name_session(path: &Path) {
     }
 }
 
+/// Points every entry of `name` in the array at `name=value`, so a child started with the array
+/// reads `value` for it. An entry that already reads that is left alone, and an array with no such
+/// entry gets none: this replaces, and never adds.
+pub(crate) fn rename(name: &str, value: &std::ffi::OsStr) {
+    let array = ARRAY.load(Ordering::Relaxed);
+    if array.is_null() {
+        return;
+    }
+    let mut renamed = name.as_bytes().to_vec();
+    renamed.push(b'=');
+    renamed.extend_from_slice(value.as_bytes());
+    let Ok(renamed) = CString::new(renamed) else {
+        return;
+    };
+    // Safety: the array is the one the kernel laid out, on the initial stack, which lasts as long
+    // as the process; and the constructor is the whole of this process at the time.
+    unsafe { replace(array, name, renamed) };
+}
+
+/// Points every entry of `name` in `array` that does not already read `named` at it, leaking
+/// `named` once an entry takes it, for the reason [`take_place`] gives.
+///
+/// # Safety
+/// As [`take_place`].
+unsafe fn replace(array: *mut *mut c_char, name: &str, named: CString) {
+    let mut stale = Vec::new();
+    let mut slot = array;
+    loop {
+        // Safety: the caller guarantees a null-terminated array, and the walk stops at the null.
+        let entry = unsafe { *slot };
+        if entry.is_null() {
+            break;
+        }
+        // Safety: the caller guarantees each entry is a NUL-terminated string.
+        let text = unsafe { CStr::from_ptr(entry) }.to_bytes();
+        if is_named(text, name) && text != named.as_bytes() {
+            stale.push(slot);
+        }
+        // Safety: the null has not been reached, so there is another element.
+        slot = unsafe { slot.add(1) };
+    }
+    if stale.is_empty() {
+        return;
+    }
+    let leaked = named.into_raw();
+    for slot in stale {
+        // Safety: the slot is an element of the array, which the caller guarantees is aligned,
+        // writable, and touched by nothing else.
+        let entry = unsafe { AtomicPtr::from_ptr(slot) };
+        // Release: a thread that finds the pointer finds the whole string behind it.
+        entry.store(leaked, Ordering::Release);
+    }
+}
+
 /// Where [`take_place`] put the session's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placed {

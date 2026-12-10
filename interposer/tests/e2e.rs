@@ -311,6 +311,27 @@ fn an_unusable_inherited_path_leaves_the_program_on_genuine_time() {
     );
 }
 
+/// bash defines a `setenv` of its own, and the call the library makes to name the session for the
+/// shell's children reaches it unless the library calls libc's. The settings the shell was started
+/// with then stay in its own environment, and so in its children's.
+#[cfg(target_os = "linux")]
+#[test]
+fn bash_keeps_the_settings_it_was_started_with() {
+    if !Path::new("/bin/bash").exists() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let report = Run::new("/bin/bash")
+        .arg("-c")
+        .arg("echo \"shell.time=$LIBTIMEWARP_TIME\"; env | grep -c '^LIBTIMEWARP_TIME=' | sed 's/^/child.has_time=/'")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_TIME", "2020-01-01T00:00:00Z")
+        .run();
+
+    assert_eq!(report.get("shell.time"), "2020-01-01T00:00:00Z");
+    assert_eq!(report.get("child.has_time"), "1");
+}
+
 /// A umask that takes the owner's own write bit passes through every mode a creator names, so the
 /// session file and its lock file would come out read-only and nothing could attach to them.
 #[test]
