@@ -202,6 +202,30 @@ fn a_path_that_is_a_symlink_is_refused() {
 }
 
 #[test]
+fn a_fifo_nobody_reads_is_no_destination_rather_than_a_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log");
+    let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // Safety: `c_path` is a live NUL-terminated path in a directory of ours.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+    let named = path.to_string_lossy().into_owned();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        sender
+            .send(Sink::from_env(&env(&[(ENV_LOG, named)])).is_none())
+            .ok();
+    });
+    // An open that waited for a reader would still be waiting long after this.
+    let refused = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(
+        refused,
+        Ok(true),
+        "the open waited for a reader, or took the FIFO"
+    );
+}
+
+#[test]
 fn a_long_message_is_cut_at_the_cap() {
     let mut line = Line::new();
     for _ in 0..line::CAPACITY {

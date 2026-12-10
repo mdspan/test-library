@@ -322,7 +322,10 @@ fn dup_high(named: c_int) -> Option<c_int> {
 /// Opens `path` for appending, creating it `0600`, or `None` when the system refuses.
 ///
 /// `O_NOFOLLOW` refuses a symlink planted where the log should be, and `O_APPEND` keeps concurrent
-/// lines whole across a session, since every line is one `write`.
+/// lines whole across a session, since every line is one `write`. `O_NONBLOCK`, because the open
+/// happens before the program's `main`: a FIFO at the path with nobody reading it would otherwise
+/// hold the program there for good, and with it refused there is simply no log. A line a FIFO has
+/// no room for is lost rather than waited on, as a line is lost on a full disk.
 fn open_appending(path: &OsStr) -> Option<c_int> {
     /// A log is for whoever set the variable, and no one else.
     const MODE: c_int = 0o600;
@@ -332,7 +335,12 @@ fn open_appending(path: &OsStr) -> Option<c_int> {
     let opened = unsafe {
         libc::open(
             path.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            libc::O_WRONLY
+                | libc::O_CREAT
+                | libc::O_APPEND
+                | libc::O_CLOEXEC
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK,
             MODE,
         )
     };
