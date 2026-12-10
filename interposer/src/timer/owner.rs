@@ -71,6 +71,8 @@ pub(crate) fn timerfd_clock(fd: libc::c_int) -> Option<libc::clockid_t> {
 /// The kernel's description of a descriptor, which for a timerfd names its clock.
 #[cfg(target_os = "linux")]
 mod described {
+    use common::platform;
+
     /// Where the kernel describes the calling thread's descriptors, one file per descriptor. The
     /// thread's own rather than the process's, because a thread may have unshared its table.
     const DIRECTORY: &[u8] = b"/proc/thread-self/fdinfo/";
@@ -85,22 +87,24 @@ mod described {
     /// The clock the kernel says `fd` counts, or `None` when its description cannot be read or
     /// names no clock, which is every descriptor but a timerfd.
     ///
-    /// Async-signal-safe: an `open`, one `read` into the stack, and a `close`. The descriptor is
-    /// opened and closed here, so it is never a number the program can see.
+    /// Async-signal-safe: an `open`, one `read` into the stack, and a `close`, each the system call
+    /// itself, which is no cancellation point and writes no `errno`. `timerfd_settime` and
+    /// `timerfd_gettime` therefore stay free of both. The descriptor is opened and closed here, so
+    /// it is never a number the program can see.
     pub(super) fn clock(fd: libc::c_int) -> Option<libc::clockid_t> {
         let mut path = [0u8; DIRECTORY.len() + 12];
         path_of(fd, &mut path)?;
-        // Safety: `path` is NUL-terminated and lives across the call. Not a name we interpose.
-        let file = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        // Safety: `path` is NUL-terminated and lives across the call.
+        let file = unsafe {
+            platform::open_quietly(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC)
+        };
         if file < 0 {
             return None;
         }
         let mut text = [0u8; READ];
-        // Safety: `file` is open, and `text` is a live buffer of the length passed.
-        let read = unsafe { libc::read(file, text.as_mut_ptr().cast(), text.len()) };
-        // Safety: we opened this descriptor and nothing else holds it.
-        unsafe { libc::close(file) };
-        clock_in(text.get(..usize::try_from(read).ok()?)?)
+        let read = platform::read_quietly(file, &mut text);
+        platform::close_quietly(file);
+        clock_in(text.get(..read?)?)
     }
 
     /// Writes the NUL-terminated path of `fd`'s description into `path`, or `None` for a negative

@@ -35,9 +35,10 @@
 //! An arm may hold more than the table: Linux also supplies `genuine_syscall`, because `syscall()`
 //! is one of the calls we take over there, and only that arm's interposed functions name it,
 //! `kernel_clock_gettime` with `kernel_gettimeofday`, which answer in the convention a vDSO entry
-//! owes its caller in place of libc's, and `AT_SYSINFO_EHDR`, the entry naming the vDSO. FreeBSD
-//! supplies `AT_TIMEKEEP`, the entry naming the timekeep page, which the Go fallback interposition
-//! withholds and no other platform has.
+//! owes its caller in place of libc's, `read_quietly`, which reads the kernel's description of a
+//! timerfd beside `open_quietly` and `close_quietly`, and `AT_SYSINFO_EHDR`, the entry naming the
+//! vDSO. FreeBSD supplies `AT_TIMEKEEP`, the entry naming the timekeep page, which the Go fallback
+//! interposition withholds and no other platform has.
 
 use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;

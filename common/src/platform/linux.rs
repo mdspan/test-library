@@ -773,6 +773,35 @@ pub fn close_quietly(fd: libc::c_int) {
     let _closed = unsafe { raw_syscall(libc::SYS_close, [libc::c_long::from(fd), 0, 0, 0, 0, 0]) };
 }
 
+/// Reads from `fd` into `buf` in one call, retried only when a signal cut it off before anything
+/// came: how many bytes the kernel wrote there, or `None` when it refused the read.
+///
+/// The system call itself, so `errno` stays as the caller found it and the read is no cancellation
+/// point. An interposed call that reads a file of the library's own on the way to its answer keeps
+/// both as they are in the call the program made.
+#[must_use]
+pub fn read_quietly(fd: libc::c_int, buf: &mut [u8]) -> Option<usize> {
+    loop {
+        // Safety: the pointer and length name a live buffer, which is all the kernel writes.
+        let read = unsafe {
+            raw_syscall(
+                libc::SYS_read,
+                [
+                    libc::c_long::from(fd),
+                    as_arg(buf.as_mut_ptr()),
+                    libc::c_long::try_from(buf.len()).unwrap_or(libc::c_long::MAX),
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        if read != -libc::c_long::from(libc::EINTR) {
+            return usize::try_from(read).ok();
+        }
+    }
+}
+
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 ///
 /// With `errno` left alone, for the reason [`open_quietly`] gives: a log line can be written in the
@@ -994,6 +1023,33 @@ mod tests {
             answer == -libc::c_long::from(libc::EINVAL),
             "settimeofday and adjtimex disagree about CAP_SYS_TIME (adjtimex answered {answer})"
         );
+    }
+
+    #[test]
+    fn a_file_is_read_by_the_system_call_which_leaves_errno_alone() {
+        // Safety: the path is NUL-terminated.
+        let fd = unsafe {
+            open_quietly(
+                c"/proc/self/stat".as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC,
+            )
+        };
+        assert!(fd >= 0, "the open was refused with {}", -fd);
+        let mut text = [0u8; 64];
+        let read = read_quietly(fd, &mut text).expect("the file reads");
+        close_quietly(fd);
+        // The file opens with the id of the process it describes.
+        let pid = std::process::id().to_string();
+        assert!(
+            text[..read].starts_with(pid.as_bytes()),
+            "read {:?}",
+            String::from_utf8_lossy(&text[..read])
+        );
+
+        // A refusal is the answer and nothing more: no `errno` is written.
+        set_errno(0);
+        assert_eq!(read_quietly(-1, &mut text), None);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(0));
     }
 
     #[test]

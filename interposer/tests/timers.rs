@@ -966,3 +966,35 @@ fn a_timerfd_arms_on_its_own_clock_under_every_number_it_is_given() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_timerfd_arm_and_query_cancel_no_thread_and_leave_errno_as_it_was() {
+    let program = harness::program_with("timerfd_plain", &["-pthread"]);
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = Run::new(program.clone()).without_library().run();
+    let faked = Run::new(program)
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_RATE", "2")
+        .run();
+    for (how, report) in [("with no library", &genuine), ("under a session", &faked)] {
+        for (key, expected) in [
+            // Neither call is a cancellation point, so the thread runs past both.
+            ("cancel.reached", 1),
+            ("cancel.canceled", 1),
+            // And neither writes `errno` when it succeeds, with no descriptor left to open.
+            ("full.settime.rc", 0),
+            ("full.settime.errno", 0),
+            ("full.gettime.rc", 0),
+            ("full.gettime.errno", 0),
+            ("full.gettime.armed", 1),
+        ] {
+            assert_eq!(
+                report.nanos(key),
+                expected,
+                "{key} {how}\n{}",
+                report.stdout
+            );
+        }
+    }
+}
