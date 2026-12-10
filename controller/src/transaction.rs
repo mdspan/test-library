@@ -89,13 +89,11 @@ impl Operation {
     ///
     /// `params` is the working copy the operations before this one already landed on, so applying
     /// the staged operations in order is applying each to what the one before it left.
-    fn apply(self, params: &mut ParamsValue, anchor: &Anchor) -> Result<(), Error> {
+    fn apply(self, params: &mut ParamsValue, anchor: &Anchor) -> Result<(), Refused> {
         let slot = self.slot();
         let line = slot.within(params);
         let Some(now) = anchor.of(line.timebase) else {
-            return Err(Error::Io(io::Error::other(
-                "the family's timebase would not read inside the write section",
-            )));
+            return Err(Refused::Unread);
         };
         // What the family shows at the anchor: the value that bounds everything readers have
         // received, because no read completes between the counter going odd and this instant.
@@ -111,7 +109,7 @@ impl Operation {
                     showing
                         .0
                         .checked_add(by.0)
-                        .ok_or(Error::BadArgument(OUT_OF_RANGE))?,
+                        .ok_or(Refused::Argument(OUT_OF_RANGE))?,
                 )
             }
             Self::SetTime { to, .. } => {
@@ -142,12 +140,48 @@ impl Operation {
 /// The comparison sits here, inside the section, rather than before it: the anchor is the one
 /// value that bounds everything readers have already received, and a value compared before the
 /// section was already stale when the comparison finished.
-fn refuse_backwards(slot: Slot, showing: Nanos, requested: Nanos) -> Result<(), Error> {
+fn refuse_backwards(slot: Slot, showing: Nanos, requested: Nanos) -> Result<(), Refused> {
     let family = slot.family();
     if family.is_nondecreasing() && requested < showing {
-        return Err(Error::WouldGoBackwards(family));
+        return Err(Refused::Backwards(family));
     }
     Ok(())
+}
+
+/// Why a commit was refused, in a form that allocates nothing, since nothing may be allocated or
+/// freed while the write section is open: a thread of this process interrupted inside the
+/// allocator, whose signal handler reads the clock, waits for the section to close, and would
+/// still be holding the allocator's lock. The [`Error`] that names it is built after the section.
+#[derive(Debug)]
+enum Refused {
+    /// A move the family's range has no room for.
+    Argument(&'static str),
+    /// A move backwards on a family that may not take one.
+    Backwards(Family),
+    /// The family's timebase would not read at the anchor.
+    Unread,
+    /// The write lock stayed with the process this one was forked from, which is known before the
+    /// section opens.
+    Io(io::Error),
+}
+
+impl From<io::Error> for Refused {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Argument(why) => Self::BadArgument(why),
+            Refused::Backwards(family) => Self::WouldGoBackwards(family),
+            Refused::Unread => Self::Io(io::Error::other(
+                "the family's timebase would not read inside the write section",
+            )),
+            Refused::Io(err) => Self::Io(err),
+        }
+    }
 }
 
 /// A change in flight: the write lock is held and nothing is written until [`Transaction::commit`].
@@ -253,15 +287,18 @@ impl<'a> Transaction<'a> {
             lock,
             staged,
         } = self;
-        let published = lock.publish(header, |anchor, live| {
+        // The operations are borrowed, so the list holding them is freed after the section rather
+        // than inside it.
+        let published = lock.publish::<Refused>(header, |anchor, live| {
             let mut next = live;
-            for operation in staged {
+            for &operation in &staged {
                 operation.apply(&mut next, anchor)?;
             }
             Ok(next)
         });
         drop(lock); // W12
-        published
+        drop(staged);
+        published.map_err(Error::from)
     }
 
     /// Discards the staged operations and releases the write lock, having written nothing.
