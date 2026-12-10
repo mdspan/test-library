@@ -56,6 +56,8 @@ const MONOTONIC_WAITS: &[&str] = &[
     "thrd_sleep",
     "poll",
     "ppoll",
+    "poll_fortified",
+    "ppoll_fortified",
     "select",
     "pselect",
     "epoll_wait",
@@ -208,11 +210,12 @@ fn assert_blocked(report: &Report, key: &str, expected: i64) {
 ///
 /// On Linux `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait`, the three locks and the
 /// join that name their clock, `futex_waitv` and the two priority-inheritance futex locks, each on
-/// a kernel or a libc older than the suite runs on. On FreeBSD the two timed message queues, which
-/// need the `mqueuefs` module loaded, and the asynchronous read, which a kernel may have turned
-/// off. On macOS the asynchronous read alone, for the same reason.
+/// a kernel or a libc older than the suite runs on, and the fortified `poll` and `ppoll`, which
+/// are glibc's alone. On FreeBSD the two timed message queues, which need the `mqueuefs` module
+/// loaded, and the asynchronous read, which a kernel may have turned off. On macOS the
+/// asynchronous read alone, for the same reason.
 #[cfg(target_os = "linux")]
-const MAY_BE_MISSING: usize = 10;
+const MAY_BE_MISSING: usize = 12;
 #[cfg(target_os = "freebsd")]
 const MAY_BE_MISSING: usize = 3;
 #[cfg(target_os = "macos")]

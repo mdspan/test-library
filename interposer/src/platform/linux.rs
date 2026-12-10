@@ -1,7 +1,8 @@
 //! Linux: `LD_PRELOAD` puts us ahead of libc, so defining the name is the whole mechanism.
 //!
 //! Four of these names are glibc's own internal aliases, which a program reaches when libc was
-//! built to call them, and one is `syscall()`, which is Linux's way of asking for a call by number.
+//! built to call them, two are the names its headers give `poll` and `ppoll` under
+//! `_FORTIFY_SOURCE`, and one is `syscall()`, which is Linux's way of asking for a call by number.
 //! A Go runtime that skips libc is caught by the synthetic vDSO in [`crate::vdso`].
 
 use std::ffi::c_char;
@@ -369,6 +370,38 @@ pub(super) unsafe extern "C" fn ppoll(
 ) -> libc::c_int {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { wait::ppoll(fds, nfds, timeout, sigmask) }
+}
+
+/// glibc's name for a `poll` compiled with `_FORTIFY_SOURCE`, which carries the length of the
+/// array for libc to check the count against.
+///
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn __poll_chk(
+    fds: *mut libc::pollfd,
+    nfds: libc::nfds_t,
+    timeout: libc::c_int,
+    fdslen: libc::size_t,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::poll_chk(fds, nfds, timeout, fdslen) }
+}
+
+/// glibc's name for a `ppoll` compiled with `_FORTIFY_SOURCE`.
+///
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn __ppoll_chk(
+    fds: *mut libc::pollfd,
+    nfds: libc::nfds_t,
+    timeout: *const libc::timespec,
+    sigmask: *const libc::sigset_t,
+    fdslen: libc::size_t,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::ppoll_chk(fds, nfds, timeout, sigmask, fdslen) }
 }
 
 /// # Safety

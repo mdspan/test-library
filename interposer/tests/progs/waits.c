@@ -316,6 +316,15 @@ static void interrupted_sleep(void) {
 
 /* ---- the timeouts that name a relative duration ---- */
 
+#if defined(__linux__) && defined(__GLIBC__)
+/* The names glibc's headers give `poll` and `ppoll` in a program compiled with _FORTIFY_SOURCE,
+   where the size of the array is a compile-time constant. Called by those names, so the case
+   covers them under every compiler and every optimization level. */
+extern int __poll_chk(struct pollfd *fds, nfds_t nfds, int timeout, size_t fdslen);
+extern int __ppoll_chk(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
+                       const sigset_t *sigmask, size_t fdslen);
+#endif
+
 static void relative_timeouts(void) {
     struct timespec timeout;
     struct timeval tv;
@@ -330,6 +339,25 @@ static void relative_timeouts(void) {
     timeout = spec_of(base_ns);
     begin();
     done("ppoll", base_ns, ppoll(NULL, 0, &timeout, NULL));
+#endif
+
+#ifdef __linux__
+#ifdef __GLIBC__
+    {
+        struct pollfd unused[1] = {{-1, 0, 0}};
+
+        begin();
+        done("poll_fortified", base_ns,
+             __poll_chk(unused, 0, (int)(base_ns / 1000000), sizeof unused));
+
+        timeout = spec_of(base_ns);
+        begin();
+        done("ppoll_fortified", base_ns, __ppoll_chk(unused, 0, &timeout, NULL, sizeof unused));
+    }
+#else
+    skipped("poll_fortified");
+    skipped("ppoll_fortified");
+#endif
 #endif
 
     tv.tv_sec = (time_t)(base_ns / NS_PER_S);

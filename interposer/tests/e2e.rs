@@ -325,7 +325,8 @@ fn the_session_directory_follows_xdg_runtime_dir_when_no_dir_is_named() {
 }
 
 /// Every name the clock group, the sleeps, the timeouts, the timers, the file timestamps and the
-/// setters take over, glibc's internal aliases among them, the three calls that learn which clock
+/// setters take over, glibc's internal aliases and the two names its headers give a fortified
+/// `poll` and `ppoll` among them, the three calls that learn which clock
 /// an object of the program's was built with, and the one symbol of our own that a hook or a
 /// controller calls. Nothing else: a name here that the interposition table does not list would be
 /// a name we answer for by accident.
@@ -338,6 +339,8 @@ const INTERPOSED: &[&str] = &[
     "__clock_gettime",
     "__ftime",
     "__gettimeofday",
+    "__poll_chk",
+    "__ppoll_chk",
     "__time",
     "adjtime",
     "aio_suspend",

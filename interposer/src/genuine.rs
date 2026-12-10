@@ -180,6 +180,27 @@ genuine! {
         sigmask: *const libc::sigset_t,
     ) -> libc::c_int;
 
+    /// The genuine `__poll_chk`, the name glibc's headers turn a `poll` into under
+    /// `_FORTIFY_SOURCE` where the size of the array is a compile-time constant and the count is a
+    /// run-time value. It takes that size last and ends the program when the count runs past it.
+    #[cfg(target_os = "linux")]
+    fn __poll_chk(
+        fds: *mut libc::pollfd,
+        nfds: libc::nfds_t,
+        timeout: libc::c_int,
+        fdslen: libc::size_t,
+    ) -> libc::c_int;
+
+    /// The genuine `__ppoll_chk`, the name of a fortified `ppoll`, with the same last argument.
+    #[cfg(target_os = "linux")]
+    fn __ppoll_chk(
+        fds: *mut libc::pollfd,
+        nfds: libc::nfds_t,
+        timeout: *const libc::timespec,
+        sigmask: *const libc::sigset_t,
+        fdslen: libc::size_t,
+    ) -> libc::c_int;
+
     /// The genuine `select`, under its plain name. macOS keeps more than one spelling, and each
     /// differs in what it refuses and how it waits, so each row there reaches the genuine function
     /// of its own spelling: this one, or one of the two below.

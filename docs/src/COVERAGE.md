@@ -40,6 +40,7 @@ ticks, which follows the Monotonic family.
 | timeouts | Linux, FreeBSD | `ppoll`, `pthread_mutex_timedlock`, `sem_timedwait`, `sigtimedwait`, `pthread_rwlock_timedrdlock`, `pthread_rwlock_timedwrlock`, `pthread_timedjoin_np`, `recvmmsg`, `cnd_timedwait`, `mtx_timedlock`, `mq_timedsend`, `mq_timedreceive` |
 | timeouts | Linux | `epoll_wait`, `epoll_pwait`, `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait`, `pthread_mutex_clocklock`, `pthread_rwlock_clockrdlock`, `pthread_rwlock_clockwrlock`, `pthread_clockjoin_np` |
 | timeouts | Linux | `syscall()` with `SYS_futex` or `SYS_futex_waitv` |
+| timeouts | Linux, glibc | `__poll_chk` and `__ppoll_chk`, which `poll` and `ppoll` become in a program compiled with `_FORTIFY_SOURCE` |
 | timeouts | FreeBSD, macOS | `kevent`, and on macOS `kevent64` |
 | timers | all | `setitimer`, `getitimer`, `alarm` |
 | timers | Linux, FreeBSD | `timer_settime`, `timer_gettime` |

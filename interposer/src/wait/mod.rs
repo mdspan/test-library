@@ -646,6 +646,55 @@ pub(crate) unsafe fn ppoll(
     unsafe { genuine::ppoll(fds, nfds, timeout, sigmask) }.unwrap_or_else(unsupported)
 }
 
+/// `poll` under the name glibc's headers give it in a program compiled with `_FORTIFY_SOURCE`,
+/// with the length of the array beside the count. The wait is the same one, and the check of the
+/// count against the length stays libc's, which ends the program where the count runs past the
+/// length. A libc with no such name checks nothing, so the wait goes to its `poll`.
+///
+/// # Safety
+/// `fds` must be valid for `nfds` `pollfd`s.
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn poll_chk(
+    fds: *mut libc::pollfd,
+    nfds: libc::nfds_t,
+    timeout: libc::c_int,
+    fdslen: libc::size_t,
+) -> libc::c_int {
+    let timeout = relative_millis(Func::Poll, monotonic_timebase(), timeout).unwrap_or(timeout);
+    // Safety: the descriptors and the length are the caller's, passed on unchanged.
+    if let Some(answer) = unsafe { genuine::__poll_chk(fds, nfds, timeout, fdslen) } {
+        return answer;
+    }
+    // Safety: as above.
+    unsafe { genuine::poll(fds, nfds, timeout) }.unwrap_or_else(unsupported)
+}
+
+/// `ppoll` under its fortified name, handled the way [`poll_chk`] handles `poll`.
+///
+/// # Safety
+/// `fds` must be valid for `nfds` `pollfd`s, `timeout` null or valid for reads of a `timespec`,
+/// and `sigmask` null or valid for reads of a `sigset_t`.
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn ppoll_chk(
+    fds: *mut libc::pollfd,
+    nfds: libc::nfds_t,
+    timeout: *const libc::timespec,
+    sigmask: *const libc::sigset_t,
+    fdslen: libc::size_t,
+) -> libc::c_int {
+    // Safety: `timeout` is the caller's, read only where it is non-null.
+    let converted = unsafe { relative_timeout(Func::Ppoll, monotonic_timebase(), timeout, None) };
+    let timeout = converted.as_ref().map_or(timeout, ptr::from_ref);
+    // Safety: every other argument is the caller's, passed on unchanged.
+    if let Some(answer) = unsafe { genuine::__ppoll_chk(fds, nfds, timeout, sigmask, fdslen) } {
+        return answer;
+    }
+    // Safety: as above.
+    unsafe { genuine::ppoll(fds, nfds, timeout, sigmask) }.unwrap_or_else(unsupported)
+}
+
 /// One spelling of the genuine `select`. macOS keeps several, which differ in what they refuse and
 /// how they wait, so a row there passes the one of its own spelling.
 pub(crate) type Select = unsafe fn(
