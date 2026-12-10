@@ -189,23 +189,23 @@ genuine_stat! {
     /// The genuine `stat`.
     fn genuine_stat = stat else __xstat(path: *const c_char, buf: *mut libc::stat);
 
-    /// The genuine `stat64`.
+    /// The genuine `stat64` by that name.
     #[cfg(target_os = "linux")]
-    fn genuine_stat64 = stat64 else __xstat64(path: *const c_char, buf: *mut libc::stat64);
+    fn named_stat64 = stat64 else __xstat64(path: *const c_char, buf: *mut libc::stat64);
 
     /// The genuine `fstat`.
     fn genuine_fstat = fstat else __fxstat(fd: c_int, buf: *mut libc::stat);
 
-    /// The genuine `fstat64`.
+    /// The genuine `fstat64` by that name.
     #[cfg(target_os = "linux")]
-    fn genuine_fstat64 = fstat64 else __fxstat64(fd: c_int, buf: *mut libc::stat64);
+    fn named_fstat64 = fstat64 else __fxstat64(fd: c_int, buf: *mut libc::stat64);
 
     /// The genuine `lstat`.
     fn genuine_lstat = lstat else __lxstat(path: *const c_char, buf: *mut libc::stat);
 
-    /// The genuine `lstat64`.
+    /// The genuine `lstat64` by that name.
     #[cfg(target_os = "linux")]
-    fn genuine_lstat64 = lstat64 else __lxstat64(path: *const c_char, buf: *mut libc::stat64);
+    fn named_lstat64 = lstat64 else __lxstat64(path: *const c_char, buf: *mut libc::stat64);
 
     /// The genuine `fstatat`.
     fn genuine_fstatat = fstatat else __fxstatat(
@@ -215,14 +215,78 @@ genuine_stat! {
         flags: c_int,
     );
 
-    /// The genuine `fstatat64`.
+    /// The genuine `fstatat64` by that name.
     #[cfg(target_os = "linux")]
-    fn genuine_fstatat64 = fstatat64 else __fxstatat64(
+    fn named_fstatat64 = fstatat64 else __fxstatat64(
         dirfd: c_int,
         path: *const c_char,
         buf: *mut libc::stat64,
         flags: c_int,
     );
+}
+
+// The `64` names, which musl has exported none of since 1.2.4: its loader points a program's own
+// references to them at the plain functions instead. A program that reaches ours by such a name
+// finds no genuine function of that name, so it gets the plain one, whose buffer is the same on
+// every 64-bit Linux libc.
+#[cfg(target_os = "linux")]
+const _: () = assert!(size_of::<libc::stat64>() == size_of::<libc::stat>());
+
+/// The genuine `stat64`, or the genuine `stat` where libc has no such name.
+///
+/// # Safety
+/// The arguments must satisfy the contract libc gives `stat64`.
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn genuine_stat64(path: *const c_char, buf: *mut libc::stat64) -> Option<c_int> {
+    // Safety: the caller guarantees the arguments.
+    let named = unsafe { named_stat64(path, buf) };
+    // Safety: as above, and the two buffers are one shape.
+    named.or_else(|| unsafe { genuine_stat(path, buf.cast()) })
+}
+
+/// The genuine `fstat64`, or the genuine `fstat` where libc has no such name.
+///
+/// # Safety
+/// The arguments must satisfy the contract libc gives `fstat64`.
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn genuine_fstat64(fd: c_int, buf: *mut libc::stat64) -> Option<c_int> {
+    // Safety: the caller guarantees the arguments.
+    let named = unsafe { named_fstat64(fd, buf) };
+    // Safety: as above, and the two buffers are one shape.
+    named.or_else(|| unsafe { genuine_fstat(fd, buf.cast()) })
+}
+
+/// The genuine `lstat64`, or the genuine `lstat` where libc has no such name.
+///
+/// # Safety
+/// The arguments must satisfy the contract libc gives `lstat64`.
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn genuine_lstat64(path: *const c_char, buf: *mut libc::stat64) -> Option<c_int> {
+    // Safety: the caller guarantees the arguments.
+    let named = unsafe { named_lstat64(path, buf) };
+    // Safety: as above, and the two buffers are one shape.
+    named.or_else(|| unsafe { genuine_lstat(path, buf.cast()) })
+}
+
+/// The genuine `fstatat64`, or the genuine `fstatat` where libc has no such name.
+///
+/// # Safety
+/// The arguments must satisfy the contract libc gives `fstatat64`.
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn genuine_fstatat64(
+    dirfd: c_int,
+    path: *const c_char,
+    buf: *mut libc::stat64,
+    flags: c_int,
+) -> Option<c_int> {
+    // Safety: the caller guarantees the arguments.
+    let named = unsafe { named_fstatat64(dirfd, path, buf, flags) };
+    // Safety: as above, and the two buffers are one shape.
+    named.or_else(|| unsafe { genuine_fstatat(dirfd, path, buf.cast(), flags) })
 }
 
 /// # Safety
@@ -341,7 +405,9 @@ pub(crate) unsafe fn xstat(version: c_int, path: *const c_char, buf: *mut libc::
 #[inline]
 pub(crate) unsafe fn xstat64(version: c_int, path: *const c_char, buf: *mut libc::stat64) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
-    let result = unsafe { genuine::__xstat64(version, path, buf) };
+    let named = unsafe { genuine::__xstat64(version, path, buf) };
+    // Safety: as above, and the plain form fills the same buffer.
+    let result = named.or_else(|| unsafe { genuine::__xstat(version, path, buf.cast()) });
     // Safety: `buf` is the caller's, and the call above filled it.
     unsafe { stat_result(Func::Stat, result, buf) }
 }
@@ -363,7 +429,9 @@ pub(crate) unsafe fn fxstat(version: c_int, fd: c_int, buf: *mut libc::stat) -> 
 #[inline]
 pub(crate) unsafe fn fxstat64(version: c_int, fd: c_int, buf: *mut libc::stat64) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
-    let result = unsafe { genuine::__fxstat64(version, fd, buf) };
+    let named = unsafe { genuine::__fxstat64(version, fd, buf) };
+    // Safety: as above, and the plain form fills the same buffer.
+    let result = named.or_else(|| unsafe { genuine::__fxstat(version, fd, buf.cast()) });
     // Safety: `buf` is the caller's, and the call above filled it.
     unsafe { stat_result(Func::Fstat, result, buf) }
 }
@@ -389,7 +457,9 @@ pub(crate) unsafe fn lxstat64(
     buf: *mut libc::stat64,
 ) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
-    let result = unsafe { genuine::__lxstat64(version, path, buf) };
+    let named = unsafe { genuine::__lxstat64(version, path, buf) };
+    // Safety: as above, and the plain form fills the same buffer.
+    let result = named.or_else(|| unsafe { genuine::__lxstat(version, path, buf.cast()) });
     // Safety: `buf` is the caller's, and the call above filled it.
     unsafe { stat_result(Func::Lstat, result, buf) }
 }
@@ -423,7 +493,10 @@ pub(crate) unsafe fn fxstatat64(
     flags: c_int,
 ) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
-    let result = unsafe { genuine::__fxstatat64(version, dirfd, path, buf, flags) };
+    let named = unsafe { genuine::__fxstatat64(version, dirfd, path, buf, flags) };
+    // Safety: as above, and the plain form fills the same buffer.
+    let result =
+        named.or_else(|| unsafe { genuine::__fxstatat(version, dirfd, path, buf.cast(), flags) });
     // Safety: `buf` is the caller's, and the call above filled it.
     unsafe { stat_result(Func::Fstatat, result, buf) }
 }
@@ -536,15 +609,47 @@ pub(crate) unsafe fn statx(
     buf: *mut Statx,
 ) -> c_int {
     // Safety: every argument is the caller's, passed on unchanged.
-    let Some(result) = (unsafe { genuine::statx(dirfd, path, flags, mask, buf.cast()) }) else {
-        return unsupported();
-    };
+    let named = unsafe { genuine::statx(dirfd, path, flags, mask, buf.cast()) };
+    // Safety: as above. A libc before glibc 2.28 has no function for the call, and a program that
+    // finds ours by name, as Rust's standard library looks for one, asked the kernel.
+    let result = named.unwrap_or_else(|| unsafe { statx_by_number(dirfd, path, flags, mask, buf) });
     if result != 0 || buf.is_null() {
         return result;
     }
     // Safety: `buf` is non-null, the caller guarantees it, and the genuine call has filled it.
     unsafe { &mut *buf }.show();
     result
+}
+
+/// The `statx` system call itself, in libc's convention, for a libc that has no function for it.
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `statx`.
+#[cfg(target_os = "linux")]
+#[inline]
+unsafe fn statx_by_number(
+    dirfd: c_int,
+    path: *const c_char,
+    flags: c_int,
+    mask: c_uint,
+    buf: *mut Statx,
+) -> c_int {
+    let arg = |pointer: usize| libc::c_long::try_from(pointer).unwrap_or(0);
+    // Safety: the caller guarantees the path and the buffer, which the kernel reads and fills.
+    let answered = unsafe {
+        common::platform::genuine_syscall(
+            libc::SYS_statx,
+            [
+                libc::c_long::from(dirfd),
+                arg(path.addr()),
+                libc::c_long::from(flags),
+                libc::c_long::from(mask),
+                arg(buf.addr()),
+                0,
+            ],
+        )
+    };
+    c_int::try_from(answered).unwrap_or(-1)
 }
 
 /// Shows what the session shows in the timestamps of a `statx` buffer the kernel has just filled
