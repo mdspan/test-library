@@ -47,11 +47,12 @@ fn parse_rfc3339(text: &str) -> Result<Nanos, ParseError> {
         .and_then(|s| s.checked_sub(offset))
         .ok_or(ParseError::OutOfRange)?;
 
-    seconds
-        .checked_mul(Nanos::SECOND)
-        .and_then(|ns| ns.checked_add(i64::from(nanos)))
+    // Wider than the result, since the whole seconds of the earliest instants overflow it before
+    // their fraction brings them back.
+    let total = i128::from(seconds) * i128::from(Nanos::SECOND) + i128::from(nanos);
+    i64::try_from(total)
         .map(Nanos)
-        .ok_or(ParseError::OutOfRange)
+        .map_err(|_| ParseError::OutOfRange)
 }
 
 /// `YYYY-MM-DD`, with the day checked against the month's own length.
@@ -275,6 +276,30 @@ mod tests {
         assert!(parse_timestamp("2262-04-11T23:47:16Z").is_ok());
         assert_eq!(
             parse_timestamp("2262-04-11T23:47:17Z"),
+            Err(ParseError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn every_instant_of_the_range_parses_to_the_nanosecond() {
+        assert_eq!(
+            parse_timestamp("1677-09-21T00:12:43.145224192Z"),
+            Ok(Nanos(i64::MIN))
+        );
+        assert_eq!(
+            parse_timestamp("1677-09-21T00:12:43.999999999Z"),
+            Ok(Nanos(i64::MIN + 854_775_807))
+        );
+        assert_eq!(
+            parse_timestamp("1677-09-21T00:12:43.145224191Z"),
+            Err(ParseError::OutOfRange)
+        );
+        assert_eq!(
+            parse_timestamp("2262-04-11T23:47:16.854775807Z"),
+            Ok(Nanos(i64::MAX))
+        );
+        assert_eq!(
+            parse_timestamp("2262-04-11T23:47:16.854775808Z"),
             Err(ParseError::OutOfRange)
         );
     }
