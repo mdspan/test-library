@@ -17,8 +17,14 @@ mod harness;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use common::time::{Family, Nanos};
 use controller::Controller;
@@ -56,6 +62,65 @@ impl Printed {
         if let Some((key, value)) = line.split_once('=') {
             self.0.insert(key.to_owned(), value.to_owned());
         }
+    }
+}
+
+/// How long one run may take before the Go program and everything it started are killed. A run
+/// takes well under a second.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The stages of a run, by the number a [`Watchdog`] keeps of the one under way.
+const STAGES: [&str; 4] = [
+    "waiting for the Go program to report",
+    "changing the session before the Go program starts its child",
+    "reading what the Go program and its child printed",
+    "waiting for the Go program to exit",
+];
+
+/// Kills a run's process group once [`PATIENCE`] has passed, so a run that blocks fails its case
+/// and names the stage it stopped in, rather than holding the suite until the job's own limit.
+struct Watchdog {
+    stage: Arc<AtomicUsize>,
+    done: mpsc::Sender<()>,
+    fired: JoinHandle<bool>,
+}
+
+impl Watchdog {
+    /// Watches the process group `group` leads.
+    fn arm(group: u32) -> Self {
+        let stage = Arc::new(AtomicUsize::new(0));
+        let (done, finished) = mpsc::channel::<()>();
+        let watched = Arc::clone(&stage);
+        let fired = std::thread::spawn(move || {
+            if finished.recv_timeout(PATIENCE) != Err(RecvTimeoutError::Timeout) {
+                return false;
+            }
+            let at = STAGES
+                .get(watched.load(Ordering::SeqCst))
+                .copied()
+                .unwrap_or("running");
+            // Written to the descriptor itself rather than to the case's captured output, so the
+            // line reaches the log even if the case never returns.
+            let line = format!("a go_spawner run was still {at} after {PATIENCE:?}; killing it\n");
+            drop(std::io::stderr().write_all(line.as_bytes()));
+            if let Ok(group) = libc::pid_t::try_from(group) {
+                // Safety: `kill` takes two numbers, and the group is the one the run made.
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+            true
+        });
+        Self { stage, done, fired }
+    }
+
+    /// Records that the run has reached the [`STAGES`] entry `stage`.
+    fn reached(&self, stage: usize) {
+        self.stage.store(stage, Ordering::SeqCst);
+    }
+
+    /// Stops watching, and says whether the run had been killed.
+    fn disarm(self) -> bool {
+        drop(self.done);
+        self.fired.join().unwrap()
     }
 }
 
@@ -103,11 +168,15 @@ impl<'a> Spawn<'a> {
             .envs(self.env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            // A group of its own, which the watchdog kills whole: a child still holding the
+            // pipes would keep the reads below waiting after the Go program itself was gone.
+            .process_group(0);
         if let Some(current) = self.current_dir {
             command.current_dir(current);
         }
         let mut running = command.spawn().expect("the Go program starts");
+        let watchdog = Watchdog::arm(running.id());
         let mut stdout = BufReader::new(running.stdout.take().unwrap());
         let mut stderr = running.stderr.take().unwrap();
         let mut printed = Printed(BTreeMap::new());
@@ -117,9 +186,15 @@ impl<'a> Spawn<'a> {
             if stdout.read_line(&mut line).unwrap() == 0 {
                 let mut said = String::new();
                 stderr.read_to_string(&mut said).unwrap();
+                let status = running.wait().unwrap();
+                let killed = watchdog.disarm();
                 panic!(
-                    "the Go program ended before starting its child: {}\n{said}",
-                    running.wait().unwrap()
+                    "the Go program ended before starting its child: {status}{}\n{said}",
+                    if killed {
+                        ", killed by the watchdog"
+                    } else {
+                        ""
+                    }
                 );
             }
             let line = line.trim_end();
@@ -128,15 +203,25 @@ impl<'a> Spawn<'a> {
             }
             printed.add(line);
         }
+        watchdog.reached(1);
         between();
-        running.stdin.take().unwrap().write_all(b"\n").unwrap();
+        watchdog.reached(2);
+        let told = running.stdin.take().unwrap().write_all(b"\n");
 
         let mut rest = String::new();
         stdout.read_to_string(&mut rest).unwrap();
         rest.lines().for_each(|line| printed.add(line));
         let mut said = String::new();
         stderr.read_to_string(&mut said).unwrap();
+        watchdog.reached(3);
         let status = running.wait().unwrap();
+        let killed = watchdog.disarm();
+        assert!(
+            !killed,
+            "the run was killed after {PATIENCE:?}, having printed {:#?}\n{said}",
+            printed.0
+        );
+        told.unwrap();
         assert!(
             status.success(),
             "the Go program ended with {status}\n{said}"
