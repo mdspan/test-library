@@ -59,6 +59,7 @@ const MONOTONIC_WAITS: &[&str] = &[
     "poll_fortified",
     "ppoll_fortified",
     "select",
+    "select_micros",
     "pselect",
     "epoll_wait",
     "epoll_pwait",

@@ -734,14 +734,12 @@ pub(crate) unsafe fn select(
     } else {
         // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this read.
         let tv = unsafe { *timeout };
-        (tv.tv_sec >= 0
-            && (0..MICROS_PER_SECOND).contains(&tv.tv_usec)
-            && takes(SELECT_LONGEST, tv.tv_sec))
-        .then(|| Nanos::from_timeval(&tv))
-        .and_then(|fake| converted(Func::Select, monotonic_timebase(), fake))
-        .map(|wait| (tv, wait.within(SELECT_LONGEST).in_micros()))
+        select_takes(&tv)
+            .then(|| Nanos::from_timeval(&tv))
+            .and_then(|fake| converted(Func::Select, monotonic_timebase(), fake))
+            .map(|wait| wait.within(SELECT_LONGEST).in_micros())
     };
-    let Some((written, wait)) = asked else {
+    let Some(wait) = asked else {
         // Safety: every argument is the caller's, passed on unchanged.
         return unsafe { spelling(nfds, readfds, writefds, exceptfds, timeout) }
             .unwrap_or_else(unsupported);
@@ -753,15 +751,25 @@ pub(crate) unsafe fn select(
     // glibc leaves the time not waited in the struct it was handed, and ours holds it in genuine
     // time, so the program gets the fake duration that stands for. musl, FreeBSD and macOS leave
     // the struct as they found it, which comes back as the duration the program itself wrote.
-    let left = wait.remaining(Nanos::from_timeval(&request)).to_timeval();
+    let left = wait.remaining(Nanos::from_timeval(&request));
     // Written only where it differs from what is there. A platform that leaves the timeout as it
     // found it never writes one, and a program there may keep its timeout where nothing can be
     // written.
-    if left.tv_sec != written.tv_sec || left.tv_usec != written.tv_usec {
+    if left != wait.asked {
         // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this write.
-        unsafe { *timeout = left };
+        unsafe { *timeout = left.to_timeval() };
     }
     result
+}
+
+/// Whether the platform's `select` takes `tv` as a timeout rather than refusing the call.
+///
+/// Neither field may be negative anywhere. Linux carries microseconds past a second into the
+/// seconds, in the kernel and in glibc and musl ahead of it, so a program there may write a whole
+/// timeout in that field; FreeBSD and macOS refuse one that does not fit inside a second.
+const fn select_takes(tv: &libc::timeval) -> bool {
+    let fraction_fits = cfg!(target_os = "linux") || tv.tv_usec < MICROS_PER_SECOND;
+    tv.tv_sec >= 0 && tv.tv_usec >= 0 && fraction_fits && takes(SELECT_LONGEST, tv.tv_sec)
 }
 
 /// Waits in `spelling`, the genuine `pselect` of the name the program called.
@@ -1701,6 +1709,22 @@ mod tests {
         // Within the limit the conversion stands.
         let short = converting(Nanos::SECOND, Nanos::SECOND / 10).within(longest);
         assert_eq!(short.genuine, Nanos(Nanos::SECOND / 10));
+    }
+
+    #[test]
+    fn a_select_timeout_is_taken_where_the_platform_takes_it() {
+        let pair = |sec, usec| libc::timeval {
+            tv_sec: sec,
+            tv_usec: usec,
+        };
+        assert!(select_takes(&pair(0, 0)));
+        assert!(select_takes(&pair(3, MICROS_PER_SECOND - 1)));
+        assert!(!select_takes(&pair(-1, 0)));
+        assert!(!select_takes(&pair(0, -1)));
+        // Microseconds past a second are a longer timeout on Linux and a refusal elsewhere.
+        let past = pair(0, MICROS_PER_SECOND + MICROS_PER_SECOND / 2);
+        assert_eq!(select_takes(&past), cfg!(target_os = "linux"));
+        assert_eq!(Nanos::from_timeval(&past), Nanos(Nanos::SECOND * 3 / 2));
     }
 
     #[test]

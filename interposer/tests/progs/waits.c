@@ -365,6 +365,15 @@ static void relative_timeouts(void) {
     begin();
     done("select", base_ns, select(0, NULL, NULL, NULL, &tv));
 
+#ifdef __linux__
+    /* Twice the base, written whole in the microseconds, which Linux carries into the seconds and
+       the other two refuse: past a second from a base of half of one. */
+    tv.tv_sec = 0;
+    tv.tv_usec = (suseconds_t)(2 * base_ns / 1000);
+    begin();
+    done("select_micros", 2 * base_ns, select(0, NULL, NULL, NULL, &tv));
+#endif
+
     timeout = spec_of(base_ns);
     begin();
     done("pselect", base_ns, pselect(0, NULL, NULL, NULL, &timeout, NULL));
