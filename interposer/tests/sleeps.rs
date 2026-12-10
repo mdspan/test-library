@@ -536,11 +536,13 @@ fn a_go_program_s_usleep_stays_genuine_on_macos_alone() {
     let report = Run::new(&program)
         .arg("200000")
         .session_dir(dir.path())
-        .env("LIBTIMEWARP_MONOTONIC_RATE", "10")
+        .env("LIBTIMEWARP_RATE", "10")
         .run();
 
-    // Two hundred milliseconds asked for, on a clock ten times as fast as the genuine one: two
-    // seconds of it when the sleep is genuine, and the two hundred asked for when it converts.
+    // Two hundred milliseconds asked for, with every clock ten times as fast as the genuine one:
+    // two seconds of the program's when the sleep is genuine, and the two hundred asked for when it
+    // converts. Every family at one rate, because FreeBSD 15 keeps `CLOCK_MONOTONIC`, which Go
+    // measures with, in Boottime, and a sleep follows Monotonic.
     let slept = report.nanos("go.slept");
     let wanted = if cfg!(target_os = "macos") {
         2_000 * MILLI
