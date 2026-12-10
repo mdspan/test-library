@@ -87,13 +87,16 @@ impl Remembered {
 }
 
 /// `LIBTIMEWARP_STATE_DIR`, else `$XDG_STATE_HOME/libtimewarp`, else
-/// `~/.local/state/libtimewarp`. Empty values count as unset. `None` with none of the three.
+/// `~/.local/state/libtimewarp`. Empty values count as unset, and so does a relative
+/// `XDG_STATE_HOME`, which the XDG specification says to ignore: the rates it holds would
+/// otherwise depend on the directory the tool runs in. `None` with none of the three.
 pub(crate) fn state_dir(env: &impl EnvLookup) -> Option<PathBuf> {
     if let Some(named) = env.nonempty("LIBTIMEWARP_STATE_DIR") {
         return Some(named.into());
     }
     env.nonempty("XDG_STATE_HOME")
         .map(PathBuf::from)
+        .filter(|base| base.is_absolute())
         .or_else(|| {
             env.nonempty("HOME")
                 .map(|home| Path::new(&home).join(".local/state"))
@@ -304,6 +307,12 @@ mod tests {
         let home = env(&[("XDG_STATE_HOME", ""), ("HOME", "/home/u")]);
         assert_eq!(
             state_dir(&home),
+            Some(PathBuf::from("/home/u/.local/state/libtimewarp"))
+        );
+        // A relative one is ignored, as the XDG specification asks.
+        let relative = env(&[("XDG_STATE_HOME", "state"), ("HOME", "/home/u")]);
+        assert_eq!(
+            state_dir(&relative),
             Some(PathBuf::from("/home/u/.local/state/libtimewarp"))
         );
         assert_eq!(state_dir(&env(&[])), None);

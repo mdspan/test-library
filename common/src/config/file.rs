@@ -174,9 +174,11 @@ impl ConfigFile {
             let text = read_file(&path).map_err(|_| fail(&path, FileReason::Unreadable))?;
             return Self::parse(&text).map_err(|why| fail(&path, why));
         }
+        // A relative `XDG_CONFIG_HOME` is one the XDG specification says to ignore.
         let user = env
             .nonempty("XDG_CONFIG_HOME")
             .map(PathBuf::from)
+            .filter(|base| base.is_absolute())
             .or_else(|| {
                 env.nonempty("HOME")
                     .map(|home| Path::new(&home).join(CONFIG_HOME_UNDER_HOME))
@@ -760,6 +762,23 @@ mod tests {
             let loaded = ConfigFile::load(&env);
             assert!(loaded.is_ok(), "{variable}: {loaded:?}");
         }
+    }
+
+    #[test]
+    fn a_relative_config_home_is_ignored() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".config").join(USER_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "rate = 2\n").unwrap();
+        let at = home.path().to_path_buf();
+        let env = move |name: &str| match name {
+            "HOME" => Some(at.clone().into()),
+            "XDG_CONFIG_HOME" => Some("relative/config".into()),
+            _ => None,
+        };
+        // The file under `HOME` is the one read, as it is with no config home at all.
+        let file = ConfigFile::load(&env).unwrap();
+        assert_eq!(file.get(ENV_RATE), Some("2".into()));
     }
 
     #[test]
