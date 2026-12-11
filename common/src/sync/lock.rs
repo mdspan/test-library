@@ -236,9 +236,11 @@ const READ_FLAGS: libc::c_int =
 /// description of its own, which the holder's description-owned lock conflicts with on every
 /// platform, FreeBSD's `flock` against its `F_GETLK` included.
 ///
-/// Async-signal-safe: a walk of loads, an `open`, one `fcntl`, and a `close`, which is every
-/// syscall this makes, and on Linux each is the system call itself, which leaves `errno` and the
-/// rest of libc's thread state alone, since the reader can be a Go thread libc did not make. The
+/// Async-signal-safe: a walk of loads, an `open`, one `fcntl`, and a `close`. None of the three is
+/// a cancellation point and none writes `errno`, so a clock read that probes stays free of both.
+/// On Linux and FreeBSD each is the system call itself, which on Linux also leaves the rest of
+/// libc's thread state alone, since the reader can be a Go thread libc did not make; on macOS
+/// each goes through libSystem with the thread's cancellation held off and `errno` put back. The
 /// file was vetted by [`install`], so nothing here has to. The descriptor is opened here and closed
 /// before returning, so it is never a number the program can see, and a daemon that closes every
 /// descriptor after startup leaves nothing of ours behind. Read-only, because the question needs no

@@ -250,6 +250,14 @@ const SYSCALL_ARGS: usize = 6;
 /// The system call numbers this arm uses, from `sys/syscall.h`. The libc crate spells none of them
 /// for this platform.
 mod sys {
+    /// `write(2)`.
+    pub(super) const WRITE: i64 = 4;
+    /// `open(2)`.
+    pub(super) const OPEN: i64 = 5;
+    /// `close(2)`.
+    pub(super) const CLOSE: i64 = 6;
+    /// `fcntl(2)`.
+    pub(super) const FCNTL: i64 = 92;
     /// `getrusage(2)`.
     pub(super) const GETRUSAGE: i64 = 117;
     /// `settimeofday(2)`.
@@ -276,6 +284,19 @@ fn as_arg<T>(ptr: *const T) -> libc::c_long {
 struct Answer {
     value: libc::c_long,
     refused: bool,
+}
+
+impl Answer {
+    /// Whether the kernel refused the call with `errno`.
+    fn refused_with(&self, errno: libc::c_int) -> bool {
+        self.refused && self.value == libc::c_long::from(errno)
+    }
+
+    /// The answer the way Linux gives one: the value, or the negative of what refused the call.
+    fn value_or_negative(&self) -> libc::c_int {
+        let value = libc::c_int::try_from(self.value).unwrap_or(libc::EINVAL);
+        if self.refused { -value } else { value }
+    }
 }
 
 /// Makes a system call, returning exactly what the kernel returned.
@@ -641,8 +662,10 @@ pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
     unsafe { libc::flock(fd, libc::LOCK_UN) }
 }
 
-/// Asks the kernel whether the write lock on `fd` is held, taking nothing. Fills `request`, which
-/// the caller has zeroed and filled with the question.
+/// Asks the kernel whether the write lock on `fd` is held, taking nothing.
+///
+/// Fills `request`, which the caller has zeroed and filled with the question, and answers zero, or
+/// the negative of what refused it, with `errno` left alone, for the reason [`open_quietly`] gives.
 ///
 /// The answer covers the `flock` holder as well as any `fcntl` one, because the kernel keeps the
 /// two in one table per file.
@@ -651,27 +674,47 @@ pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
 /// `fd` must be an open descriptor on the lock file and `request` a live `flock`.
 #[must_use]
 pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> libc::c_int {
-    // Safety: the caller guarantees both arguments.
-    unsafe { libc::fcntl(fd, libc::F_GETLK, request) }
+    // Safety: the caller guarantees both arguments, and the kernel fills `request` and no more.
+    let answered = unsafe {
+        raw_syscall(
+            sys::FCNTL,
+            [
+                libc::c_long::from(fd),
+                libc::c_long::from(libc::F_GETLK),
+                as_arg(request),
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    answered.value_or_negative()
 }
 
-/// Opens `path` for a reader, in libc's convention: the descriptor, or -1.
+/// Opens `path` for a reader: the descriptor, or the negative of what refused it, with `errno` left
+/// alone.
 ///
-/// Through libc, since every thread that reads the clock here is one libc made: a Go program on
-/// this platform calls libc or links the cgo runtime.
+/// The system call itself: a clock read is no cancellation point and writes no `errno`, and one
+/// that falls back to this stays so.
 ///
 /// # Safety
 /// `path` must be NUL-terminated.
 #[must_use]
 pub unsafe fn open_quietly(path: *const libc::c_char, flags: libc::c_int) -> libc::c_int {
-    // Safety: the caller guarantees the path.
-    unsafe { libc::open(path, flags) }
+    // Safety: the caller guarantees the path, which the kernel only reads.
+    let answered = unsafe {
+        raw_syscall(
+            sys::OPEN,
+            [as_arg(path), libc::c_long::from(flags), 0, 0, 0, 0],
+        )
+    };
+    answered.value_or_negative()
 }
 
-/// Closes a descriptor [`open_quietly`] opened.
+/// Closes a descriptor [`open_quietly`] opened, the same way.
 pub fn close_quietly(fd: libc::c_int) {
     // Safety: closing a number reads and writes no memory of ours.
-    unsafe { libc::close(fd) };
+    let _closed = unsafe { raw_syscall(sys::CLOSE, [libc::c_long::from(fd), 0, 0, 0, 0, 0]) };
 }
 
 /// What the kernel says of the file `fd` is open on, in the shape `fstat(2)` fills.
@@ -702,12 +745,26 @@ pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
 const _: () = assert!(size_of::<libc::stat>() == 224);
 
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
+///
+/// With `errno` left alone and at no cancellation point, for the reason [`open_quietly`] gives: a
+/// log line can be written in the middle of a read.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     loop {
-        // Safety: the pointer and length name a live buffer, which `write` only reads.
-        let written =
-            unsafe { libc::write(fd, bytes.as_ptr().cast::<libc::c_void>(), bytes.len()) };
-        if written >= 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+        // Safety: the pointer and length name a live buffer, which the kernel only reads.
+        let written = unsafe {
+            raw_syscall(
+                sys::WRITE,
+                [
+                    libc::c_long::from(fd),
+                    as_arg(bytes.as_ptr()),
+                    libc::c_long::try_from(bytes.len()).unwrap_or(libc::c_long::MAX),
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        if !written.refused_with(libc::EINTR) {
             return;
         }
     }

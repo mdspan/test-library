@@ -24,8 +24,8 @@
 //! | `hold_signals` | Runs a closure that may overwrite the register a Go runtime's signal handler takes its goroutine pointer from, with every signal held back where that handler can be reached through a synthetic vDSO entry: Linux on aarch64. Elsewhere it runs the closure as it stands. |
 //! | `take_write_lock` | Takes the write lock on a descriptor, blocking. libc's convention. |
 //! | `drop_write_lock` | Gives up the write lock the description behind a descriptor owns, whichever descriptors still name that description. libc's convention. |
-//! | `probe_write_lock` | Asks the kernel whether the write lock is held, taking nothing. |
-//! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. On Linux the system calls themselves, which touch no thread-local storage, since a reader there can be a Go thread inside a synthetic vDSO entry; libc elsewhere. |
+//! | `probe_write_lock` | Asks the kernel whether the write lock is held, taking nothing, as quietly as the next row's calls. |
+//! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. None is a cancellation point and none writes `errno`, which keeps a clock read free of both. On Linux and FreeBSD the system calls themselves, which on Linux also touch no thread-local storage, since a reader there can be a Go thread inside a synthetic vDSO entry. On macOS libSystem's, with the thread's cancellation held off and `errno` put back. |
 //! | `status_quietly` | What `fstat(2)` says of a descriptor, for a look at a file of the library's own, which is no read of a file's dates by the program. `fstat` by name is the interposer's own export on Linux and FreeBSD, so this is the system call there, and libSystem's function on macOS, where the library's own imports are the genuine ones. |
 //! | `random_bytes` | Fills a buffer with randomness, for the session name. |
 //!
@@ -400,6 +400,11 @@ mod tests {
         assert_eq!(default_timebase(Family::Cpu), None);
     }
 
+    /// This thread's `errno`, as libc keeps it.
+    fn errno() -> Option<i32> {
+        io::Error::last_os_error().raw_os_error()
+    }
+
     #[test]
     fn the_status_of_a_file_is_what_libc_reads_of_it() {
         use std::os::fd::AsRawFd;
@@ -423,6 +428,31 @@ mod tests {
 
         let refused = status_quietly(-1).expect_err("no file is open on -1");
         assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
+    }
+
+    #[test]
+    fn a_quiet_call_the_kernel_refuses_leaves_errno_as_it_was() {
+        // A value none of the refusals below is reported with.
+        set_errno(libc::ERANGE);
+
+        // Safety: the path is NUL-terminated.
+        let opened =
+            unsafe { open_quietly(c"/no/such/directory/or/file".as_ptr(), libc::O_RDONLY) };
+        assert!(opened < 0, "a file that is not there opened as {opened}");
+        assert_eq!(errno(), Some(libc::ERANGE), "after the open");
+
+        let mut request = crate::sync::lock_request();
+        // Safety: `request` is a live `flock`, and a descriptor that is not open is refused
+        // before the kernel reads it.
+        let probed = unsafe { probe_write_lock(-1, &raw mut request) };
+        assert_ne!(probed, 0, "a descriptor that is not open was asked about");
+        assert_eq!(errno(), Some(libc::ERANGE), "after the probe");
+
+        write_quietly(-1, b"a line\n");
+        assert_eq!(errno(), Some(libc::ERANGE), "after the write");
+
+        close_quietly(-1);
+        assert_eq!(errno(), Some(libc::ERANGE), "after the close");
     }
 
     #[test]
