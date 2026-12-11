@@ -26,6 +26,7 @@
 //! | `drop_write_lock` | Gives up the write lock the description behind a descriptor owns, whichever descriptors still name that description. libc's convention. |
 //! | `probe_write_lock` | Asks the kernel whether the write lock is held, taking nothing, as quietly as the next row's calls. |
 //! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. None is a cancellation point and none writes `errno`, which keeps a clock read free of both. On Linux and FreeBSD the system calls themselves, which on Linux also touch no thread-local storage, since a reader there can be a Go thread inside a synthetic vDSO entry. On macOS libSystem's, with the thread's cancellation held off and `errno` put back. |
+//! | `write_quietly` | Also keeps the `SIGPIPE` of a line written to a pipe whose reader has gone from the program: taken back from the writing thread on Linux and FreeBSD, where the kernel raises it for that thread, and ignored for the length of the write on macOS, in a process that has only ever had one thread. |
 //! | `status_quietly` | What `fstat(2)` says of a descriptor, for a look at a file of the library's own, which is no read of a file's dates by the program. `fstat` by name is the interposer's own export on Linux and FreeBSD, so this is the system call there, and libSystem's function on macOS, where the library's own imports are the genuine ones. |
 //! | `random_bytes` | Fills a buffer with randomness, for the session name. |
 //!
@@ -453,6 +454,98 @@ mod tests {
 
         close_quietly(-1);
         assert_eq!(errno(), Some(libc::ERANGE), "after the close");
+    }
+
+    /// Whether a `SIGPIPE` raised for this thread or its process waits to be delivered.
+    #[cfg(not(target_os = "macos"))]
+    fn pipe_is_pending() -> bool {
+        // Safety: `sigset_t` is plain data.
+        let mut pending: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // Safety: `pending` is a live set, which is all the call writes.
+        let asked = unsafe { libc::sigpending(&raw mut pending) } == 0;
+        // Safety: `pending` is the set the kernel just filled.
+        asked && unsafe { libc::sigismember(&raw const pending, libc::SIGPIPE) } == 1
+    }
+
+    /// Holds `SIGPIPE` back in this thread with its default action in place, so one that is raised
+    /// stays to be seen. Whether both changes took.
+    #[cfg(not(target_os = "macos"))]
+    fn hold_pipe_back() -> bool {
+        // Safety: `sigaction` is plain data, and all zeroes asks for the default action.
+        let default: libc::sigaction = unsafe { std::mem::zeroed() };
+        // Safety: `default` is live, and nothing is asked back.
+        let reset =
+            unsafe { libc::sigaction(libc::SIGPIPE, &raw const default, std::ptr::null_mut()) };
+        // Safety: `sigset_t` is plain data.
+        let mut pipe: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // Safety: `pipe` is a live set.
+        unsafe { libc::sigemptyset(&raw mut pipe) };
+        // Safety: as above, and the signal is one every platform has.
+        unsafe { libc::sigaddset(&raw mut pipe, libc::SIGPIPE) };
+        // Safety: `pipe` is live, and nothing is asked back.
+        let held =
+            unsafe { libc::sigprocmask(libc::SIG_BLOCK, &raw const pipe, std::ptr::null_mut()) };
+        reset == 0 && held == 0
+    }
+
+    /// What the child of the case below finds, as the status it leaves with: 0 when a line for a
+    /// pipe nobody reads left no signal behind and took none that was there before it.
+    #[cfg(not(target_os = "macos"))]
+    fn signals_left_by_a_line_for(write_end: libc::c_int) -> libc::c_int {
+        if !hold_pipe_back() || pipe_is_pending() {
+            return 3;
+        }
+        write_quietly(write_end, b"a line\n");
+        if pipe_is_pending() {
+            return 1;
+        }
+        // Safety: raises the signal for this thread, which holds it back.
+        if unsafe { libc::raise(libc::SIGPIPE) } != 0 || !pipe_is_pending() {
+            return 3;
+        }
+        write_quietly(write_end, b"a line\n");
+        if !pipe_is_pending() {
+            return 2;
+        }
+        0
+    }
+
+    // In a child, which has one thread and may set what the signal does without another case's
+    // thread dying of it. On Linux and FreeBSD the kernel raises the signal for the thread that
+    // wrote. On macOS it raises it for the process, and the library ignores it only in a process
+    // that never had a second thread, which no child of this executable is: what a line does there
+    // is seen in the interposer's suite, from a program with one thread.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_line_for_a_pipe_nobody_reads_leaves_the_program_no_signal() {
+        let mut ends = [-1; 2];
+        // Safety: `ends` is a live buffer of the two `int`s `pipe` fills.
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        let [read_end, write_end] = ends;
+        close_quietly(read_end);
+
+        // Safety: the child makes system calls and leaves through `_exit`, all async-signal-safe,
+        // the limit POSIX sets for a child forked from a process with other threads.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork: {}", io::Error::last_os_error());
+        if child == 0 {
+            let found = signals_left_by_a_line_for(write_end);
+            // Safety: `_exit` ends the child, so nothing here can be reached afterwards.
+            unsafe { libc::_exit(found) };
+        }
+        close_quietly(write_end);
+
+        let mut status = 0;
+        // Safety: `child` is a child of ours and `status` is a live buffer.
+        let reaped = unsafe { libc::waitpid(child, &raw mut status, 0) };
+        assert_eq!(reaped, child);
+        assert!(libc::WIFEXITED(status), "the child ended with {status:#x}");
+        match libc::WEXITSTATUS(status) {
+            0 => {}
+            1 => panic!("the write left its signal for the program"),
+            2 => panic!("the write took a signal that was the program's"),
+            _ => panic!("the child could not hold the signal back and raise it"),
+        }
     }
 
     #[test]
