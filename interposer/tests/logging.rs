@@ -74,6 +74,30 @@ fn naming_no_destination_writes_nothing_anywhere() {
     }
 }
 
+/// Runs what follows it with descriptor 9 on a pipe whose reader leaves at once and its output on
+/// the case's own, and then says how it ended: the pipeline itself ends as its reader does.
+#[cfg(target_os = "linux")]
+const INTO_A_PIPE_NOBODY_READS: &str =
+    r#"exec 3>&1; { sleep 0.3; "$@" 9>&1 >&3; echo "status=$?" >&3; } | true"#;
+
+// FreeBSD and macOS write the line through libc, with nothing held back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_line_for_a_pipe_whose_reader_has_gone_does_not_end_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = ["/bin/sh", "-c", INTO_A_PIPE_NOBODY_READS, "sh"].map(str::to_owned);
+    let report = Run::prog("probe")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_LOG_FD", "9")
+        .env(A_BAD_VALUE.0, A_BAD_VALUE.1)
+        .through_resetting(&wrapper)
+        .run();
+
+    // The line had nowhere to go, and the program ran all the same.
+    assert_eq!(report.get("status"), "0", "{}", report.stdout);
+    assert!(report.has("probe.pid"), "{}", report.stdout);
+}
+
 #[test]
 fn a_descriptor_wins_over_a_path() {
     let dir = tempfile::tempdir().unwrap();

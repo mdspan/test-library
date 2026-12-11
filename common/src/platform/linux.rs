@@ -207,7 +207,6 @@ pub fn thread_id() -> u64 {
 }
 
 /// The size of the signal set the kernel's `rt_sigprocmask` takes, which is not libc's `sigset_t`.
-#[cfg(target_arch = "aarch64")]
 const KERNEL_SIGSET: libc::c_long = 8;
 
 /// Runs `cold` with every signal this thread can block held back, and lets them through once it
@@ -806,8 +805,32 @@ pub fn read_quietly(fd: libc::c_int, buf: &mut [u8]) -> Option<usize> {
 ///
 /// With `errno` left alone, for the reason [`open_quietly`] gives: a log line can be written in the
 /// middle of a read.
+///
+/// With `SIGPIPE` held back across the call as well. A write to a pipe or a socket whose reader
+/// has gone raises that signal in the writing thread, and its default action ends the process,
+/// which would be the program dying of a line the library wrote. The signal this write raised is
+/// taken back before the thread's mask is put back, so the program sees none of it. One that was
+/// pending before the write is the program's own, and stays.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
-    loop {
+    let pipe: u64 = 1 << (libc::SIGPIPE - 1);
+    let mut before: u64 = 0;
+    // Safety: both sets are live words of the size named.
+    let held = unsafe {
+        raw_syscall(
+            libc::SYS_rt_sigprocmask,
+            [
+                libc::c_long::from(libc::SIG_BLOCK),
+                as_arg(&raw const pipe),
+                as_arg(&raw mut before),
+                KERNEL_SIGSET,
+                0,
+                0,
+            ],
+        )
+    } == 0;
+    let was_pending = pending_signals() & pipe != 0;
+
+    let written = loop {
         // Safety: the pointer and length name a live buffer, which the kernel only reads.
         let written = unsafe {
             raw_syscall(
@@ -823,9 +846,62 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
             )
         };
         if written != -libc::c_long::from(libc::EINTR) {
-            return;
+            break written;
         }
+    };
+
+    if !held {
+        return;
     }
+    if written == -libc::c_long::from(libc::EPIPE) && !was_pending {
+        let at_once = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // Safety: the set and the timeout are live, and a null pointer asks for no description of
+        // the signal taken.
+        let _taken = unsafe {
+            raw_syscall(
+                libc::SYS_rt_sigtimedwait,
+                [
+                    as_arg(&raw const pipe),
+                    0,
+                    as_arg(&raw const at_once),
+                    KERNEL_SIGSET,
+                    0,
+                    0,
+                ],
+            )
+        };
+    }
+    // Safety: `before` is the mask the kernel handed back above.
+    let _restored = unsafe {
+        raw_syscall(
+            libc::SYS_rt_sigprocmask,
+            [
+                libc::c_long::from(libc::SIG_SETMASK),
+                as_arg(&raw const before),
+                0,
+                KERNEL_SIGSET,
+                0,
+                0,
+            ],
+        )
+    };
+}
+
+/// The signals raised for this thread or its process and not yet delivered, as the kernel's own
+/// set, or none where the kernel would not say.
+fn pending_signals() -> u64 {
+    let mut pending: u64 = 0;
+    // Safety: `pending` is a live word of the size named.
+    let asked = unsafe {
+        raw_syscall(
+            libc::SYS_rt_sigpending,
+            [as_arg(&raw mut pending), KERNEL_SIGSET, 0, 0, 0, 0],
+        )
+    };
+    if asked == 0 { pending } else { 0 }
 }
 
 /// The id of this process, from the kernel, for the reason [`open_quietly`] gives.
@@ -1023,6 +1099,86 @@ mod tests {
             answer == -libc::c_long::from(libc::EINVAL),
             "settimeofday and adjtimex disagree about CAP_SYS_TIME (adjtimex answered {answer})"
         );
+    }
+
+    /// Adds `signals`, a set in the kernel's own shape, to the ones this thread holds back, or with
+    /// `SIG_SETMASK` makes them the whole of it, and answers the set it held before.
+    fn mask(how: libc::c_int, signals: u64) -> u64 {
+        let mut before: u64 = 0;
+        // Safety: both sets are live words of the size named.
+        let changed = unsafe {
+            raw_syscall(
+                libc::SYS_rt_sigprocmask,
+                [
+                    libc::c_long::from(how),
+                    as_arg(&raw const signals),
+                    as_arg(&raw mut before),
+                    KERNEL_SIGSET,
+                    0,
+                    0,
+                ],
+            )
+        };
+        assert_eq!(changed, 0);
+        before
+    }
+
+    #[test]
+    fn a_line_for_a_pipe_nobody_reads_leaves_the_program_no_signal() {
+        let mut ends = [-1; 2];
+        // Safety: `ends` is a live buffer of the two `int`s `pipe` fills.
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        let [read_end, write_end] = ends;
+        close_quietly(read_end);
+
+        // Held back by the program, so a signal the write left would stay to be seen: this
+        // executable ignores the signal, and one that is ignored and let through is dropped.
+        let pipe: u64 = 1 << (libc::SIGPIPE - 1);
+        let before = mask(libc::SIG_BLOCK, pipe);
+        assert_eq!(pending_signals() & pipe, 0);
+
+        write_quietly(write_end, b"a line\n");
+        assert_eq!(
+            pending_signals() & pipe,
+            0,
+            "the write left its signal for the program"
+        );
+
+        // One that was pending before the write is the program's own, and stays.
+        // Safety: the call takes nothing and names the calling thread.
+        let this_thread = unsafe { libc::pthread_self() };
+        // Safety: the signal is raised for this thread, which holds it back.
+        let raised = unsafe { libc::pthread_kill(this_thread, libc::SIGPIPE) };
+        assert_eq!(raised, 0);
+        assert_ne!(pending_signals() & pipe, 0);
+        write_quietly(write_end, b"a line\n");
+        assert_ne!(
+            pending_signals() & pipe,
+            0,
+            "the write took a signal that was the program's"
+        );
+
+        let at_once = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // Safety: the set and the timeout are live, and a null pointer asks for no description.
+        let taken = unsafe {
+            raw_syscall(
+                libc::SYS_rt_sigtimedwait,
+                [
+                    as_arg(&raw const pipe),
+                    0,
+                    as_arg(&raw const at_once),
+                    KERNEL_SIGSET,
+                    0,
+                    0,
+                ],
+            )
+        };
+        assert_eq!(taken, libc::c_long::from(libc::SIGPIPE));
+        mask(libc::SIG_SETMASK, before);
+        close_quietly(write_end);
     }
 
     #[test]
