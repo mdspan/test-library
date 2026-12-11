@@ -156,6 +156,13 @@ const ITIMER_LONGEST: Longest = if cfg!(target_os = "macos") {
     None
 };
 
+/// The longest expiry an interval timer that counts consumption is armed for on Linux, a second
+/// short of the longest count of nanoseconds there is. The kernel adds a tick and the consumption
+/// so far to the expiry it is handed, and a query reads what is left of that as a signed count, so
+/// an expiry within a tick of the end reads back below zero, as a timer with nothing left.
+#[cfg(target_os = "linux")]
+const CONSUMPTION_EXPIRY_LONGEST: Nanos = Nanos(i64::MAX - Nanos::SECOND);
+
 /// The duration a `timeval` field names, or `None` when the pair is one the genuine call would
 /// refuse.
 fn interval_of(tv: &libc::timeval) -> Option<Nanos> {
@@ -185,6 +192,12 @@ unsafe fn armed_itimerval(
     let interval = interval_of(&asked.it_interval)?;
     // An interval timer's expiry is always relative: `setitimer` has no absolute form.
     let (expiry, interval) = armed(func, clock, expiry, interval, false)?;
+    #[cfg(target_os = "linux")]
+    let expiry = if clock == clock::PROCESS_CPUTIME {
+        expiry.min(CONSUMPTION_EXPIRY_LONGEST)
+    } else {
+        expiry
+    };
     Some(libc::itimerval {
         it_interval: timeval_of(within(ITIMER_LONGEST, interval)),
         it_value: timeval_of(within(ITIMER_LONGEST, expiry)),

@@ -477,13 +477,11 @@ fn a_frozen_clock_holds_a_timer_and_thawing_does_not_release_it() {
     // guard does it once the case ends.
 }
 
-/// The interval timers `holds` arms: the wall-clock one under both of its names, and on macOS and
-/// FreeBSD one of the two that count consumption. The kernels there refuse a field past a limit of
-/// their own, far short of the longest duration a frozen family converts to. Linux takes any field,
-/// and reads back a consumption timer armed for that longest duration as having nothing left.
-#[cfg(target_os = "linux")]
-const HELD_TIMERS: &[&str] = &["setitimer", "alarm"];
-#[cfg(not(target_os = "linux"))]
+/// The interval timers `holds` arms: the wall-clock one under both of its names, and one of the two
+/// that count consumption. The kernels of macOS and FreeBSD refuse a field past a limit of their
+/// own, far short of the longest duration a frozen family converts to. Linux takes any field, and
+/// a consumption timer armed within a tick of the end of a count of nanoseconds reads back as
+/// having nothing left, so the library arms one a second short of it.
 const HELD_TIMERS: &[&str] = &["setitimer", "alarm", "setitimer_virtual"];
 
 #[test]
