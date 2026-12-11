@@ -768,18 +768,24 @@ type SignalSet = [u32; 4];
 /// `SIGPIPE`'s bit, which sits in the first word of a [`SignalSet`].
 const PIPE_BIT: u32 = 1 << (libc::SIGPIPE - 1);
 
+/// `SIGXFSZ`'s bit, which sits in the first word of a [`SignalSet`] too.
+const SIZE_BIT: u32 = 1 << (libc::SIGXFSZ - 1);
+
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 ///
 /// With `errno` left alone and at no cancellation point, for the reason [`open_quietly`] gives: a
 /// log line can be written in the middle of a read.
 ///
-/// With `SIGPIPE` held back across the call as well. A write to a pipe whose reader has gone
-/// raises that signal in the writing thread, and its default action ends the process, which would
-/// be the program dying of a line the library wrote. The signal this write raised is taken back
-/// before the thread's mask is put back, so the program sees none of it. One that was pending
-/// before the write is the program's own, and stays.
+/// With `SIGPIPE` and `SIGXFSZ` held back across the call as well. A write to a pipe whose reader
+/// has gone raises the first in the writing thread, and one to a file already at the process's
+/// file-size limit raises the second for the process, and the default action of either ends the
+/// process, which would be the program dying of a line the library wrote. The signal this write
+/// raised is taken back before the thread's mask is put back, so the program sees none of it. One
+/// that was pending before the write is the program's own, and stays. The process takes `SIGXFSZ`
+/// on whichever thread lets it through, so holding it back here keeps it from a process that has
+/// one thread, as a process has while the constructor writes its lines.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
-    let pipe: SignalSet = [PIPE_BIT, 0, 0, 0];
+    let raisable: SignalSet = [PIPE_BIT | SIZE_BIT, 0, 0, 0];
     let mut before: SignalSet = [0; 4];
     // Safety: both sets are live and of the kernel's own size.
     let held = !unsafe {
@@ -787,7 +793,7 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
             sys::SIGPROCMASK,
             [
                 libc::c_long::from(libc::SIG_BLOCK),
-                as_arg(&raw const pipe),
+                as_arg(&raw const raisable),
                 as_arg(&raw mut before),
                 0,
                 0,
@@ -796,7 +802,7 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
         )
     }
     .refused;
-    let was_pending = pipe_is_pending();
+    let pending_before = pending_signals();
 
     let written = loop {
         // Safety: the pointer and length name a live buffer, which the kernel only reads.
@@ -821,8 +827,15 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     if !held {
         return;
     }
-    if written.refused_with(libc::EPIPE) && !was_pending {
-        take_pipe_back(&pipe);
+    let raised = if written.refused_with(libc::EPIPE) {
+        PIPE_BIT
+    } else if written.refused_with(libc::EFBIG) {
+        SIZE_BIT
+    } else {
+        0
+    };
+    if raised != 0 && pending_before & raised == 0 {
+        take_back(&[raised, 0, 0, 0]);
     }
     // Safety: `before` is the mask the kernel handed back above.
     let _restored = unsafe {
@@ -840,21 +853,21 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     };
 }
 
-/// Whether a `SIGPIPE` raised for this thread or its process waits to be delivered. Not, where the
-/// kernel would not say.
-fn pipe_is_pending() -> bool {
+/// The first word of the signals raised for this thread or its process and not yet delivered,
+/// which holds every signal a write raises, or none where the kernel would not say.
+fn pending_signals() -> u32 {
     let mut pending: SignalSet = [0; 4];
     // Safety: `pending` is a live set of the kernel's own size.
     let asked = unsafe { raw_syscall(sys::SIGPENDING, [as_arg(&raw mut pending), 0, 0, 0, 0, 0]) };
     let [low, ..] = pending;
-    !asked.refused && low & PIPE_BIT != 0
+    if asked.refused { 0 } else { low }
 }
 
-/// Takes a pending `SIGPIPE` off this thread, waiting for none.
+/// Takes the pending signal of `set` off this thread or its process, waiting for none.
 ///
 /// The kernel sends the call back with `EINTR`, and the signal still pending, when another signal
 /// is there to deliver first, so the call is made again until it has answered for this one.
-fn take_pipe_back(pipe: &SignalSet) {
+fn take_back(set: &SignalSet) {
     let at_once = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -865,7 +878,7 @@ fn take_pipe_back(pipe: &SignalSet) {
         let taken = unsafe {
             raw_syscall(
                 sys::SIGTIMEDWAIT,
-                [as_arg(pipe), 0, as_arg(&raw const at_once), 0, 0, 0],
+                [as_arg(set), 0, as_arg(&raw const at_once), 0, 0, 0],
             )
         };
         if !taken.refused_with(libc::EINTR) {

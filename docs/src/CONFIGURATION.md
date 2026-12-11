@@ -185,6 +185,13 @@ such a write raises away from the program. The one exception is macOS, in a
 program that has started a second thread. There the signal reaches the
 program, and ends it unless the program ignores or blocks `SIGPIPE`.
 
+A log file that has grown to the file-size limit (`ulimit -f`) loses its
+lines the same way, and the library keeps the `SIGXFSZ` the write raises
+from the program. On FreeBSD and macOS it does so while the program has
+one thread, which is when the library writes the lines of a program's
+start; a later line in a program that has started a second thread ends it
+unless the program ignores or blocks `SIGXFSZ`.
+
 ## Where Sessions Live
 
 | Variable | Default | Meaning |

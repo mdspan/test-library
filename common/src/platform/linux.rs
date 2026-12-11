@@ -945,13 +945,16 @@ pub fn read_quietly(fd: libc::c_int, buf: &mut [u8]) -> Option<usize> {
 /// With `errno` left alone, for the reason [`open_quietly`] gives: a log line can be written in the
 /// middle of a read.
 ///
-/// With `SIGPIPE` held back across the call as well. A write to a pipe or a socket whose reader
-/// has gone raises that signal in the writing thread, and its default action ends the process,
-/// which would be the program dying of a line the library wrote. The signal this write raised is
-/// taken back before the thread's mask is put back, so the program sees none of it. One that was
-/// pending before the write is the program's own, and stays.
+/// With `SIGPIPE` and `SIGXFSZ` held back across the call as well. A write to a pipe or a socket
+/// whose reader has gone raises the first in the writing thread, and one to a file already at the
+/// process's file-size limit raises the second there, and the default action of either ends the
+/// process, which would be the program dying of a line the library wrote. The signal this write
+/// raised is taken back before the thread's mask is put back, so the program sees none of it. One
+/// that was pending before the write is the program's own, and stays.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     let pipe: u64 = 1 << (libc::SIGPIPE - 1);
+    let size: u64 = 1 << (libc::SIGXFSZ - 1);
+    let raisable = pipe | size;
     let mut before: u64 = 0;
     // Safety: both sets are live words of the size named.
     let held = unsafe {
@@ -959,7 +962,7 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
             libc::SYS_rt_sigprocmask,
             [
                 libc::c_long::from(libc::SIG_BLOCK),
-                as_arg(&raw const pipe),
+                as_arg(&raw const raisable),
                 as_arg(&raw mut before),
                 KERNEL_SIGSET,
                 0,
@@ -967,7 +970,7 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
             ],
         )
     } == 0;
-    let was_pending = pending_signals() & pipe != 0;
+    let pending_before = pending_signals();
 
     let written = loop {
         // Safety: the pointer and length name a live buffer, which the kernel only reads.
@@ -992,7 +995,14 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     if !held {
         return;
     }
-    if written == -libc::c_long::from(libc::EPIPE) && !was_pending {
+    let raised = if written == -libc::c_long::from(libc::EPIPE) {
+        pipe
+    } else if written == -libc::c_long::from(libc::EFBIG) {
+        size
+    } else {
+        0
+    };
+    if raised != 0 && pending_before & raised == 0 {
         let at_once = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -1003,7 +1013,7 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
             raw_syscall(
                 libc::SYS_rt_sigtimedwait,
                 [
-                    as_arg(&raw const pipe),
+                    as_arg(&raw const raised),
                     0,
                     as_arg(&raw const at_once),
                     KERNEL_SIGSET,

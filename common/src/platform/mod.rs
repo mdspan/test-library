@@ -458,58 +458,83 @@ mod tests {
         assert_eq!(errno(), Some(libc::ERANGE), "after the close");
     }
 
-    /// Whether a `SIGPIPE` raised for this thread or its process waits to be delivered.
+    /// Whether `signal`, raised for this thread or its process, waits to be delivered.
     #[cfg(not(target_os = "macos"))]
-    fn pipe_is_pending() -> bool {
+    fn is_pending(signal: libc::c_int) -> bool {
         // Safety: `sigset_t` is plain data.
         let mut pending: libc::sigset_t = unsafe { std::mem::zeroed() };
         // Safety: `pending` is a live set, which is all the call writes.
         let asked = unsafe { libc::sigpending(&raw mut pending) } == 0;
         // Safety: `pending` is the set the kernel just filled.
-        asked && unsafe { libc::sigismember(&raw const pending, libc::SIGPIPE) } == 1
+        asked && unsafe { libc::sigismember(&raw const pending, signal) } == 1
     }
 
-    /// Holds `SIGPIPE` back in this thread with its default action in place, so one that is raised
+    /// Holds `signal` back in this thread with its default action in place, so one that is raised
     /// stays to be seen. Whether both changes took.
     #[cfg(not(target_os = "macos"))]
-    fn hold_pipe_back() -> bool {
+    fn hold_back(signal: libc::c_int) -> bool {
         // Safety: `sigaction` is plain data, and all zeroes asks for the default action.
         let default: libc::sigaction = unsafe { std::mem::zeroed() };
         // Safety: `default` is live, and nothing is asked back.
-        let reset =
-            unsafe { libc::sigaction(libc::SIGPIPE, &raw const default, std::ptr::null_mut()) };
+        let reset = unsafe { libc::sigaction(signal, &raw const default, std::ptr::null_mut()) };
         // Safety: `sigset_t` is plain data.
-        let mut pipe: libc::sigset_t = unsafe { std::mem::zeroed() };
-        // Safety: `pipe` is a live set.
-        unsafe { libc::sigemptyset(&raw mut pipe) };
+        let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+        // Safety: `set` is a live set.
+        unsafe { libc::sigemptyset(&raw mut set) };
         // Safety: as above, and the signal is one every platform has.
-        unsafe { libc::sigaddset(&raw mut pipe, libc::SIGPIPE) };
-        // Safety: `pipe` is live, and nothing is asked back.
+        unsafe { libc::sigaddset(&raw mut set, signal) };
+        // Safety: `set` is live, and nothing is asked back.
         let held =
-            unsafe { libc::sigprocmask(libc::SIG_BLOCK, &raw const pipe, std::ptr::null_mut()) };
+            unsafe { libc::sigprocmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut()) };
         reset == 0 && held == 0
     }
 
-    /// What the child of the case below finds, as the status it leaves with: 0 when a line for a
-    /// pipe nobody reads left no signal behind and took none that was there before it.
+    /// What the child of a case below finds, as the status it leaves with: 0 when a line written
+    /// to `fd`, which raises `signal`, left no signal behind and took none that was there before.
     #[cfg(not(target_os = "macos"))]
-    fn signals_left_by_a_line_for(write_end: libc::c_int) -> libc::c_int {
-        if !hold_pipe_back() || pipe_is_pending() {
+    fn signals_left_by_a_line_for(signal: libc::c_int, fd: libc::c_int) -> libc::c_int {
+        if !hold_back(signal) || is_pending(signal) {
             return 3;
         }
-        write_quietly(write_end, b"a line\n");
-        if pipe_is_pending() {
+        write_quietly(fd, b"a line\n");
+        if is_pending(signal) {
             return 1;
         }
         // Safety: raises the signal for this thread, which holds it back.
-        if unsafe { libc::raise(libc::SIGPIPE) } != 0 || !pipe_is_pending() {
+        if unsafe { libc::raise(signal) } != 0 || !is_pending(signal) {
             return 3;
         }
-        write_quietly(write_end, b"a line\n");
-        if !pipe_is_pending() {
+        write_quietly(fd, b"a line\n");
+        if !is_pending(signal) {
             return 2;
         }
         0
+    }
+
+    /// Runs `child` in a forked child, which leaves with the status it answers, and judges that
+    /// status as [`signals_left_by_a_line_for`] spells it.
+    #[cfg(not(target_os = "macos"))]
+    fn in_a_child(child: impl FnOnce() -> libc::c_int) {
+        // Safety: the child makes system calls and leaves through `_exit`, all async-signal-safe,
+        // the limit POSIX sets for a child forked from a process with other threads.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork: {}", io::Error::last_os_error());
+        if pid == 0 {
+            let found = child();
+            // Safety: `_exit` ends the child, so nothing here can be reached afterwards.
+            unsafe { libc::_exit(found) };
+        }
+        let mut status = 0;
+        // Safety: `pid` is a child of ours and `status` is a live buffer.
+        let reaped = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert_eq!(reaped, pid);
+        assert!(libc::WIFEXITED(status), "the child ended with {status:#x}");
+        match libc::WEXITSTATUS(status) {
+            0 => {}
+            1 => panic!("the write left its signal for the program"),
+            2 => panic!("the write took a signal that was the program's"),
+            _ => panic!("the child could not hold the signal back and raise it"),
+        }
     }
 
     // In a child, which has one thread and may set what the signal does without another case's
@@ -525,29 +550,36 @@ mod tests {
         assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
         let [read_end, write_end] = ends;
         close_quietly(read_end);
-
-        // Safety: the child makes system calls and leaves through `_exit`, all async-signal-safe,
-        // the limit POSIX sets for a child forked from a process with other threads.
-        let child = unsafe { libc::fork() };
-        assert!(child >= 0, "fork: {}", io::Error::last_os_error());
-        if child == 0 {
-            let found = signals_left_by_a_line_for(write_end);
-            // Safety: `_exit` ends the child, so nothing here can be reached afterwards.
-            unsafe { libc::_exit(found) };
-        }
+        in_a_child(|| signals_left_by_a_line_for(libc::SIGPIPE, write_end));
         close_quietly(write_end);
+    }
 
-        let mut status = 0;
-        // Safety: `child` is a child of ours and `status` is a live buffer.
-        let reaped = unsafe { libc::waitpid(child, &raw mut status, 0) };
-        assert_eq!(reaped, child);
-        assert!(libc::WIFEXITED(status), "the child ended with {status:#x}");
-        match libc::WEXITSTATUS(status) {
-            0 => {}
-            1 => panic!("the write left its signal for the program"),
-            2 => panic!("the write took a signal that was the program's"),
-            _ => panic!("the child could not hold the signal back and raise it"),
-        }
+    // The same for a file the process may not make any longer. Linux raises `SIGXFSZ` for the
+    // thread that wrote, and FreeBSD for the process, which with one thread holding it back keeps
+    // it waiting all the same.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_line_for_a_file_at_the_size_limit_leaves_the_program_no_signal() {
+        use std::os::fd::AsRawFd;
+
+        let file = tempfile::tempfile().unwrap();
+        let fd = file.as_raw_fd();
+        in_a_child(|| {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // Safety: `limit` is a live buffer of the shape both calls take.
+            if unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit) } != 0 {
+                return 3;
+            }
+            limit.rlim_cur = 0;
+            // Safety: as above, and the limit is this child's alone.
+            if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) } != 0 {
+                return 3;
+            }
+            signals_left_by_a_line_for(libc::SIGXFSZ, fd)
+        });
     }
 
     #[test]

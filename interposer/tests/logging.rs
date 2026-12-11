@@ -97,6 +97,27 @@ fn a_line_for_a_pipe_whose_reader_has_gone_does_not_end_the_program() {
     assert!(report.has("probe.pid"), "{}", report.stdout);
 }
 
+/// Runs what follows it with a file-size limit of nothing, and then says how it ended.
+const WITH_NO_ROOM_FOR_A_FILE: &str = r#"ulimit -f 0; "$@"; echo "status=$?""#;
+
+// The session file has no room either, which is a line the library has to write. Its log has no
+// room for the line, and the write raises `SIGXFSZ`: for the thread on Linux, and for the process
+// on FreeBSD and macOS, where `probe` having one thread keeps it from the program all the same.
+#[test]
+fn a_line_for_a_file_at_the_size_limit_does_not_end_the_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("timewarp.log");
+    let wrapper = ["/bin/sh", "-c", WITH_NO_ROOM_FOR_A_FILE, "sh"].map(str::to_owned);
+    let report = Run::prog("probe")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_LOG", log.to_string_lossy())
+        .through_resetting(&wrapper)
+        .run();
+
+    assert_eq!(report.get("status"), "0", "{}", report.stdout);
+    assert!(report.has("probe.pid"), "{}", report.stdout);
+}
+
 #[test]
 fn a_descriptor_wins_over_a_path() {
     let dir = tempfile::tempdir().unwrap();
