@@ -541,20 +541,26 @@ fn a_go_program_s_usleep_stays_genuine_on_macos_alone() {
         .run();
 
     // Two hundred milliseconds asked for, with every clock ten times as fast as the genuine one:
-    // two seconds of the program's when the sleep is genuine, and the two hundred asked for when it
-    // converts. Every family at one rate, because FreeBSD 15 keeps `CLOCK_MONOTONIC`, which Go
-    // measures with, in Boottime, and a sleep follows Monotonic.
-    let slept = report.nanos("go.slept");
-    let wanted = if cfg!(target_os = "macos") {
-        2_000 * MILLI
-    } else {
+    // two hundred genuine milliseconds when the sleep is genuine, and twenty when it converts. Every
+    // family at one rate, because FreeBSD 15 keeps `CLOCK_MONOTONIC`, which Go measures with, in
+    // Boottime, and a sleep follows Monotonic. The program measures on its own clock, so the
+    // genuine time is a tenth of what it reports, held to the window `assert_blocked` holds every
+    // other wait to, which keeps the two outcomes apart.
+    let genuine = report.nanos("go.slept") / 10;
+    let expected = if cfg!(target_os = "macos") {
         200 * MILLI
+    } else {
+        20 * MILLI
     };
+    let low = expected * 3 / 5;
+    let high = expected * 2 + 60 * MILLI + harness::TIMER_LEEWAY;
     assert!(
-        (wanted..wanted * 3).contains(&slept),
-        "usleep took {} ms of the program's clock, not about {} ms",
-        slept / MILLI,
-        wanted / MILLI
+        (low..=high).contains(&genuine),
+        "usleep took {} genuine ms, not the {} ms it was owed ({}..={} ms)",
+        genuine / MILLI,
+        expected / MILLI,
+        low / MILLI,
+        high / MILLI,
     );
 }
 
