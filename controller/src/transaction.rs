@@ -57,6 +57,15 @@ impl Slot {
             Self::Boottime => &mut params.boottime,
         }
     }
+
+    /// This slot's line inside a copy of the parameters, to read.
+    const fn in_copy(self, params: &ParamsValue) -> &FamilyValue {
+        match self {
+            Self::Realtime => &params.realtime,
+            Self::Monotonic => &params.monotonic,
+            Self::Boottime => &params.boottime,
+        }
+    }
 }
 
 /// One staged change. Staging writes nothing to the session; `commit` is what applies these.
@@ -88,37 +97,46 @@ impl Operation {
     /// operation asked for.
     ///
     /// `params` is the working copy the operations before this one already landed on, so applying
-    /// the staged operations in order is applying each to what the one before it left.
-    fn apply(self, params: &mut ParamsValue, anchor: &Anchor) -> Result<(), Refused> {
+    /// the staged operations in order is applying each to what the one before it left. `before` is
+    /// the copy readers have been reading, which a move backwards is measured against: no
+    /// operation of the transaction has been shown to anybody before the commit publishes them all.
+    fn apply(
+        self,
+        before: &ParamsValue,
+        params: &mut ParamsValue,
+        anchor: &Anchor,
+    ) -> Result<(), Refused> {
         let slot = self.slot();
-        let line = slot.within(params);
-        let Some(now) = anchor.of(line.timebase) else {
+        let Some(now) = anchor.of(slot.in_copy(before).timebase) else {
             return Err(Refused::Unread);
         };
         // What the family shows at the anchor: the value that bounds everything readers have
         // received, because no read completes between the counter going odd and this instant.
-        let showing = line.line.project(now);
+        let shown = slot.in_copy(before).line.project(now);
+        let line = slot.within(params);
+        // Where the operations before this one have left the family at the same instant.
+        let so_far = line.line.project(now);
 
         let requested = match self {
             Self::Shift { by, .. } => {
                 // Saturating for the comparison and checked for the value: a backwards move is
                 // named as backwards whatever its magnitude, and a forward one that would leave
                 // the range an instant holds is refused rather than wrapped.
-                refuse_backwards(slot, showing, showing.saturating_add(by))?;
+                refuse_backwards(slot, shown, so_far.saturating_add(by))?;
                 Nanos(
-                    showing
+                    so_far
                         .0
                         .checked_add(by.0)
                         .ok_or(Refused::Argument(OUT_OF_RANGE))?,
                 )
             }
             Self::SetTime { to, .. } => {
-                refuse_backwards(slot, showing, to)?;
+                refuse_backwards(slot, shown, to)?;
                 to
             }
             Self::SetRate { rate, .. } => {
                 line.line.rate = rate;
-                showing
+                so_far
             }
         };
         // Both anchors move together, so the old and new lines agree at the anchor and the time
@@ -135,14 +153,15 @@ impl Operation {
     }
 }
 
-/// Monotonic and Boottime refuse a value below what the family shows at the anchor.
+/// Monotonic and Boottime refuse a value below `shown`, what the family shows at the anchor under
+/// the parameters readers have been reading.
 ///
 /// The comparison sits here, inside the section, rather than before it: the anchor is the one
 /// value that bounds everything readers have already received, and a value compared before the
 /// section was already stale when the comparison finished.
-fn refuse_backwards(slot: Slot, showing: Nanos, requested: Nanos) -> Result<(), Refused> {
+fn refuse_backwards(slot: Slot, shown: Nanos, requested: Nanos) -> Result<(), Refused> {
     let family = slot.family();
-    if family.is_nondecreasing() && requested < showing {
+    if family.is_nondecreasing() && requested < shown {
         return Err(Refused::Backwards(family));
     }
     Ok(())
@@ -292,7 +311,7 @@ impl<'a> Transaction<'a> {
         let published = lock.publish::<Refused>(header, |anchor, live| {
             let mut next = live;
             for &operation in &staged {
-                operation.apply(&mut next, anchor)?;
+                operation.apply(&live, &mut next, anchor)?;
             }
             Ok(next)
         });

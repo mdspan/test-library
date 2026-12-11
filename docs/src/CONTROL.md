@@ -29,7 +29,10 @@ through a [sequence](CLI.md#several-operations-at-once) on one command line.
 The rules:
 
 - **Monotonic and Boottime never go backwards.** A backwards shift or set
-  time on them is refused.
+  time on them is refused. Backwards means below what programs could
+  already have read; an earlier operation of the same transaction is not
+  shown to anyone until the transaction commits, so a later one may move
+  back from it.
 - **The wall clock accepts any date** between the years 1678 and 2262.
 - **Cpu can't be changed.** Its rate is fixed when the session is created,
   and it has no single value to get.

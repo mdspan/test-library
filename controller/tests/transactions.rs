@@ -258,6 +258,43 @@ fn monotonic_and_boottime_refuse_a_move_backwards() {
 }
 
 #[test]
+fn a_move_backwards_is_measured_against_what_readers_were_shown() {
+    let _one = one_at_a_time();
+    let fixture = fixture();
+
+    for (family, clock) in [
+        (Family::Monotonic, timebase_of(Family::Monotonic)),
+        (Family::Boottime, timebase_of(Family::Boottime)),
+    ] {
+        // Half an hour on from what the family shows lies below where the shift before it leaves
+        // the family, which nobody is shown before the commit, and above everything readers were.
+        let shown = fixture.showing(clock);
+        let mut transaction = fixture.controller.begin().unwrap();
+        transaction.shift(family, Nanos(HOUR)).unwrap();
+        transaction
+            .set_time(family, shown.saturating_add(Nanos(HOUR / 2)))
+            .unwrap();
+        transaction.commit().unwrap();
+        let after = fixture.showing(clock);
+        assert!(
+            after.0 >= shown.0 + HOUR / 2 && after.0 < shown.0 + HOUR,
+            "{family} shows {after:?}, not half an hour past {shown:?}"
+        );
+
+        // A value below what readers were shown is refused whatever the transaction did before it.
+        let mut transaction = fixture.controller.begin().unwrap();
+        transaction.shift(family, Nanos(HOUR)).unwrap();
+        transaction
+            .set_time(family, fixture.showing(clock).saturating_sub(Nanos(SECOND)))
+            .unwrap();
+        match transaction.commit() {
+            Err(Error::WouldGoBackwards(refused)) => assert_eq!(refused, family),
+            other => panic!("{family} took a value it had already shown: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_refused_operation_aborts_the_whole_transaction_with_nothing_written() {
     let _one = one_at_a_time();
     let fixture = fixture();
