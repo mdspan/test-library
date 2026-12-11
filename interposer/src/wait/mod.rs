@@ -122,9 +122,17 @@ impl Wait {
     /// The conversion the call made stands, so a rate change since then reaches neither the wait
     /// nor the remainder it reports, and a program that sleeps the remainder out waits exactly the
     /// rest of what it asked for.
+    ///
+    /// A conversion as long as a count of nanoseconds goes, which is what a frozen family owes, is
+    /// one the kernel counts down from the end of its own clock rather than from where the wait
+    /// began, so what it leaves says nothing of how far the wait got, and the whole of the fake
+    /// duration is still owed.
     fn remaining(self, genuine_left: Nanos) -> Nanos {
         if self.genuine.0 <= 0 {
             return Nanos::ZERO;
+        }
+        if self.genuine.0 == i64::MAX {
+            return self.asked;
         }
         let left = i128::from(genuine_left.0.max(0)) * i128::from(self.asked.0)
             / i128::from(self.genuine.0);
@@ -1900,6 +1908,15 @@ mod tests {
     fn a_remainder_saturates_instead_of_wrapping() {
         let frozen = converting(i64::MAX, i64::MAX);
         assert_eq!(frozen.remaining(Nanos(i64::MAX)), Nanos(i64::MAX));
+    }
+
+    #[test]
+    fn a_frozen_wait_the_kernel_counts_from_the_end_of_its_clock_owes_all_of_it() {
+        // Linux counts a wait as long as a count of nanoseconds goes down from the end of its own
+        // clock, so what it leaves falls short of that count by the time since boot.
+        let day = 86_400 * Nanos::SECOND;
+        let frozen = converting(day, i64::MAX);
+        assert_eq!(frozen.remaining(Nanos(i64::MAX - 3 * day)), Nanos(day));
     }
 
     #[test]
