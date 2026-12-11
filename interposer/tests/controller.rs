@@ -19,7 +19,7 @@
 
 mod harness;
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -410,6 +410,61 @@ fn the_tool_run_by_a_program_of_a_session_changes_and_reads_that_session() {
         (before.0..=after.0).contains(&read),
         "the tool read {read}, outside [{before:?}, {after:?}]"
     );
+}
+
+/// `--pid` of the program that started a session. The library names the session in the
+/// environment that program started with, in place of a variable only a new session reads, and
+/// FreeBSD alone hands that environment out as it is now rather than as it was received.
+#[test]
+fn the_tool_finds_a_session_by_the_pid_of_the_program_that_started_it_on_freebsd_alone() {
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = Command::new(harness::program_linked_to_library("sleeper"));
+    command
+        .arg("60000")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LIBTIMEWARP_SESSION_DIR", dir.path())
+        .env("LIBTIMEWARP_RATE", "1")
+        .stdout(Stdio::piped());
+    let mut creator = harness::Reaped(command.spawn().unwrap());
+    let mut printing = BufReader::new(creator.0.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.starts_with("sleeping=") {
+        line.clear();
+        assert!(
+            printing.read_line(&mut line).unwrap() > 0,
+            "the sleeper left before it slept"
+        );
+    }
+    let files = harness::session_files(dir.path());
+    let [path] = files.as_slice() else {
+        panic!("wanted the creator's one session file, found {files:?}");
+    };
+
+    let report = harness::Run::new(harness::tool())
+        .without_library()
+        .arg("--pid")
+        .arg(creator.0.id().to_string())
+        .arg("info")
+        .within(std::time::Duration::from_secs(60))
+        .run_unchecked();
+    if cfg!(target_os = "freebsd") {
+        assert!(report.status.success(), "{}", report.stderr);
+        assert_eq!(
+            std::fs::canonicalize(report.get("session")).unwrap(),
+            std::fs::canonicalize(path).unwrap()
+        );
+    } else {
+        assert_eq!(report.status.code(), Some(1), "{}", report.stdout);
+        assert!(
+            report
+                .stderr
+                .contains("carries no LIBTIMEWARP__SHARED_FILE"),
+            "{}",
+            report.stderr
+        );
+    }
 }
 
 /// The `tick=` lines of a run, each the wall clock, Monotonic and Boottime as the program read
