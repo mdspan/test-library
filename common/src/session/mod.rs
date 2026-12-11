@@ -633,20 +633,27 @@ pub fn check_dir(dir: &Path) -> Result<(), SessionError> {
 /// Creates the session directory if it is missing, then applies [`check_dir`].
 ///
 /// # Errors
-/// Whatever [`check_dir`] rejects, or [`SessionError::Io`] when the directory cannot be made.
+/// Whatever [`check_dir`] rejects, or [`SessionError::Io`] naming the directory when it cannot be
+/// made.
 pub fn ensure_dir(dir: &Path) -> Result<(), SessionError> {
     let c_dir = cstring(dir)?;
+    let unmade = |err: io::Error| {
+        SessionError::Io(io::Error::new(
+            err.kind(),
+            format!("cannot make the session directory {}: {err}", dir.display()),
+        ))
+    };
     // Safety: `c_dir` is a live NUL-terminated path.
     if unsafe { libc::mkdir(c_dir.as_ptr(), 0o700) } != 0 {
         let err = io::Error::last_os_error();
         if err.kind() != io::ErrorKind::AlreadyExists {
-            return Err(err.into());
+            return Err(unmade(err));
         }
     } else {
         // mkdir's mode passes through the umask, so say it again now that the directory is ours.
         // Safety: `c_dir` is a live NUL-terminated path.
         if unsafe { libc::chmod(c_dir.as_ptr(), 0o700) } != 0 {
-            return Err(io::Error::last_os_error().into());
+            return Err(unmade(io::Error::last_os_error()));
         }
     }
     check_dir(dir)

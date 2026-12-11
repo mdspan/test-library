@@ -91,6 +91,20 @@ fn the_directory_is_created_private_to_us() {
 }
 
 #[test]
+fn a_directory_that_cannot_be_made_is_named_in_the_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("missing").join("libtimewarp");
+
+    match ensure_dir(&dir) {
+        Err(SessionError::Io(err)) => {
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+            assert!(err.to_string().contains(&*dir.to_string_lossy()), "{err}");
+        }
+        other => panic!("a directory under a missing one was answered with {other:?}"),
+    }
+}
+
+#[test]
 fn a_directory_anyone_can_write_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let setup = setup_in(tmp.path());
