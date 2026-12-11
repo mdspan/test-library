@@ -179,6 +179,12 @@ With neither `LIBTIMEWARP_LOG` nor `LIBTIMEWARP_LOG_FD` set, the library
 writes nothing anywhere. [Logging and Troubleshooting](TROUBLESHOOTING.md)
 lists what it logs.
 
+The destination can be a pipe or a socket. When its reader has gone, the
+line is lost and the program runs on: the library keeps the `SIGPIPE` that
+such a write raises away from the program. The one exception is macOS, in a
+program that has started a second thread. There the signal reaches the
+program, and ends it unless the program ignores or blocks `SIGPIPE`.
+
 ## Where Sessions Live
 
 | Variable | Default | Meaning |
