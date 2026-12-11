@@ -23,7 +23,7 @@
 
 use common::platform::{clock, clock_id};
 
-use super::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
+use super::{AtomicU64, AtomicUsize, Ordering, fence};
 
 /// A slot nothing was ever put in, whose whole word is this. A lookup stops at one, because
 /// nothing past it was reached from this key.
@@ -197,8 +197,6 @@ pub(crate) struct Table<const N: usize> {
     /// ever raised, and raised before the insert publishes, so a lookup made after an insert walks
     /// at least as far as that insert went.
     pub(super) reach: AtomicUsize,
-    /// Whether an insert has once found every slot taken and left its object unrecorded.
-    pub(super) lost: AtomicBool,
 }
 
 impl<const N: usize> Table<N> {
@@ -222,7 +220,8 @@ impl<const N: usize> Table<N> {
     }
 
     /// Remembers that the object at `key` was built with `clock`, or forgets it when that is the
-    /// default an unknown object already reads.
+    /// default, which is what a deadline on an object with nothing kept is read on wherever the
+    /// deadline lies nearer it than the monotonic clock's reading.
     pub(crate) fn record(&self, key: usize, clock: libc::clockid_t) {
         if clock == clock::REALTIME {
             self.forget(key);
@@ -237,13 +236,12 @@ impl<const N: usize> Table<N> {
     /// are the wall clock and an elapsed one, and a timer, which nothing builds without asking.
     ///
     /// A key already held takes `clock` in the slot that holds it. A table with every slot taken
-    /// leaves the object unrecorded and says so in [`Table::clock_of`] from then on.
+    /// leaves the object unrecorded, so its clock is unknown.
     pub(crate) fn keep(&self, key: usize, clock: libc::clockid_t) {
         if self.settle(key, clock, None) {
             return;
         }
         let Some(own) = self.claim(key, clock) else {
-            self.lost.store(true, Ordering::Relaxed);
             return;
         };
         // Of two keeps of one key that have each claimed a slot, this makes the walk of at least
@@ -330,17 +328,6 @@ impl<const N: usize> Table<N> {
             }
         }
         None
-    }
-
-    /// The clock the object at `key` was built with: the one recorded, or the default when nothing
-    /// was and the table has never been full. `None` once it has, because an object with nothing
-    /// recorded may then be one it had no room for.
-    ///
-    /// Relaxed: an insert that found no room and the lookup of the object it was for are ordered by
-    /// the program's own synchronization.
-    pub(crate) fn clock_of(&self, key: usize) -> Option<libc::clockid_t> {
-        self.kept(key)
-            .or_else(|| (!self.lost.load(Ordering::Relaxed)).then_some(clock::REALTIME))
     }
 
     /// How many slots hold `key`, published or not.

@@ -931,6 +931,46 @@ fn a_condition_variable_given_its_clock_again_and_then_the_default_times_out_on_
     }
 }
 
+// macOS has no attribute that names a condition variable's clock.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_condition_variable_another_process_built_on_the_monotonic_clock_times_out_on_it() {
+    const ASKED_MS: i64 = 300;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    let shared = shared.to_string_lossy();
+    Run::prog("shared_cond")
+        .without_library()
+        .arg("init")
+        .arg(shared.as_ref())
+        .run();
+    // The process that waits never built the variable, so nothing of its own says which clock that
+    // is: with no setting at all, and with a clock ten times as fast.
+    for env in [&[][..], &[("LIBTIMEWARP_RATE", "10")][..]] {
+        let mut run = Run::prog("shared_cond")
+            .arg("wait")
+            .arg(shared.as_ref())
+            .arg(ASKED_MS.to_string())
+            .session_dir(dir.path())
+            .within(std::time::Duration::from_secs(30));
+        for (name, value) in env {
+            run = run.env(name, value);
+        }
+        let report = run.run();
+        assert_eq!(
+            report.get("wait.timed_out"),
+            "1",
+            "{env:?}\n{}",
+            report.stdout
+        );
+        let elapsed = report.nanos("wait.elapsed");
+        assert!(
+            (ASKED_MS * MILLI..ASKED_MS * MILLI * 20).contains(&elapsed),
+            "under {env:?} the wait ended after {elapsed} ns of the program's clock"
+        );
+    }
+}
+
 #[test]
 fn select_leaves_in_its_timeout_what_the_platform_leaves_there() {
     const BASE_MS: i64 = 30;

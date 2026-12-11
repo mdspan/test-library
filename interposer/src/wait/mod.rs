@@ -1223,7 +1223,7 @@ pub(crate) unsafe fn pthread_cond_timedwait(
     mutex: *mut libc::pthread_mutex_t,
     abstime: *const libc::timespec,
 ) -> libc::c_int {
-    // The clock the variable was built with where one could be chosen, and the wall clock where
+    // The clock the variable was built with where this process kept one, and the wall clock where
     // the platform reads every such deadline on it and has no attribute to say otherwise.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let Some(on) = cond::clock_of(cond) else {
@@ -1239,10 +1239,13 @@ pub(crate) unsafe fn pthread_cond_timedwait(
     unsafe { genuine::pthread_cond_timedwait(cond, mutex, abstime) }.unwrap_or(libc::ENOSYS)
 }
 
-/// A wait on a variable whose clock is unknown, because the table had no room to keep it.
+/// A wait on a variable whose clock is unknown, because this process kept none for it: one built on
+/// the default clock, by this process or by the static initializer, one another process built in
+/// memory the two share, or one the table had no room for.
 ///
 /// The deadline is read on whichever of [`clocks::LIKELIEST`] reads nearest it, as [`nearest`]
-/// has it. Where libc can wait on a clock it is handed, the wait is measured on that
+/// has it, which for a variable on the default clock is that clock for any deadline nearer it than
+/// half the way to the other. Where libc can wait on a clock it is handed, the wait is measured on that
 /// one, whichever the variable was built with. Elsewhere, on FreeBSD, musl and a glibc before 2.30,
 /// it is measured on the variable's own clock, which is that one for every deadline the rule reads
 /// right.

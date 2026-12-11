@@ -29,7 +29,6 @@ impl<const N: usize> Table<N> {
                 object: AtomicUsize::new(0),
             }),
             reach: AtomicUsize::new(0),
-            lost: AtomicBool::new(false),
         }
     }
 }
@@ -58,7 +57,6 @@ fn two_inserts_on_one_walk_both_land() {
 
         assert_eq!(table.kept(first), Some(clock::MONOTONIC));
         assert_eq!(table.kept(second), Some(clock::PROCESS_CPUTIME));
-        assert!(!table.lost.load(Ordering::Relaxed));
     });
 }
 
@@ -100,7 +98,6 @@ fn a_lookup_ordered_after_an_insert_walks_as_far_as_the_insert_went() {
         };
         if ready.load(Ordering::Acquire) {
             assert_eq!(table.kept(second), Some(clock::MONOTONIC));
-            assert_eq!(table.clock_of(second), Some(clock::MONOTONIC));
         }
         other.join().expect("the insert ran");
     });
@@ -121,7 +118,6 @@ fn a_forget_racing_an_insert_from_the_same_home_leaves_the_insert_found() {
 
         assert_eq!(table.kept(first), None);
         assert_eq!(table.kept(second), Some(clock::MONOTONIC));
-        assert!(!table.lost.load(Ordering::Relaxed));
     });
 }
 
@@ -227,7 +223,6 @@ fn keeps_of_two_keys_from_one_home_leave_each_held_once() {
         table.forget(second);
         assert_eq!(table.kept(second), None);
         assert_eq!(table.kept(first), Some(clock::REALTIME));
-        assert!(!table.lost.load(Ordering::Relaxed));
     });
 }
 
@@ -276,8 +271,7 @@ fn of_two_inserts_racing_for_the_last_slot_one_lands_and_the_other_reads_as_unkn
             (None, Some(clock::PROCESS_CPUTIME)) => (second, first),
             other => panic!("the one slot holds {other:?}"),
         };
-        assert!(table.lost.load(Ordering::Relaxed));
-        assert!(table.clock_of(landed).is_some());
-        assert_eq!(table.clock_of(left_out), None);
+        assert!(table.kept(landed).is_some());
+        assert_eq!(table.kept(left_out), None);
     });
 }

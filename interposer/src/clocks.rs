@@ -7,14 +7,14 @@
 //!
 //! A table is static in the caller, because a wait or an arm may be reached from anywhere the
 //! program can call one, and nothing here may allocate. [`table`] has the slots and the walk. A
-//! condition variable built with `CLOCK_REALTIME` is not kept: that is the default, it is what a
-//! variable nobody named reads, so keeping those would be keeping the answer we already give.
+//! condition variable built with `CLOCK_REALTIME` is not kept: that is the default, and a variable
+//! nothing was kept for has its deadline read on whichever of [`LIKELIEST`] reads nearer it, which
+//! for one on the default clock is that clock.
 //!
 //! macOS reaches for the same slots for something else: a Mach clock port is a name the kernel
 //! hands out and `clock_get_time` reads, so the clock it stands for is learned at
 //! `host_get_clock_service` and looked up again at the read. A port that named neither Mach clock
-//! has no answer of ours at all rather than the default one, which is what [`Table::kept`] is for
-//! beside [`Table::clock_of`].
+//! has no answer of ours at all, which is what [`Table::kept`] answers for it.
 
 // The condition variables and the timers are Linux's and FreeBSD's, and the clock ports are
 // macOS's, so no one platform reaches for the whole of this.
@@ -32,7 +32,7 @@ mod table;
 #[cfg(all(test, loom))]
 mod interleavings;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 
 use common::platform::clock;
 use table::{EMPTY, Slot};
@@ -46,9 +46,9 @@ pub(crate) const LIKELIEST: [libc::clockid_t; 2] = [clock::REALTIME, clock::MONO
 /// How many objects one table holds at once: 64 KiB of zeroes per table, which the system pages in
 /// only as slots are used.
 ///
-/// A table with every slot taken leaves a later object unrecorded, and from then on a lookup that
-/// finds nothing answers that the clock is unknown rather than the default. Such an object's
-/// absolute deadline is read on whichever of [`LIKELIEST`] reads nearer it: its own clock where it
+/// A table with every slot taken leaves a later object unrecorded, and its clock unknown, as the
+/// clock of an object nothing recorded is. Such an object's absolute deadline is read on whichever
+/// of [`LIKELIEST`] reads nearer it: its own clock where it
 /// is one of the two and the deadline lies less than half the way to the other's reading, and
 /// otherwise the nearer of the two, which puts a `CLOCK_BOOTTIME` deadline off by the time the
 /// machine has spent suspended. A relative arm or a query of such a timer runs on genuine time. A
@@ -72,7 +72,6 @@ impl<const N: usize> table::Table<N> {
         Self {
             slots: [const { Slot::new() }; N],
             reach: AtomicUsize::new(0),
-            lost: AtomicBool::new(false),
         }
     }
 }
@@ -106,9 +105,9 @@ mod tests {
     }
 
     #[test]
-    fn an_object_nobody_named_reads_the_default() {
+    fn an_object_nobody_named_has_no_clock_kept() {
         let table = Table::new();
-        assert_eq!(table.clock_of(key(1)), Some(clock::REALTIME));
+        assert_eq!(table.kept(key(1)), None);
     }
 
     #[test]
@@ -118,7 +117,7 @@ mod tests {
         let table = Table::new();
         for key in [0, 1, usize::MAX, usize::MAX - 1] {
             table.record(key, clock::MONOTONIC);
-            assert_eq!(table.clock_of(key), Some(clock::MONOTONIC), "{key}");
+            assert_eq!(table.kept(key), Some(clock::MONOTONIC), "{key}");
         }
     }
 
@@ -126,21 +125,21 @@ mod tests {
     fn an_object_with_a_clock_of_its_own_keeps_it_until_it_is_forgotten() {
         let table = Table::new();
         table.record(key(2), clock::MONOTONIC);
-        assert_eq!(table.clock_of(key(2)), Some(clock::MONOTONIC));
+        assert_eq!(table.kept(key(2)), Some(clock::MONOTONIC));
         table.forget(key(2));
-        assert_eq!(table.clock_of(key(2)), Some(clock::REALTIME));
+        assert_eq!(table.kept(key(2)), None);
     }
 
     #[test]
     fn recording_the_default_forgets_the_clock() {
         let table = Table::new();
         table.record(key(3), boottime());
-        assert_eq!(table.clock_of(key(3)), Some(boottime()));
+        assert_eq!(table.kept(key(3)), Some(boottime()));
         table.record(key(3), clock::REALTIME);
-        assert_eq!(table.clock_of(key(3)), Some(clock::REALTIME));
+        assert_eq!(table.kept(key(3)), None);
         // And recording it afresh puts it back, which is what a descriptor reused is.
         table.record(key(3), clock::MONOTONIC);
-        assert_eq!(table.clock_of(key(3)), Some(clock::MONOTONIC));
+        assert_eq!(table.kept(key(3)), Some(clock::MONOTONIC));
     }
 
     #[test]
@@ -152,20 +151,20 @@ mod tests {
         };
         table.record(first, clock::MONOTONIC);
         table.record(second, boottime());
-        assert_eq!(table.clock_of(first), Some(clock::MONOTONIC));
-        assert_eq!(table.clock_of(second), Some(boottime()));
+        assert_eq!(table.kept(first), Some(clock::MONOTONIC));
+        assert_eq!(table.kept(second), Some(boottime()));
 
         table.forget(first);
-        assert_eq!(table.clock_of(first), Some(clock::REALTIME));
+        assert_eq!(table.kept(first), None);
         assert_eq!(
-            table.clock_of(second),
+            table.kept(second),
             Some(boottime()),
             "the walk stopped at the forgotten slot"
         );
 
         table.record(first, clock::MONOTONIC);
-        assert_eq!(table.clock_of(first), Some(clock::MONOTONIC));
-        assert_eq!(table.clock_of(second), Some(boottime()));
+        assert_eq!(table.kept(first), Some(clock::MONOTONIC));
+        assert_eq!(table.kept(second), Some(boottime()));
     }
 
     #[test]
@@ -180,11 +179,11 @@ mod tests {
         table.record(first, clock::REALTIME);
         table.record(second, clock::MONOTONIC);
         assert_eq!(table.holders(second), 1);
-        assert_eq!(table.clock_of(second), Some(clock::MONOTONIC));
+        assert_eq!(table.kept(second), Some(clock::MONOTONIC));
         table.record(second, clock::REALTIME);
         assert_eq!(table.holders(second), 0);
-        assert_eq!(table.clock_of(second), Some(clock::REALTIME));
-        assert_eq!(table.clock_of(first), Some(clock::REALTIME));
+        assert_eq!(table.kept(second), None);
+        assert_eq!(table.kept(first), None);
     }
 
     #[test]
@@ -218,9 +217,6 @@ mod tests {
         assert_eq!(table.kept(key(6)), Some(clock::REALTIME));
         assert_eq!(table.kept(key(7)), Some(clock::MONOTONIC));
         assert_eq!(table.kept(key(8)), None);
-        // And the default answer is still the default for whoever wants one.
-        assert_eq!(table.clock_of(key(8)), Some(clock::REALTIME));
-        assert_eq!(table.clock_of(key(7)), Some(clock::MONOTONIC));
     }
 
     #[test]
@@ -237,7 +233,6 @@ mod tests {
         }
         assert_eq!(table.reach.load(Ordering::Relaxed), 16);
         assert_eq!(table.kept(crowd[16]), None);
-        assert!(table.lost.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -271,23 +266,23 @@ mod tests {
         // asked for or none at all, never somebody else's and never the default.
         let mut recorded = 0;
         for &key in &planted {
-            match table.clock_of(key) {
+            match table.kept(key) {
                 Some(clock::MONOTONIC) => recorded += 1,
                 None => {}
                 other => panic!("{key:x} reads {other:?}, which is nobody's"),
             }
         }
         assert_eq!(recorded, 16);
-        // A variable built with the default clock reaches no slot, so once the table has been full
-        // it is as unknown as the ones left out, and stays so after room is made.
-        assert_eq!(table.clock_of(key(1_000)), None);
+        // A variable built with the default clock reaches no slot, so its clock is as unknown as
+        // the ones left out, and an object with a clock of its own lands once room is made.
+        assert_eq!(table.kept(key(1_000)), None);
         for &key in &planted {
             table.forget(key);
         }
         table.record(key(1_001), clock::REALTIME);
-        assert_eq!(table.clock_of(key(1_001)), None);
+        assert_eq!(table.kept(key(1_001)), None);
         table.record(key(1_002), clock::MONOTONIC);
-        assert_eq!(table.clock_of(key(1_002)), Some(clock::MONOTONIC));
+        assert_eq!(table.kept(key(1_002)), Some(clock::MONOTONIC));
     }
 
     #[test]
@@ -299,7 +294,6 @@ mod tests {
         }
         table.forget(crowd[2]);
         table.keep(crowd[4], boottime());
-        assert!(!table.lost.load(Ordering::Relaxed));
         assert_eq!(table.kept(crowd[4]), Some(boottime()));
         assert_eq!(table.kept(crowd[2]), None);
         assert_eq!(table.kept(crowd[3]), Some(clock::MONOTONIC));

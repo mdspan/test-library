@@ -6,9 +6,9 @@
 //!
 //! [`crate::clocks`] holds the table and the rule that a variable built with `CLOCK_REALTIME` is
 //! one we need not keep: that is the default, and it is what a variable built from
-//! `PTHREAD_COND_INITIALIZER` has without ever reaching `pthread_cond_init`. So once the table has
-//! been too full to keep a variable, one with nothing kept could be either, and its clock is
-//! unknown.
+//! `PTHREAD_COND_INITIALIZER` has without ever reaching `pthread_cond_init`. A variable with
+//! nothing kept may also be one another process built, in memory the two share, on any clock it
+//! liked, or one the table had no room for, so its clock is unknown.
 
 use crate::clocks::Table;
 
@@ -31,10 +31,10 @@ pub(crate) fn forget(cond: *const libc::pthread_cond_t) {
     TABLE.forget(key_of(cond));
 }
 
-/// The clock `cond` reads its deadlines on: the one it was built with, `CLOCK_REALTIME` where
-/// nothing was kept and the table has always had room, and `None` once it has not.
+/// The clock `cond` reads its deadlines on, where this process built it on one other than the
+/// default, and `None` where nothing was kept, which leaves its clock unknown.
 pub(crate) fn clock_of(cond: *const libc::pthread_cond_t) -> Option<libc::clockid_t> {
-    TABLE.clock_of(key_of(cond))
+    TABLE.kept(key_of(cond))
 }
 
 #[cfg(test)]
@@ -59,9 +59,9 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_nobody_named_reads_the_default() {
-        assert_eq!(clock_of(cond(1)), Some(clock::REALTIME));
-        assert_eq!(clock_of(std::ptr::null()), Some(clock::REALTIME));
+    fn a_variable_nobody_named_has_no_clock_kept() {
+        assert_eq!(clock_of(cond(1)), None);
+        assert_eq!(clock_of(std::ptr::null()), None);
     }
 
     #[test]
@@ -69,7 +69,7 @@ mod tests {
         remember(cond(2), clock::MONOTONIC);
         assert_eq!(clock_of(cond(2)), Some(clock::MONOTONIC));
         forget(cond(2));
-        assert_eq!(clock_of(cond(2)), Some(clock::REALTIME));
+        assert_eq!(clock_of(cond(2)), None);
     }
 
     #[test]
@@ -77,6 +77,6 @@ mod tests {
         remember(cond(3), boottime());
         assert_eq!(clock_of(cond(3)), Some(boottime()));
         remember(cond(3), clock::REALTIME);
-        assert_eq!(clock_of(cond(3)), Some(clock::REALTIME));
+        assert_eq!(clock_of(cond(3)), None);
     }
 }
