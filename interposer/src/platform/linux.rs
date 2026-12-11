@@ -41,7 +41,7 @@ pub(super) unsafe extern "C" fn gettimeofday(
 /// # Safety
 /// Called by the program with libc's contract for this function.
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn time(t: *mut libc::time_t) -> libc::time_t {
+pub(super) unsafe extern "C" fn time(t: *mut crate::TimeT) -> crate::TimeT {
     // Safety: the caller is the program, calling under libc's contract.
     unsafe { interpose::time(t) }
 }

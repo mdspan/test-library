@@ -95,11 +95,11 @@ const STAMPS: usize = 3;
 /// rewrite where they lie.
 trait Stamped {
     /// Every timestamp in the buffer, as the `(seconds, nanoseconds)` pair each is spelled in.
-    fn stamps(&mut self) -> [(&mut libc::time_t, &mut i64); STAMPS];
+    fn stamps(&mut self) -> [(&mut crate::TimeT, &mut i64); STAMPS];
 }
 
 impl Stamped for libc::stat {
-    fn stamps(&mut self) -> [(&mut libc::time_t, &mut i64); STAMPS] {
+    fn stamps(&mut self) -> [(&mut crate::TimeT, &mut i64); STAMPS] {
         [
             (&mut self.st_atime, &mut self.st_atime_nsec),
             (&mut self.st_mtime, &mut self.st_mtime_nsec),
@@ -113,7 +113,7 @@ impl Stamped for libc::stat {
 // musl spells `stat64` as another name for `stat`, so there the impl above is already this one.
 #[cfg(all(target_os = "linux", not(target_env = "musl")))]
 impl Stamped for libc::stat64 {
-    fn stamps(&mut self) -> [(&mut libc::time_t, &mut i64); STAMPS] {
+    fn stamps(&mut self) -> [(&mut crate::TimeT, &mut i64); STAMPS] {
         [
             (&mut self.st_atime, &mut self.st_atime_nsec),
             (&mut self.st_mtime, &mut self.st_mtime_nsec),
@@ -137,13 +137,13 @@ fn instant(seconds: i64, nanos: i64) -> Option<Nanos> {
 /// filesystem does not keep: on FreeBSD, the last of the four, at one second before 1970 to the
 /// nanosecond. It names no instant, so it stands as the kernel wrote it.
 #[cfg(target_os = "freebsd")]
-const fn no_birth_time(place: usize, seconds: libc::time_t, nanos: i64) -> bool {
+const fn no_birth_time(place: usize, seconds: crate::TimeT, nanos: i64) -> bool {
     place == STAMPS - 1 && seconds == -1 && nanos == 0
 }
 
 /// The same where the kernel has no such word, and every timestamp is one.
 #[cfg(not(target_os = "freebsd"))]
-const fn no_birth_time(_place: usize, _seconds: libc::time_t, _nanos: i64) -> bool {
+const fn no_birth_time(_place: usize, _seconds: crate::TimeT, _nanos: i64) -> bool {
     false
 }
 

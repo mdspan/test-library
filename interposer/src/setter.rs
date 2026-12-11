@@ -412,14 +412,14 @@ fn duration_of(delta: &libc::timeval) -> Option<Nanos> {
 /// The instant a set of the wall clock names with `seconds` and `nanos`, or `None` when the kernel
 /// would refuse the pair: one [`whole`] refuses, or a second at or past the last the platform lets
 /// the wall clock be set to.
-fn settable(seconds: libc::time_t, nanos: i64) -> Option<Nanos> {
+fn settable(seconds: crate::TimeT, nanos: i64) -> Option<Nanos> {
     whole(seconds, nanos).filter(|_| seconds < platform::SET_SECONDS_CEILING)
 }
 
 /// The instant `seconds` and `nanos` name together, or `None` when the kernel would refuse the
 /// pair: a date before 1970, a fraction that is not inside a second, or a value past the range an
 /// instant holds.
-fn whole(seconds: libc::time_t, nanos: i64) -> Option<Nanos> {
+fn whole(seconds: crate::TimeT, nanos: i64) -> Option<Nanos> {
     if !(0..Nanos::SECOND).contains(&nanos) || !(0..SECONDS_CEILING).contains(&seconds) {
         return None;
     }
@@ -436,7 +436,7 @@ mod tests {
         libc::timeval {
             tv_sec: seconds,
             // `suseconds_t` is 32 bits on macOS, and every value tested here fits it.
-            tv_usec: libc::suseconds_t::try_from(micros).unwrap_or_default(),
+            tv_usec: crate::SusecondsT::try_from(micros).unwrap_or_default(),
         }
     }
 

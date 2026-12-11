@@ -247,7 +247,7 @@ unsafe fn timezone(tz: *mut libc::c_void) -> libc::c_int {
 /// # Safety
 /// `t` must be null or valid for writes of a `time_t`.
 #[inline]
-pub(crate) unsafe fn time(t: *mut libc::time_t) -> libc::time_t {
+pub(crate) unsafe fn time(t: *mut crate::TimeT) -> crate::TimeT {
     let Some(now) = reading_or_errno(Func::Time, clock::REALTIME) else {
         return -1;
     };
@@ -266,7 +266,7 @@ pub(crate) unsafe fn time(t: *mut libc::time_t) -> libc::time_t {
 #[repr(C)]
 pub(crate) struct Timeb {
     /// Whole seconds of the wall clock.
-    time: libc::time_t,
+    time: crate::TimeT,
     /// Milliseconds past that second.
     millitm: libc::c_ushort,
     /// Minutes west of UTC, which the kernel does not keep. Zero, as libc left it.

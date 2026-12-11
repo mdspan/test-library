@@ -111,7 +111,7 @@ fn exports(genuine: usize) -> Vec<Export> {
         entries::clock_gettime;
     let gettimeofday: unsafe extern "C" fn(*mut libc::timeval, *mut libc::c_void) -> libc::c_long =
         entries::gettimeofday;
-    let time: unsafe extern "C" fn(*mut libc::time_t) -> libc::time_t = entries::time;
+    let time: unsafe extern "C" fn(*mut crate::TimeT) -> crate::TimeT = entries::time;
 
     let mut exports = vec![
         Export {

@@ -346,7 +346,7 @@ replacements! {
 
     /// The wall clock in whole seconds.
     replaces libc::time;
-    fn libtimewarp_time(t: *mut libc::time_t) -> libc::time_t {
+    fn libtimewarp_time(t: *mut crate::TimeT) -> crate::TimeT {
         // Safety: the caller is the program, calling under libc's contract.
         unsafe { interpose::time(t) }
     }

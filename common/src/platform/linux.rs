@@ -725,6 +725,13 @@ pub const SET_SECONDS_CEILING: i64 = i64::MAX / 1_000_000_000 - 30 * 365 * 24 * 
 /// glibc has since 2.31, with `EINVAL` and before it calls the kernel, which takes the pair. musl
 /// drops the timezone and sets the time.
 #[must_use]
+#[cfg_attr(
+    not(target_env = "gnu"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only glibc's answer depends on the release running, which it asks of glibc"
+    )
+)]
 pub fn settimeofday_takes_one() -> bool {
     #[cfg(target_env = "gnu")]
     {

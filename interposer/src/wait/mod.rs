@@ -60,7 +60,7 @@ const NANOS_PER_MILLI: i64 = 1_000_000;
 pub(crate) const NANOS_PER_MICRO: i64 = 1_000;
 
 /// The first microsecond a `timeval`'s fraction may not name, in the width the field has.
-pub(crate) const MICROS_PER_SECOND: libc::suseconds_t = 1_000_000;
+pub(crate) const MICROS_PER_SECOND: crate::SusecondsT = 1_000_000;
 
 /// The most whole seconds the kernel takes in one call's relative timeout, or in one field of a
 /// timer, before it refuses the call with `EINVAL`, or `None` for a call that takes any duration
@@ -71,7 +71,7 @@ pub(crate) const MICROS_PER_SECOND: libc::suseconds_t = 1_000_000;
 /// longest the call can name, so the call blocks or arms rather than failing. A timeout the program
 /// itself wrote past the limit passes through as written, for the kernel to refuse as it would
 /// without us.
-pub(crate) type Longest = Option<libc::time_t>;
+pub(crate) type Longest = Option<crate::TimeT>;
 
 /// `select`'s: XNU passes the timeout through `itimerfix`, which refuses more than 10^8 seconds.
 const SELECT_LONGEST: Longest = if cfg!(target_os = "macos") {
@@ -83,13 +83,13 @@ const SELECT_LONGEST: Longest = if cfg!(target_os = "macos") {
 /// `pselect`'s, `kevent`'s and `kevent64`'s: XNU passes the timeout through `timespec_is_valid`,
 /// which refuses more than `INT32_MAX` seconds.
 const TIMESPEC_LONGEST: Longest = if cfg!(target_os = "macos") {
-    Some(i32::MAX as libc::time_t)
+    Some(i32::MAX as crate::TimeT)
 } else {
     None
 };
 
 /// Whether the kernel takes `secs` whole seconds as a timeout or timer field under `longest`.
-pub(crate) const fn takes(longest: Longest, secs: libc::time_t) -> bool {
+pub(crate) const fn takes(longest: Longest, secs: crate::TimeT) -> bool {
     match longest {
         Some(most) => secs <= most,
         None => true,
@@ -1868,8 +1868,8 @@ mod tests {
     /// `kern_setitimer`.
     const LIMITS: [Longest; 3] = [
         Some(100_000_000),
-        Some(i32::MAX as libc::time_t),
-        Some(i32::MAX as libc::time_t / 2),
+        Some(i32::MAX as crate::TimeT),
+        Some(i32::MAX as crate::TimeT / 2),
     ];
 
     #[test]
@@ -1898,9 +1898,9 @@ mod tests {
             assert!(takes(longest, 0));
             assert!(takes(longest, most));
             assert!(!takes(longest, most + 1));
-            assert!(!takes(longest, libc::time_t::MAX));
+            assert!(!takes(longest, crate::TimeT::MAX));
         }
-        assert!(takes(None, libc::time_t::MAX));
+        assert!(takes(None, crate::TimeT::MAX));
     }
 
     #[test]

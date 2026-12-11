@@ -66,6 +66,30 @@ use common::session::{self, SessionError, Setup, naming};
 /// What a process that fails closed exits with: the `EX_CONFIG` of `sysexits.h`.
 const EX_CONFIG: libc::c_int = 78;
 
+/// `time_t`, 64 bits on every target the library builds for.
+///
+/// The `libc` crate marks the name deprecated on musl, ahead of widening it on musl's 32-bit
+/// targets, so this alias is the one place that names it.
+#[cfg_attr(
+    target_env = "musl",
+    expect(
+        deprecated,
+        reason = "64 bits already on the musl targets this library builds for"
+    )
+)]
+pub(crate) type TimeT = libc::time_t;
+
+/// `suseconds_t`, the microseconds of a `timeval`: 32 bits on macOS and 64 elsewhere. Named here
+/// alone, for the reason [`TimeT`] is.
+#[cfg_attr(
+    target_env = "musl",
+    expect(
+        deprecated,
+        reason = "64 bits already on the musl targets this library builds for"
+    )
+)]
+pub(crate) type SusecondsT = libc::suseconds_t;
+
 /// The genuine reading of `clock`, for a hook loaded into a faked process.
 ///
 /// Everything else in this library that names a clock is faked, so this is the only way back to

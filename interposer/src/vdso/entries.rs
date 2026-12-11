@@ -89,7 +89,7 @@ pub(super) unsafe extern "C" fn gettimeofday(
 /// # Safety
 /// Called by the target under the contract the kernel's vDSO gives this function: `t` null or
 /// valid for writes of a `time_t`.
-pub(super) unsafe extern "C" fn time(t: *mut libc::time_t) -> libc::time_t {
+pub(super) unsafe extern "C" fn time(t: *mut crate::TimeT) -> crate::TimeT {
     let seconds = if let Some(now) = faked(Func::Time, clock::REALTIME) {
         now.seconds()
     } else {
