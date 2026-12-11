@@ -104,7 +104,7 @@ fn assert_close(what: &str, value: i64, wanted: i64, percent: i64, floor: i64) {
 }
 
 #[test]
-fn gettimeofday_leaves_in_the_timezone_what_the_platform_leaves_there() {
+fn the_obsolete_zone_fields_hold_what_the_platform_leaves_there() {
     let dir = tempfile::tempdir().unwrap();
     // A zone five hours west of Greenwich the whole year round, named by rule so that no zone file
     // has to be there to read: what libSystem answers the argument from.
@@ -127,6 +127,12 @@ fn gettimeofday_leaves_in_the_timezone_what_the_platform_leaves_there() {
     // The same call by number is the kernel's to answer, which writes its own timezone.
     if genuine.nanos("sys.available") == 1 {
         for key in ["sys.rc", "sys.minuteswest", "sys.dsttime"] {
+            assert_eq!(faked.get(key), genuine.get(key), "{key}");
+        }
+    }
+    // `ftime` writes both fields: glibc and musl zero, libSystem the local zone.
+    if genuine.nanos("ftime.available") == 1 {
+        for key in ["ftime.rc", "ftime.timezone", "ftime.dstflag"] {
             assert_eq!(faked.get(key), genuine.get(key), "{key}");
         }
     }

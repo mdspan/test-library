@@ -1,4 +1,5 @@
-/* What `gettimeofday` leaves in the obsolete timezone a program hands it. The two fields start out
+/* What `gettimeofday` leaves in the obsolete timezone a program hands it, and what `ftime` writes in
+   its own two zone fields where there is an `ftime`, reported under `ftime.`. The fields start out
    holding values no zone has, so a call that leaves them alone shows as one.
 
    Preloaded rather than linked against the library, so the same program runs without it.
@@ -13,6 +14,20 @@
 #ifdef __linux__
 #include <sys/syscall.h>
 #include <unistd.h>
+
+/* glibc dropped <sys/timeb.h> at 2.33 and kept the symbol, so the shape is declared here. */
+struct timeb {
+    time_t time;
+    unsigned short millitm;
+    short timezone;
+    short dstflag;
+};
+
+extern int ftime(struct timeb *tp);
+#endif
+#ifdef __APPLE__
+/* macOS keeps both the header and the function, obsolete as they are. */
+#include <sys/timeb.h>
 #endif
 
 int main(void) {
@@ -33,6 +48,19 @@ int main(void) {
     printf("sys.dsttime=%d\n", tz.tz_dsttime);
 #else
     printf("sys.available=0\n");
+#endif
+#if defined(__linux__) || defined(__APPLE__)
+    {
+        struct timeb tb;
+        tb.timezone = 12345;
+        tb.dstflag = 678;
+        printf("ftime.available=1\n");
+        printf("ftime.rc=%d\n", ftime(&tb));
+        printf("ftime.timezone=%d\n", tb.timezone);
+        printf("ftime.dstflag=%d\n", tb.dstflag);
+    }
+#else
+    printf("ftime.available=0\n");
 #endif
     return 0;
 }

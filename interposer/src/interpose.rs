@@ -269,9 +269,10 @@ pub(crate) struct Timeb {
     time: crate::TimeT,
     /// Milliseconds past that second.
     millitm: libc::c_ushort,
-    /// Minutes west of UTC, which the kernel does not keep. Zero, as libc left it.
+    /// Minutes west of UTC: zero from glibc and musl, and from libSystem the local zone's, which
+    /// its `gettimeofday` works out.
     timezone: libc::c_short,
-    /// Whether daylight saving applies, zero for the same reason.
+    /// Whether daylight saving applies, from the same place.
     dstflag: libc::c_short,
 }
 
@@ -294,13 +295,19 @@ pub(crate) unsafe fn ftime(tp: *mut Timeb) -> libc::c_int {
         return -1;
     };
     let millis = now.0.rem_euclid(Nanos::SECOND) / 1_000_000;
+    let mut zone: [libc::c_int; 2] = [0, 0];
+    // Safety: `zone` is a live buffer of the two `int`s a `timezone` holds.
+    if cfg!(target_os = "macos") && unsafe { timezone(zone.as_mut_ptr().cast()) } != 0 {
+        return -1;
+    }
+    let [minutes_west, daylight] = zone.map(|field| libc::c_short::try_from(field).unwrap_or(0));
     // Safety: `tp` is non-null, so the caller's guarantee makes it valid for this write.
     unsafe {
         *tp = Timeb {
             time: now.seconds(),
             millitm: libc::c_ushort::try_from(millis).unwrap_or(0),
-            timezone: 0,
-            dstflag: 0,
+            timezone: minutes_west,
+            dstflag: daylight,
         }
     };
     0
