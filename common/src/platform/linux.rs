@@ -772,6 +772,31 @@ pub fn close_quietly(fd: libc::c_int) {
     let _closed = unsafe { raw_syscall(libc::SYS_close, [libc::c_long::from(fd), 0, 0, 0, 0, 0]) };
 }
 
+/// What the kernel says of the file `fd` is open on, in the shape `fstat(2)` fills.
+///
+/// Asked of the kernel by number, so the answer is the file's own and passes through no session
+/// and no hook: by name, `fstat` inside the interposer is the interposer's own export.
+///
+/// # Errors
+/// What the kernel refused the call with.
+pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
+    // Safety: `stat` is a plain-old-data struct, so an all-zero value is a valid one.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // Safety: `st` is a live `stat`, which libc lays out as the kernel fills it on both
+    // architectures, and the kernel writes no more.
+    let answered = unsafe {
+        raw_syscall(
+            libc::SYS_fstat,
+            [libc::c_long::from(fd), as_arg(&raw mut st), 0, 0, 0, 0],
+        )
+    };
+    if answered != 0 {
+        let refusal = libc::c_int::try_from(-answered).unwrap_or(libc::EINVAL);
+        return Err(io::Error::from_raw_os_error(refusal));
+    }
+    Ok(st)
+}
+
 /// Reads from `fd` into `buf` in one call, retried only when a signal cut it off before anything
 /// came: how many bytes the kernel wrote there, or `None` when it refused the read.
 ///

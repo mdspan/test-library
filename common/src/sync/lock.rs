@@ -392,12 +392,7 @@ fn open_for_writing(path: &Path) -> io::Result<libc::c_int> {
 /// The lock file's half of the session's security checks: a regular file belonging to us. Gives
 /// back the file's permission bits.
 fn ours(fd: libc::c_int) -> io::Result<libc::mode_t> {
-    // Safety: `stat` is a plain-old-data struct, so an all-zero value is a valid one.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // Safety: `fd` is open and `st` is a live `stat`.
-    if unsafe { libc::fstat(fd, &raw mut st) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let st = platform::status_quietly(fd)?;
     if st.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(io::Error::other("the lock file is not a regular file"));
     }

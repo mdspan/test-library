@@ -26,6 +26,7 @@
 //! | `drop_write_lock` | Gives up the write lock the description behind a descriptor owns, whichever descriptors still name that description. libc's convention. |
 //! | `probe_write_lock` | Asks the kernel whether the write lock is held, taking nothing. |
 //! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. On Linux the system calls themselves, which touch no thread-local storage, since a reader there can be a Go thread inside a synthetic vDSO entry; libc elsewhere. |
+//! | `status_quietly` | What `fstat(2)` says of a descriptor, for a look at a file of the library's own, which is no read of a file's dates by the program. `fstat` by name is the interposer's own export on Linux and FreeBSD, so this is the system call there, and libSystem's function on macOS, where the library's own imports are the genuine ones. |
 //! | `random_bytes` | Fills a buffer with randomness, for the session name. |
 //!
 //! [`genuine_symbol`] is the way back to a genuine function on Linux and FreeBSD, where the
@@ -397,6 +398,31 @@ mod tests {
         }
         // Cpu tracks passage through each clock's own reading, so it has none.
         assert_eq!(default_timebase(Family::Cpu), None);
+    }
+
+    #[test]
+    fn the_status_of_a_file_is_what_libc_reads_of_it() {
+        use std::os::fd::AsRawFd;
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(12_345).unwrap();
+        let ours = status_quietly(file.as_raw_fd()).expect("the file is open");
+        // Safety: `stat` is plain data.
+        let mut libcs: libc::stat = unsafe { std::mem::zeroed() };
+        // Safety: the descriptor is open and `libcs` is a live `stat`.
+        assert_eq!(unsafe { libc::fstat(file.as_raw_fd(), &raw mut libcs) }, 0);
+        assert_eq!(ours.st_size, 12_345);
+        assert_eq!(
+            (ours.st_dev, ours.st_ino, ours.st_mode, ours.st_nlink),
+            (libcs.st_dev, libcs.st_ino, libcs.st_mode, libcs.st_nlink),
+        );
+        assert_eq!(
+            (ours.st_uid, ours.st_gid, ours.st_size, ours.st_mtime),
+            (libcs.st_uid, libcs.st_gid, libcs.st_size, libcs.st_mtime),
+        );
+
+        let refused = status_quietly(-1).expect_err("no file is open on -1");
+        assert_eq!(refused.raw_os_error(), Some(libc::EBADF));
     }
 
     #[test]

@@ -260,6 +260,8 @@ mod sys {
     pub(super) const CLOCK_GETTIME: i64 = 232;
     /// `clock_settime(2)`.
     pub(super) const CLOCK_SETTIME: i64 = 233;
+    /// `fstat(2)`, as it has been since the inode number grew to 64 bits in 12.0.
+    pub(super) const FSTAT: i64 = 551;
 }
 
 /// A pointer as a system call argument. `*mut` coerces, so one spelling serves both directions.
@@ -671,6 +673,33 @@ pub fn close_quietly(fd: libc::c_int) {
     // Safety: closing a number reads and writes no memory of ours.
     unsafe { libc::close(fd) };
 }
+
+/// What the kernel says of the file `fd` is open on, in the shape `fstat(2)` fills.
+///
+/// Asked of the kernel by number, so the answer is the file's own and passes through no session
+/// and no hook: by name, `fstat` inside the interposer is the interposer's own export.
+///
+/// # Errors
+/// What the kernel refused the call with.
+pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
+    // Safety: `stat` is a plain-old-data struct, so an all-zero value is a valid one.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // Safety: `st` is a live `stat` of the size this call fills, and the kernel writes no more.
+    let answered = unsafe {
+        raw_syscall(
+            sys::FSTAT,
+            [libc::c_long::from(fd), as_arg(&raw mut st), 0, 0, 0, 0],
+        )
+    };
+    if answered.refused {
+        let refusal = libc::c_int::try_from(answered.value).unwrap_or(libc::EINVAL);
+        return Err(io::Error::from_raw_os_error(refusal));
+    }
+    Ok(st)
+}
+
+/// The `stat` [`sys::FSTAT`] fills is the one of 12.0 and later, which is the one libc must spell.
+const _: () = assert!(size_of::<libc::stat>() == 224);
 
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {

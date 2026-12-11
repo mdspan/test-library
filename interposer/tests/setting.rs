@@ -1101,6 +1101,17 @@ fn a_declined_setter_goes_to_the_keeper_and_never_to_the_genuine_function() {
         let entry = entry_for(&seen, func, clock::REALTIME);
         assert_eq!(entry[1], i64::from(Kind::InstantToGenuine as u32));
     }
+    // And no `fstat`, which nothing here calls: the look the keeper takes at its lock file on the
+    // way to a set is the library's own, and no read of a file's dates by the program. Only a
+    // target that may set the clock gets as far as the lock, and on macOS the program's `printf`
+    // has libSystem ask about its output through an `fstat` a hook can hear of.
+    if target.privileged && !cfg!(target_os = "macos") {
+        let fstats = logged(&session, DECLINED_ENTRY)
+            .iter()
+            .filter(|entry| entry.first() == Some(&i64::from(Func::Fstat as u32)))
+            .count();
+        assert_eq!(fstats, 0, "the hook was handed the dates of a file");
+    }
 
     // And the keeper answered them, never the genuine function: the machine's own clock is where
     // it was, and a process that may set the clock moved the session instead.

@@ -417,6 +417,23 @@ pub fn close_quietly(fd: libc::c_int) {
     unsafe { libc::close(fd) };
 }
 
+/// What the kernel says of the file `fd` is open on, in the shape `fstat(2)` fills.
+///
+/// libSystem's `fstat` is the genuine one here: dyld binds this library's own imports past the
+/// interpose table, so the answer passes through no session and no hook.
+///
+/// # Errors
+/// What the kernel refused the call with.
+pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
+    // Safety: `stat` is a plain-old-data struct, so an all-zero value is a valid one.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // Safety: `st` is a live `stat`, which is all the call writes.
+    if unsafe { libc::fstat(fd, &raw mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(st)
+}
+
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     loop {
