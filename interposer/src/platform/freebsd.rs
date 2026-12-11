@@ -17,7 +17,7 @@
 //! through internal names no loader can reach, which is why the Linux arm defines them itself.
 //!
 //! Five names are defined under a symbol version: `stat`, `fstat`, `lstat`, `fstatat` and
-//! `kevent`, which this libc keeps in two shapes; [`versioned`] has the reason.
+//! `kevent`, which this libc keeps in two shapes; `versioned!` has the reason.
 //!
 //! A Go runtime that skips libc is caught by [`crate::go_shim`] and [`crate::go_locate`].
 

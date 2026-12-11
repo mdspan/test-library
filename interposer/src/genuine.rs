@@ -7,7 +7,7 @@
 //! we export ourselves on Linux and FreeBSD, which is why calling it directly there would come
 //! straight back to us.
 //!
-//! Adding a function is one entry in [`genuine!`]: the slot, the lookup, and the wrapper all come
+//! Adding a function is one entry in `genuine!`: the slot, the lookup, and the wrapper all come
 //! from there, and `prime` finds it with the rest at load.
 //!
 //! The file timestamps come by name too. `stat` has no one system call across the architectures

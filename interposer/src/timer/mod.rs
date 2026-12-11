@@ -9,7 +9,7 @@
 //!
 //! Which family a timer follows is the clock the kernel counts it against. `setitimer` follows
 //! Realtime for `ITIMER_REAL` and Cpu for the two that count consumption; `timer_settime` and
-//! `timerfd_settime` follow the clock the timer was created on, which [`owner`] remembers; `alarm`
+//! `timerfd_settime` follow the clock the timer was created on, which `owner` remembers; `alarm`
 //! follows Realtime, being one `ITIMER_REAL` timer under another name. The timerfd is Linux's
 //! alone and the POSIX timers are Linux's and FreeBSD's, so each carries a `cfg` of its own; the
 //! three interval timers are every platform's. macOS has those three and nothing else, so nothing

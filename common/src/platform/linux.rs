@@ -173,7 +173,8 @@ unsafe fn raw_syscall(number: libc::c_long, args: [libc::c_long; SYSCALL_ARGS]) 
 /// set to what it refused with.
 ///
 /// # Safety
-/// As [`raw_syscall`]: the number and the arguments must be a call the kernel will accept.
+/// The number and the arguments must be a call the kernel will accept, with every pointer among
+/// them valid for what that call does with it.
 #[must_use]
 #[inline]
 pub unsafe fn genuine_syscall(
@@ -203,7 +204,7 @@ fn in_libc_convention(answered: libc::c_long) -> libc::c_long {
 /// threads with a TLS block of its own. A thread cloned without one keeps its creator's base, so
 /// while either of the two is inside the hook, the other's calls run the keeper alone. A thread
 /// with a zero base, and every thread in a process where the instruction is not allowed, is named
-/// by the kernel's thread id with [`KERNEL_ID_NAME`] set.
+/// by the kernel's thread id with bit 63 set, which no FS base carries.
 #[cfg(target_arch = "x86_64")]
 #[must_use]
 #[inline]

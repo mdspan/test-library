@@ -4,7 +4,7 @@
 //! applies to every image in the process but the one the table came from.
 //!
 //! Two traps come with the table, and the shape below answers both. A replacement with no row is
-//! never called, so [`replacements!`] emits the function and its row from one list and neither can
+//! never called, so `replacements!` emits the function and its row from one list and neither can
 //! be written without the other. And exporting the libc name would make the pair self-referential,
 //! since the replacee would then resolve to us, so every replacement carries a private name,
 //! `libtimewarp_clock_gettime` and the rest, and the libc name is exported nowhere.

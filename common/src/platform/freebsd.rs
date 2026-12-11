@@ -14,7 +14,7 @@ pub const OS_TAG: u32 = 2;
 /// Two of these ids are one clock under two names, because the headers spell the Linux names as
 /// aliases: `CLOCK_REALTIME_COARSE` is `CLOCK_REALTIME_FAST` and `CLOCK_MONOTONIC_COARSE` is
 /// `CLOCK_MONOTONIC_FAST`. `CLOCK_BOOTTIME` is an alias too, of a clock that changed at 15.0, so
-/// it is the one name whose id [`named`] answers from the running kernel.
+/// it is the one name whose id [`named`](clock::named) answers from the running kernel.
 pub mod clock {
     use libc::clockid_t;
 
