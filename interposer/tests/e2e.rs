@@ -12,8 +12,12 @@ mod harness;
 
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use common::platform::clock;
+use common::session::layout::WriterState;
+use common::session::{self, Setup};
 use common::time::Family;
 use harness::{HOUR, Run};
 
@@ -685,7 +689,7 @@ fn a_caller_of_the_older_stat_and_kevent_is_left_to_libc() {
     let report = Run::prog("older_abi")
         .session_dir(dir.path())
         .env("LIBTIMEWARP_SHIFT", "-2h")
-        .within(std::time::Duration::from_secs(60))
+        .within(Duration::from_secs(60))
         .run();
 
     assert_eq!(report.nanos("older.stat.rc"), 0, "{}", report.stdout);
@@ -720,6 +724,44 @@ fn the_genuine_clock_stays_reachable_through_our_own_symbol() {
     assert!(
         (genuine - report.before).abs() < 10_000_000_000,
         "the genuine symbol was faked"
+    );
+}
+
+/// A read that finds a writer dead inside its section asks the kernel about the write lock and
+/// writes a line to the log, and stays what the program called: a clock read is no cancellation
+/// point.
+#[test]
+fn a_read_past_a_writer_that_died_cancels_no_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session::create(&Setup::plain(dir.path().join("libtimewarp"))).unwrap();
+    // What a writer that died between W3 and W7 leaves: its pid recorded, the counter odd, and no
+    // lock held, so every read falls back once its patience runs out.
+    let seqlock = &session.header().seqlock;
+    seqlock
+        .writer_state
+        .store(WriterState::writing(4321).word(), Ordering::Release);
+    seqlock.sequence.store(1, Ordering::Release);
+
+    let log = dir.path().join("log");
+    let report = Run::new(harness::program_with("read_cancel", &["-pthread"]))
+        .env("LIBTIMEWARP__SHARED_FILE", session.path().to_string_lossy())
+        .env("LIBTIMEWARP_LOG", log.to_string_lossy())
+        .within(Duration::from_secs(60))
+        .run();
+
+    assert_eq!(report.nanos("read.reached"), 1, "{}", report.stdout);
+    assert_eq!(report.nanos("read.canceled"), 1, "{}", report.stdout);
+    // The live words were never touched, so they are the copy the read returned: the genuine
+    // clock. And the thread's read was the first, so the line about the writer is one it wrote.
+    let now = report.nanos("read.now");
+    assert!(
+        (report.before - 1_000_000_000..=report.after + 1_000_000_000).contains(&now),
+        "the read answered {now}, not the copy the writer left whole",
+    );
+    let line = harness::log_of(&log);
+    assert!(
+        line.contains("pid 4321"),
+        "no line about the dead writer: {line}"
     );
 }
 

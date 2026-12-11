@@ -370,8 +370,9 @@ fn open_appending(path: &OsStr) -> Option<c_int> {
 /// boundary, so a completed line here would be a torn line there. A destination that takes fewer
 /// bytes than it was given is out of room, and a truncated line is what a full disk looks like.
 ///
-/// Through the platform seam, which on Linux makes the system call itself: a line can be written
-/// in the middle of a clock read, on a thread libc did not make.
+/// Through the platform seam, since a line can be written in the middle of a clock read: the
+/// write there is no cancellation point, writes no `errno`, and on Linux is the system call
+/// itself, for a thread libc did not make.
 fn emit(descriptor: c_int, bytes: &[u8]) {
     platform::write_quietly(descriptor, bytes);
 }

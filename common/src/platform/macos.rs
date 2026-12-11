@@ -388,31 +388,82 @@ pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
 }
 
 /// Asks the kernel whether the write lock on `fd` is held, taking nothing. Fills `request`, which
-/// the caller has zeroed and filled with the question.
+/// the caller has zeroed and filled with the question. As quietly as [`open_quietly`] opens.
 ///
 /// # Safety
 /// `fd` must be an open descriptor on the lock file and `request` a live `flock`.
 #[must_use]
 pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> libc::c_int {
+    let _quiet = Quiet::enter();
     // Safety: the caller guarantees both arguments.
     unsafe { libc::fcntl(fd, F_OFD_GETLK, request) }
 }
 
+/// What a call into libSystem must not leave behind when the call the program made is a clock
+/// read: a thread cancelled inside it, or an `errno` that read never wrote.
+///
+/// libSystem's `open`, `fcntl`, `close` and `write` are cancellation points and report a refusal
+/// in `errno`. This holds the thread's cancellation off until it is dropped, and puts `errno`
+/// back as it was.
+struct Quiet {
+    /// The cancellation state to go back to, where libSystem took the change.
+    cancellation: Option<libc::c_int>,
+    errno: libc::c_int,
+}
+
+impl Quiet {
+    fn enter() -> Self {
+        // Safety: `__error` answers this thread's own `errno`, taking nothing.
+        let location = unsafe { libc::__error() };
+        // Safety: the location libSystem just named is live for as long as this thread is.
+        let errno = unsafe { *location };
+        let mut before = 0;
+        // Safety: `before` is a live `int`, which is all the call writes.
+        let held = unsafe { pthread_setcancelstate(CANCEL_DISABLE, &raw mut before) } == 0;
+        Self {
+            cancellation: held.then_some(before),
+            errno,
+        }
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        if let Some(before) = self.cancellation {
+            let mut held = 0;
+            // Safety: `held` is a live `int`, which is all the call writes.
+            unsafe { pthread_setcancelstate(before, &raw mut held) };
+        }
+        set_errno(self.errno);
+    }
+}
+
+unsafe extern "C" {
+    fn pthread_setcancelstate(state: libc::c_int, oldstate: *mut libc::c_int) -> libc::c_int;
+}
+
+/// `PTHREAD_CANCEL_DISABLE`, which the libc crate does not spell for this platform.
+const CANCEL_DISABLE: libc::c_int = 0;
+
 /// Opens `path` for a reader, in libc's convention: the descriptor, or -1.
 ///
-/// Through libc, since every thread that reads the clock here is one libc made: a Go program on
-/// this platform calls libc or links the cgo runtime.
+/// Through libSystem, since every thread that reads the clock here is one libSystem made: a Go
+/// program on this platform calls it too. With the thread's cancellation held off for the length
+/// of the call and `errno` put back as it was, since a clock read is no cancellation point and
+/// writes no `errno`.
 ///
 /// # Safety
 /// `path` must be NUL-terminated.
 #[must_use]
 pub unsafe fn open_quietly(path: *const libc::c_char, flags: libc::c_int) -> libc::c_int {
+    let _quiet = Quiet::enter();
     // Safety: the caller guarantees the path.
     unsafe { libc::open(path, flags) }
 }
 
-/// Closes a descriptor [`open_quietly`] opened.
+/// Closes a descriptor [`open_quietly`] opened, the same way.
 pub fn close_quietly(fd: libc::c_int) {
+    let _quiet = Quiet::enter();
     // Safety: closing a number reads and writes no memory of ours.
     unsafe { libc::close(fd) };
 }
@@ -435,7 +486,9 @@ pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
 }
 
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
+/// As quietly as [`open_quietly`] opens, since a log line can be written in the middle of a read.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
+    let _quiet = Quiet::enter();
     loop {
         // Safety: the pointer and length name a live buffer, which `write` only reads.
         let written = unsafe { libc::write(fd, bytes.as_ptr().cast::<c_void>(), bytes.len()) };
