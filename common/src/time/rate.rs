@@ -67,6 +67,12 @@ impl Rate {
     /// The other direction: how long a duration of the family's own time takes on the timebase,
     /// which is what a wait is asked for and what it must block for.
     ///
+    /// Rounded up to the nanosecond, so [`Rate::scale`] of the answer is `nanos` or more: a wait
+    /// that blocks this long ends once the clock has advanced as far as it was asked to and no
+    /// earlier, and a duration with anything in it never comes to nothing. At a rate of one or
+    /// below the answer scales back to `nanos` exactly, and above one to less than a rate's worth
+    /// of nanoseconds past it.
+    ///
     /// Saturating like [`Rate::scale`]. A frozen family gives the longest duration there is: its
     /// clock never advances, so a wait on it is owed every nanosecond we can name. Zero stays zero
     /// at every rate, frozen included, because a wait for no advance at all is already over.
@@ -79,7 +85,7 @@ impl Rate {
             return if nanos < 0 { i64::MIN } else { i64::MAX };
         }
         let magnitude =
-            (u128::from(nanos.unsigned_abs()) << Self::FRACTION_BITS) / u128::from(self.0);
+            (u128::from(nanos.unsigned_abs()) << Self::FRACTION_BITS).div_ceil(u128::from(self.0));
         let clamped = i64::try_from(magnitude).unwrap_or(i64::MAX);
         if nanos < 0 { -clamped } else { clamped }
     }
@@ -165,7 +171,81 @@ mod tests {
     #[test]
     fn unscaling_saturates_instead_of_wrapping() {
         assert_eq!(Rate(1).unscale(i64::MAX), i64::MAX);
-        assert_eq!(Rate::MAX.unscale(i64::MAX), 2_147_483_647);
+        assert_eq!(Rate::MAX.unscale(i64::MAX), 2_147_483_648);
         assert_eq!(Rate::UNITY.unscale(i64::MIN + 1), i64::MIN + 1);
+    }
+
+    /// Rates the fixed point holds exactly and rates it does not, either side of one.
+    fn uneven_rates() -> Vec<Rate> {
+        [
+            0.1,
+            0.3,
+            1.0 / 3.0,
+            0.999,
+            1.0,
+            1.001,
+            3.0,
+            7.5,
+            10.0,
+            1e3,
+            1e6,
+        ]
+        .into_iter()
+        .map(|rate| Rate::from_f64(rate).unwrap())
+        .chain([Rate(1), Rate(3), Rate::MAX])
+        .collect()
+    }
+
+    #[test]
+    fn a_wait_blocks_until_the_clock_has_advanced_as_far_as_it_was_asked_to() {
+        for rate in uneven_rates() {
+            for asked in [
+                1,
+                2,
+                999,
+                1_000,
+                999_999_999,
+                Nanos::SECOND,
+                86_400 * Nanos::SECOND,
+            ] {
+                let genuine = rate.unscale(asked);
+                // The slowest rates owe a long wait more than the longest duration there is.
+                if genuine == i64::MAX {
+                    continue;
+                }
+                assert!(
+                    rate.scale(genuine) >= asked,
+                    "{rate:?}: {asked} ends {genuine} later, after {}",
+                    rate.scale(genuine)
+                );
+                // And no longer than that takes: a nanosecond sooner the clock is not there yet.
+                assert!(rate.scale(genuine - 1) < asked, "{rate:?}: {asked}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_duration_unscaled_and_scaled_back_is_the_one_asked_for_at_a_rate_of_one_or_below() {
+        // What a timer's interval reads back as: armed in genuine time, and queried in the
+        // family's own.
+        for rate in uneven_rates() {
+            if rate > Rate::UNITY {
+                continue;
+            }
+            for asked in [1, 999_999_999, Nanos::SECOND, 3_600 * Nanos::SECOND] {
+                let genuine = rate.unscale(asked);
+                if genuine < i64::MAX {
+                    assert_eq!(rate.scale(genuine), asked, "{rate:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_duration_with_something_in_it_never_unscales_to_nothing() {
+        for rate in uneven_rates() {
+            assert!(rate.unscale(1) >= 1, "{rate:?}");
+            assert!(rate.unscale(-1) <= -1, "{rate:?}");
+        }
     }
 }

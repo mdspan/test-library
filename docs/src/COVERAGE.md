@@ -91,6 +91,13 @@ some calls and an immediate timeout from others.
 program sleeps reaches that sleep's end only if the program sleeps again.
 Timers behave the same way: a timer is converted when it is armed.
 
+**A wait ends no earlier than asked.** The real time a wait or a timer is
+converted to rounds up to the next whole nanosecond, so the faked clock has
+advanced at least as far as the call asked by the time it ends. At a rate of
+1 or below, the interval `timer_gettime` or `timerfd_gettime` reads back is
+the interval the timer was armed with. Above 1 it can read a few
+nanoseconds more, fewer than the rate.
+
 **A timer you arm stays armed.** However fast the clock runs, a timer armed
 for any time at all fires, at once when its real time comes to less than
 the call can carry, and one given any interval at all repeats. A query of

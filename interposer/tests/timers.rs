@@ -662,6 +662,34 @@ fn an_alarm_of_a_second_still_fires_on_a_clock_millions_of_times_as_fast() {
     assert_still_armed(&report, &["alarm"]);
 }
 
+/// The queries of `short_timers` that answer in a `timespec`, which carries an interval to the
+/// nanosecond.
+#[cfg(target_os = "linux")]
+const NANOSECOND_INTERVALS: &[&str] = &["timer_gettime", "timerfd_gettime"];
+
+/// The same for FreeBSD, without the timerfd.
+#[cfg(target_os = "freebsd")]
+const NANOSECOND_INTERVALS: &[&str] = &["timer_gettime"];
+
+/// macOS has no timer that answers in a `timespec`.
+#[cfg(target_os = "macos")]
+const NANOSECOND_INTERVALS: &[&str] = &[];
+
+#[test]
+fn an_interval_reads_back_as_the_program_set_it_on_a_slow_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    // A thousand fake nanoseconds at 0.3 are no whole number of genuine ones, so the arm rounds
+    // them, and the kernel's count of what it was handed converts back to what the program set.
+    let report = short_timers(dir.path(), 1_000, false, &every_rate("0.3"));
+    for key in NANOSECOND_INTERVALS {
+        assert_eq!(
+            report.nanos(&format!("{key}.interval")),
+            1_000,
+            "{key} read back another interval than the one it was armed with"
+        );
+    }
+}
+
 #[test]
 fn a_short_interval_still_reads_as_one_on_a_slow_clock() {
     let dir = tempfile::tempdir().unwrap();
