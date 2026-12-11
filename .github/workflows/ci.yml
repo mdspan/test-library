@@ -128,8 +128,11 @@ jobs:
   # real machines below are for. FreeBSD aarch64 is missing here too, since that target has no
   # prebuilt standard library to check against; the emulated VM in the FreeBSD sweep is its only
   # cover.
+  #
+  # Linux on musl is checked here as well. No job runs it, and the `libc` crate declares some names
+  # differently there, so code that is clean against glibc can still warn against musl.
   cross:
-    name: cross-check macos and freebsd
+    name: cross-check macos, freebsd and musl
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -149,11 +152,14 @@ jobs:
         run: rustup toolchain install
 
       - name: Add the targets
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-freebsd
+        run: >-
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-freebsd
+          x86_64-unknown-linux-musl
 
       - name: Clippy for each platform
         run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-freebsd; do
+          for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-freebsd \
+            x86_64-unknown-linux-musl; do
             echo "::group::${target}"
             cargo clippy --locked --workspace --all-targets --all-features \
               --target "$target" -- -D warnings
