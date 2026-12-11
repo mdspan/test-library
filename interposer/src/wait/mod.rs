@@ -1633,10 +1633,13 @@ pub(crate) unsafe fn recvmmsg(
     // Safety: the messages are the caller's and the timeout is our own live buffer.
     let result = unsafe { genuine::recvmmsg(sockfd, msgvec, vlen, flags, &raw mut request) }
         .unwrap_or_else(unsupported);
-    // The kernel leaves the time not waited in the struct it was given, so the program gets the
-    // fake duration ours holds.
-    // Safety: `timeout` is non-null, since a null one took the branch above.
-    unsafe { *timeout = wait.remaining(Nanos::from_timespec(&request)).to_timespec() };
+    // The kernel leaves the time not waited in the struct it was given once a message has come,
+    // and nothing in it otherwise, so the program gets the fake duration ours holds where the
+    // kernel wrote one.
+    if result > 0 {
+        // Safety: `timeout` is non-null, since a null one took the branch above.
+        unsafe { *timeout = wait.remaining(Nanos::from_timespec(&request)).to_timespec() };
+    }
     result
 }
 

@@ -932,6 +932,20 @@ fn a_condition_variable_given_its_clock_again_and_then_the_default_times_out_on_
     }
 }
 
+// The one platform that has `recvmmsg` as a call of its own rather than over `ppoll`.
+#[cfg(target_os = "linux")]
+#[test]
+fn recvmmsg_leaves_its_timeout_as_it_was_written_when_nothing_comes() {
+    let dir = tempfile::tempdir().unwrap();
+    let alone = Run::prog("recvmmsg_timeout").without_library().run();
+    let faked = Run::prog("recvmmsg_timeout")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_RATE", "10")
+        .run();
+    assert_eq!(faked.stdout, alone.stdout);
+    assert_eq!(alone.get("no_socket.left"), "5000000007");
+}
+
 // macOS has no attribute that names a condition variable's clock.
 #[cfg(not(target_os = "macos"))]
 #[test]
