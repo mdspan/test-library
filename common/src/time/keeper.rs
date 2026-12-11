@@ -38,11 +38,16 @@ impl Line {
     /// moment it is asked, and [`Line::earliest_showing`] inverts it exactly.
     #[must_use]
     pub fn show_instant(&self, timebase_now: Nanos, clock_now: Nanos, instant: Nanos) -> Nanos {
+        // Under 2^66 either way: an instant can lie further from the anchor than an `i64` spans.
         let along = self.elapsed(timebase_now) + i128::from(instant.0) - i128::from(clock_now.0);
-        // Inside `i64`, the product with a 64-bit rate fits in `i128`.
-        let along = along.clamp(i128::from(i64::MIN), i128::from(i64::MAX));
-        let carried = (along * i128::from(self.rate.0)) >> Rate::FRACTION_BITS;
-        saturated(i128::from(self.fake_anchor.0) + carried)
+        // A product past `i128` carries the instant past the range of an instant whichever way it
+        // goes, so it stands as the end of `i128` on its side.
+        let carried = along
+            .checked_mul(i128::from(self.rate.0))
+            .map_or(if along < 0 { i128::MIN } else { i128::MAX }, |product| {
+                product >> Rate::FRACTION_BITS
+            });
+        saturated(i128::from(self.fake_anchor.0).saturating_add(carried))
     }
 
     /// The earliest genuine instant [`Line::show_instant`] shows at `fake` or past it, against the
@@ -252,6 +257,26 @@ mod tests {
             .earliest_showing(timebase_now, clock_now, fake)
             .unwrap();
         assert_eq!(line.show_instant(timebase_now, clock_now, stored), fake);
+    }
+
+    #[test]
+    fn an_instant_further_from_the_anchor_than_an_i64_spans_shows_where_it_lies() {
+        // 1700-01-01, more than 2^63 nanoseconds before the anchor, and the first instant there is.
+        let far = [Nanos(-8_520_336_000 * Nanos::SECOND), Nanos(i64::MIN)];
+        let unmoved = anchored(NOW, Nanos::ZERO);
+        for instant in far {
+            assert_eq!(unmoved.show_instant(NOW, NOW, instant), instant);
+            let stored = unmoved.earliest_showing(NOW, NOW, instant).unwrap();
+            assert_eq!(stored, instant);
+        }
+        let slow = Line {
+            rate: Rate::from_f64(0.5).unwrap(),
+            ..anchored(NOW, Nanos::ZERO)
+        };
+        let shown = slow.show_instant(NOW, NOW, far[0]);
+        let halfway = i128::from(NOW.0) + (i128::from(far[0].0) - i128::from(NOW.0)) / 2;
+        assert_eq!(shown, Nanos(i64::try_from(halfway).unwrap()));
+        assert_eq!(slow.earliest_showing(NOW, NOW, shown), Some(far[0]));
     }
 
     #[test]
