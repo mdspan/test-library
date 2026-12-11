@@ -133,12 +133,15 @@ static long long started;
 
 static void begin(void) { started = genuine_mono(); }
 
-static void done(const char *key, long long fake, long long rc) {
-    long long elapsed = genuine_mono() - started;
+static void fired(const char *key, long long fake, long long elapsed, long long rc) {
     say("%s.available=1\n", key);
     say("%s.fake=%lld\n", key, fake);
     say("%s.genuine=%lld\n", key, elapsed);
     say("%s.rc=%lld\n", key, rc);
+}
+
+static void done(const char *key, long long fake, long long rc) {
+    fired(key, fake, genuine_mono() - started, rc);
 }
 
 static void queried(const char *key, long long fake, long long remaining) {
@@ -363,15 +366,20 @@ static void timerfds(void) {
     done("timerfd_absolute", base_ns, expired(steady));
 
     /* A repeating timer: the interval converts when the timer is armed, like the expiry, so the
-       gap between the first firing and the second is the same fake duration. */
+       gap between the first firing and the second is the same fake duration. The kernel counts
+       the second from the first firing itself, two periods after the arm, and this process may
+       read the first one late. So the period is taken as half the time from the arm to the
+       second firing, which a late read of the first leaves as it is. */
     memset(&new_value, 0, sizeof new_value);
     new_value.it_value = spec_of(base_ns);
     new_value.it_interval = spec_of(base_ns);
     begin();
     timerfd_settime(steady, 0, &new_value, NULL);
     done("timerfd_first", base_ns, expired(steady));
-    begin();
-    done("timerfd_interval", base_ns, expired(steady));
+    {
+        long long ticks = expired(steady);
+        fired("timerfd_interval", base_ns, (genuine_mono() - started) / 2, ticks);
+    }
     close(steady);
 
     /* A timerfd created on the wall clock, which is what `timerfd_create` recorded for this arm. */
