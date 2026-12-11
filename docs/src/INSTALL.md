@@ -4,10 +4,10 @@ libtimewarp is built from source with Cargo.
 
 ## Requirements
 
+<!-- TODO: platform support is implicit from the README.md -->
 - A 64-bit Linux, macOS, or FreeBSD system, on `x86_64` or `aarch64`.
-- [rustup](https://rustup.rs). The repository pins its Rust version, and
-  rustup installs that version the first time you build.
-- Python 3.11 or later, for the command-line tool.
+
+- Rust.
 
 ## Building
 
@@ -17,21 +17,16 @@ From the repository root:
 cargo build --release
 ```
 
-This builds two libraries into `target/release`:
+This builds the library and the command-line tool into `target/release`:
 
 | File | What it is |
 | --- | --- |
-| `libtimewarp.so` (`libtimewarp.dylib` on macOS) | The library you load into programs to fake their clock. |
-| `libtimewarp_controller.so` (`.dylib` on macOS) | The library the command-line tool and your own programs use to change the clock live. |
+| `libtimewarp.so` (`libtimewarp.dylib` on macOS) | The main library. |
+| `libtimewarp` | The [command-line tool](CLI.md) that changes the clock live. |
 
-The headers for C are in `include/`:
+The C header for writing a [hook](HOOKS.md) is `include/libtimewarp_hook.h`.
 
-| Header | For |
-| --- | --- |
-| `libtimewarp_controller.h` | Programs that change a running session; see [The Libraries](API.md). |
-| `libtimewarp_hook.h` | Writing a [hook](HOOKS.md). |
-
-Put the libraries anywhere you like. The examples in this guide use the
+Put the library anywhere you like. The examples in this guide use the
 build directory:
 
 ```sh
@@ -56,20 +51,6 @@ same effect is available for a single run through
 
 ## The Command-Line Tool
 
-The tool is a Python package in `python/`:
-
-```sh
-pip install ./python
-```
-
-It installs the `libtimewarp` command. The command finds
-`libtimewarp_controller` through, in order, the `LIBTIMEWARP_CONTROLLER_LIB`
-variable, the package's own directory, and the system's library search path.
-While the library is still in the build directory, point the variable at it:
-
-```sh
-export LIBTIMEWARP_CONTROLLER_LIB=$PWD/target/release/libtimewarp_controller.so
-```
-
-`python3 -m libtimewarp` runs the same tool without installing it, from
-inside `python/`.
+The tool runs from `target/release/libtimewarp`, or from Cargo's `bin`
+directory after `cargo install --path cli`; see
+[The Command-Line Tool](CLI.md#installing).
