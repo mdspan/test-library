@@ -5,22 +5,26 @@
    argv[1] is the instant the first set asks for, in nanoseconds; the last asks for `LAST_S`
    seconds past it, which is where a clock that followed all three reads afterwards.
    `set.reached=1` says the thread ran past the sets, and `set.canceled=1` that the cancellation
-   then landed. A set the thread never returned from reports a result of -2. Two pipes order the
-   steps: the thread holds cancellation off, the main thread cancels it, and only then does the
-   thread let cancellation in and set the clock. */
+   then landed. A set the thread never returned from reports a result of -2.
+
+   The thread is cancelled while it spins with cancellation let in, and sets the clock only once
+   the main thread says the request is made. A request made of a thread that holds cancellation
+   off is one macOS never tells its kernel about, and it is the kernel there that ends a thread
+   inside `open`. */
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/time.h>
 #include <time.h>
-#include <unistd.h>
 
 #define NS_PER_S 1000000000LL
 #define LAST_S 7200
 
 static long long target;
-static int holding[2], pending[2];
+static atomic_int spinning, asked;
 static int reached;
 /* What each set answered, or `NOT_MADE` for one the thread never returned from. */
 #define NOT_MADE (-2)
@@ -34,13 +38,6 @@ static long long wall_clock(void) {
     return (long long)ts.tv_sec * NS_PER_S + ts.tv_nsec;
 }
 
-/* One byte down a pipe, and one byte off one: the whole of the ordering between the two. */
-static void nudge(int fd) { (void)!write(fd, "x", 1); }
-static void await(int fd) {
-    char byte;
-    (void)!read(fd, &byte, 1);
-}
-
 static void record(int which, int result) {
     results[which] = result;
     errnos[which] = result == 0 ? 0 : errno;
@@ -49,13 +46,11 @@ static void record(int which, int result) {
 static void *sets_with_a_cancellation_pending(void *unused) {
     struct timespec ts;
     struct timeval tv, delta = {0, 0};
-    int before;
 
     (void)unused;
-    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &before);
-    nudge(holding[1]);
-    await(pending[0]);
-    pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, &before);
+    atomic_store(&spinning, 1);
+    while (!atomic_load(&asked)) {
+    }
 
     ts.tv_sec = (time_t)(target / NS_PER_S);
     ts.tv_nsec = (long)(target % NS_PER_S);
@@ -78,15 +73,14 @@ int main(int argc, char **argv) {
     int which;
 
     target = argc > 1 ? atoll(argv[1]) : 0;
-    if (pipe(holding) != 0 || pipe(pending) != 0) {
-        return 1;
-    }
     if (pthread_create(&thread, NULL, sets_with_a_cancellation_pending, NULL) != 0) {
         return 1;
     }
-    await(holding[0]);
+    while (!atomic_load(&spinning)) {
+        sched_yield();
+    }
     pthread_cancel(thread);
-    nudge(pending[1]);
+    atomic_store(&asked, 1);
     pthread_join(thread, &ended);
 
     say("set.reached", reached);
