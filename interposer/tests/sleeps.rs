@@ -954,7 +954,8 @@ fn a_condition_variable_another_process_built_on_the_monotonic_clock_times_out_o
     let dir = tempfile::tempdir().unwrap();
     let shared = dir.path().join("shared");
     let shared = shared.to_string_lossy();
-    Run::prog("shared_cond")
+    let program = harness::program_with("shared_cond", &["-pthread"]);
+    Run::new(&program)
         .without_library()
         .arg("init")
         .arg(shared.as_ref())
@@ -962,7 +963,7 @@ fn a_condition_variable_another_process_built_on_the_monotonic_clock_times_out_o
     // The process that waits never built the variable, so nothing of its own says which clock that
     // is: with no setting at all, and with a clock ten times as fast.
     for env in [&[][..], &[("LIBTIMEWARP_RATE", "10")][..]] {
-        let mut run = Run::prog("shared_cond")
+        let mut run = Run::new(&program)
             .arg("wait")
             .arg(shared.as_ref())
             .arg(ASKED_MS.to_string())

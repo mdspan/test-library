@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -138,7 +138,13 @@ pub(crate) const PRELOAD: &str = if cfg!(target_os = "macos") {
     "LD_PRELOAD"
 };
 
+/// Taken around each build. It guards no data, so a build that failed holding it leaves the next
+/// one to go ahead and report its own outcome.
 static COMPILE: Mutex<()> = Mutex::new(());
+
+fn compiling() -> MutexGuard<'static, ()> {
+    COMPILE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Compiles `interposer/tests/progs/<name>.c`, once per test run.
 pub(crate) fn program(name: &str) -> PathBuf {
@@ -285,7 +291,7 @@ fn go_build(name: &str, external: bool) -> Option<PathBuf> {
     });
     let out_dir = binary.parent().expect("a binary sits in a directory");
 
-    let _guard = COMPILE.lock().unwrap();
+    let _guard = compiling();
     std::fs::create_dir_all(out_dir).unwrap();
     let fresh = std::fs::metadata(&binary)
         .and_then(|b| Ok(b.modified()? >= std::fs::metadata(&source)?.modified()?))
@@ -334,7 +340,7 @@ fn go_build(name: &str, external: bool) -> Option<PathBuf> {
 fn build(source: &Path, binary: &Path, extra: &[String]) -> PathBuf {
     let out_dir = binary.parent().expect("a binary sits in a directory");
 
-    let _guard = COMPILE.lock().unwrap();
+    let _guard = compiling();
     std::fs::create_dir_all(out_dir).unwrap();
     let fresh = std::fs::metadata(binary)
         .and_then(|b| Ok(b.modified()? >= std::fs::metadata(source)?.modified()?))
