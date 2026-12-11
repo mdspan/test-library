@@ -144,8 +144,10 @@ fn a_rate_carries_every_mach_clock_with_the_id_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let report = mach_clocks(dir.path(), &[("LIBTIMEWARP_RATE", "10")], None);
 
-    assert_pairs_agree(&report, "a", SLACK);
-    assert_pairs_agree(&report, "b", SLACK);
+    // A pair is read one call apart, which is ten times as far apart on a clock ten times as fast:
+    // the slack is the genuine one every other case allows, at the rate this one reads at.
+    assert_pairs_agree(&report, "a", SLACK * 10);
+    assert_pairs_agree(&report, "b", SLACK * 10);
     // Ten times the genuine counter, read through the ticks and through the id alike.
     for key in ["absolute", "uptime_raw", "continuous", "monotonic_raw"] {
         assert_rate(&report, key, 10);
