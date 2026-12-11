@@ -141,6 +141,10 @@ pub(crate) unsafe fn settimeofday(
     tv: *const libc::timeval,
     tz: *const libc::c_void,
 ) -> libc::c_int {
+    if tv.is_null() && platform::SETTIMEOFDAY_NULL_ANSWERS {
+        // libc's own answer, made before anything else, with a session or without.
+        return 0;
+    }
     if !tv.is_null() && !tz.is_null() && platform::settimeofday_takes_one() {
         // libc's own refusal, made before it asks the kernel anything, so it comes first whatever
         // else is wrong with the call and whether or not there is a session.
@@ -393,20 +397,9 @@ fn instant_of(tv: &libc::timeval) -> Option<Nanos> {
 }
 
 /// The duration a `timeval` names as a signed delta, or `None` when the platform's own `adjtime`
-/// would refuse it.
-///
-/// A fraction wider than a second carries into the seconds rather than failing, the way libc
-/// normalises the pair before it measures it, and the whole delta is bounded by what the platform
-/// takes.
+/// would refuse it: whatever [`platform::adjtime_micros`] makes of it.
 fn duration_of(delta: &libc::timeval) -> Option<Nanos> {
-    let micros = micros_of(delta.tv_usec);
-    let seconds = delta.tv_sec.saturating_add(micros / MICROS_PER_SECOND);
-    if !(-platform::ADJTIME_SECONDS..=platform::ADJTIME_SECONDS).contains(&seconds) {
-        return None;
-    }
-    Some(Nanos(seconds.saturating_mul(Nanos::SECOND).saturating_add(
-        (micros % MICROS_PER_SECOND).saturating_mul(1_000),
-    )))
+    platform::adjtime_micros(delta).map(|micros| Nanos(micros.saturating_mul(1_000)))
 }
 
 /// The instant a set of the wall clock names with `seconds` and `nanos`, or `None` when the kernel
@@ -507,23 +500,46 @@ mod tests {
             duration_of(&timeval(600, 0)),
             Some(Nanos(600 * Nanos::SECOND))
         );
-        // A fraction wider than a second carries rather than failing, which is what libc makes
-        // of it, and the whole delta is bounded by what the platform's own `adjtime` takes.
+        // A fraction wider than a second adds to the seconds rather than failing, which is what
+        // libc makes of it.
         assert_eq!(
             duration_of(&timeval(1, 2_500_000)),
             Some(Nanos(3_500_000_000))
         );
+    }
+
+    /// The bounds libc's own `adjtime` keeps: glibc's two seconds short of an `int` of
+    /// microseconds either way, once the seconds carried out of the microseconds are in.
+    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
+    #[test]
+    fn a_delta_past_what_glibc_folds_into_an_int_is_refused() {
         assert_eq!(
-            duration_of(&timeval(platform::ADJTIME_SECONDS, 0)),
-            Some(Nanos(platform::ADJTIME_SECONDS * Nanos::SECOND))
+            duration_of(&timeval(2_145, 0)),
+            Some(Nanos(2_145 * Nanos::SECOND))
         );
+        assert_eq!(duration_of(&timeval(2_146, 0)), None);
         assert_eq!(
-            duration_of(&timeval(platform::ADJTIME_SECONDS + 1, 0)),
-            None
+            duration_of(&timeval(2_144, 1_000_000)),
+            Some(Nanos(2_145 * Nanos::SECOND))
         );
+        assert_eq!(duration_of(&timeval(2_145, 1_000_000)), None);
+        assert_eq!(duration_of(&timeval(-2_146, 0)), None);
+    }
+
+    /// musl's: the two fields as written, more than 1000 seconds or a billion microseconds
+    /// refused, and nothing below.
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    #[test]
+    fn a_delta_past_what_musl_measures_is_refused() {
         assert_eq!(
-            duration_of(&timeval(-platform::ADJTIME_SECONDS - 1, 0)),
-            None
+            duration_of(&timeval(1_000, 0)),
+            Some(Nanos(1_000 * Nanos::SECOND))
+        );
+        assert_eq!(duration_of(&timeval(1_001, 0)), None);
+        assert_eq!(duration_of(&timeval(0, 1_000_000_001)), None);
+        assert_eq!(
+            duration_of(&timeval(-3_000, 0)),
+            Some(Nanos(-3_000 * Nanos::SECOND))
         );
     }
 

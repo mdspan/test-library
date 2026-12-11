@@ -354,11 +354,27 @@ pub unsafe fn genuine_adjtime(
     unsafe { libc::adjtime(delta, olddelta) }
 }
 
-/// The widest delta the platform's own `adjtime` takes before it refuses, in seconds.
+/// The microseconds the platform's own `adjtime` moves the clock by for `delta`, or `None` when the
+/// delta lies past the range an instant holds.
 ///
-/// `adjtime` is a system call of its own here, taking the `timeval` as it comes, so the bound is
-/// the range an instant holds rather than anything libc imposes.
-pub const ADJTIME_SECONDS: i64 = i64::MAX / 1_000_000_000;
+/// `adjtime` is a system call of its own here, taking the `timeval` as it comes, so that range is
+/// the only bound rather than anything libc imposes. Whole seconds carry out of the microseconds
+/// before the seconds are measured.
+#[must_use]
+pub const fn adjtime_micros(delta: &libc::timeval) -> Option<i64> {
+    const MICROS_PER_SECOND: i64 = 1_000_000;
+    let bound = i64::MAX / 1_000_000_000;
+    let micros = delta.tv_usec as i64;
+    let seconds = delta.tv_sec.saturating_add(micros / MICROS_PER_SECOND);
+    if seconds < -bound || seconds > bound {
+        return None;
+    }
+    Some(seconds * MICROS_PER_SECOND + micros % MICROS_PER_SECOND)
+}
+
+/// Whether libc's `settimeofday` answers a call with no time as a success at once, without asking
+/// the kernel anything: it hands the call to the kernel.
+pub const SETTIMEOFDAY_NULL_ANSWERS: bool = false;
 
 /// The first whole second a set of the wall clock may not name. The kernel names no bound short
 /// of the range an instant holds, so the end of that range is the bound.

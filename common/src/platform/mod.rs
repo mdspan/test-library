@@ -16,7 +16,8 @@
 //! | `may_set_the_clock` | Whether the kernel would let this process set the clock genuinely: asked of the kernel with a call it refuses for privilege first and sets nothing with on Linux and FreeBSD, effective uid 0 on macOS. Leaves `errno` alone. |
 //! | `SET_ORDER` | The order the kernel makes the four checks of a set of the clock in. |
 //! | `ADJTIME_NULL_ASKS` | Whether `adjtime` with no delta is a question that needs no privilege. |
-//! | `ADJTIME_SECONDS` | The widest delta the platform's own `adjtime` takes before it refuses. |
+//! | `adjtime_micros` | The microseconds the platform's own `adjtime` moves the clock by for a delta, or none when it refuses the delta before asking the kernel. |
+//! | `SETTIMEOFDAY_NULL_ANSWERS` | Whether libc's `settimeofday` answers a call with no time as a success at once, as musl's does. |
 //! | `SET_SECONDS_CEILING` | The first whole second a set of the wall clock may not name. |
 //! | `settimeofday_takes_one` | Whether libc's `settimeofday` refuses a time and a timezone handed to it together, as glibc has since 2.31. |
 //! | `CLOCKS_PER_SEC` | The units `clock` answers in, which the platform's headers fix. |

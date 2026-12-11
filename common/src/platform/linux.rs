@@ -611,7 +611,9 @@ pub unsafe fn genuine_getrusage(who: libc::c_int, usage: *mut libc::rusage) -> l
 ///
 /// The kernel's own call rather than libc's, which the library exports itself. A null `tv` leaves
 /// the clock where it is and a null `tz` leaves the obsolete timezone alone, which is what the
-/// kernel makes of each, so both pass through as the program wrote them.
+/// kernel makes of each, so both pass through as the program wrote them. musl's own call is
+/// built otherwise, and this builds it the same way: no time is a success at once, and a time is
+/// a `clock_settime` of the wall clock that leaves the timezone alone.
 ///
 /// # Safety
 /// `tv` must be null or valid for reads of a `timeval`, and `tz` null or valid for reads of a
@@ -621,11 +623,34 @@ pub unsafe fn genuine_settimeofday(
     tv: *const libc::timeval,
     tz: *const libc::c_void,
 ) -> libc::c_int {
-    // Safety: the caller guarantees both pointers, which the kernel reads and no more.
-    let result =
-        unsafe { genuine_syscall(libc::SYS_settimeofday, [as_arg(tv), as_arg(tz), 0, 0, 0, 0]) };
-    // The syscall answers 0 or -1, so the narrowing never changes what the caller sees.
-    libc::c_int::try_from(result).unwrap_or(-1)
+    #[cfg(target_env = "musl")]
+    {
+        let _ = tz;
+        if tv.is_null() {
+            return 0;
+        }
+        // Safety: `tv` is non-null, so the caller's guarantee makes it valid for this read.
+        let tv = unsafe { &*tv };
+        if !(0..MICROS_PER_SECOND).contains(&tv.tv_usec) {
+            set_errno(libc::EINVAL);
+            return -1;
+        }
+        let ts = libc::timespec {
+            tv_sec: tv.tv_sec,
+            tv_nsec: tv.tv_usec * 1_000,
+        };
+        // Safety: `ts` is a live `timespec`.
+        unsafe { genuine_clock_settime(libc::CLOCK_REALTIME, &raw const ts) }
+    }
+    #[cfg(not(target_env = "musl"))]
+    {
+        // Safety: the caller guarantees both pointers, which the kernel reads and no more.
+        let result = unsafe {
+            genuine_syscall(libc::SYS_settimeofday, [as_arg(tv), as_arg(tz), 0, 0, 0, 0])
+        };
+        // The syscall answers 0 or -1, so the narrowing never changes what the caller sees.
+        libc::c_int::try_from(result).unwrap_or(-1)
+    }
 }
 
 /// Sets a genuine clock, libc's convention, for a process this library is not faking.
@@ -663,10 +688,12 @@ pub unsafe fn genuine_clock_settime(
 /// Makes the genuine one-shot offset adjustment, libc's convention, for a process this library is
 /// not faking.
 ///
-/// Linux has no `adjtime` system call, so this is glibc's construction of it: one `adjtimex` with
-/// `ADJ_OFFSET_SINGLESHOT` for a delta, or `ADJ_OFFSET_SS_READ` for none, which reads the one-shot
-/// adjustment without privilege and sets nothing. Either way the answer carries the adjustment
-/// that was pending before, in microseconds.
+/// Linux has no `adjtime` system call, so this is libc's construction of it: one `adjtimex` with
+/// `ADJ_OFFSET_SINGLESHOT` for a delta [`adjtime_micros`] takes. For none, glibc asks
+/// `ADJ_OFFSET_SS_READ`, which reads the one-shot adjustment without privilege and sets nothing,
+/// and musl asks no mode at all, which reads the clock's state as freely. Either way the answer
+/// carries an offset in microseconds, which musl hands back with the microseconds made
+/// non-negative.
 ///
 /// # Safety
 /// `delta` must be null or valid for reads of a `timeval`, and `olddelta` null or valid for writes
@@ -678,24 +705,19 @@ pub unsafe fn genuine_adjtime(
 ) -> libc::c_int {
     // Safety: `timex` is a plain-old-data struct, so an all-zero value is a valid one.
     let mut request: libc::timex = unsafe { std::mem::zeroed() };
-    request.modes = libc::ADJ_OFFSET_SS_READ;
+    if cfg!(not(target_env = "musl")) {
+        request.modes = libc::ADJ_OFFSET_SS_READ;
+    }
     if !delta.is_null() {
         // Safety: `delta` is non-null, so the caller's guarantee makes it valid for this read.
-        let asked = unsafe { &*delta };
-        // libc normalises the pair and measures the seconds against its own bound before it makes
-        // the call, so a delta wider than the field takes is refused here rather than by the
-        // kernel, which would call it a question of privilege instead.
-        let seconds = asked
-            .tv_sec
-            .saturating_add(asked.tv_usec / MICROS_PER_SECOND);
-        if !(-ADJTIME_SECONDS..=ADJTIME_SECONDS).contains(&seconds) {
+        let Some(micros) = adjtime_micros(unsafe { &*delta }) else {
+            // libc refuses this before it makes the call, so it is not the kernel's to call a
+            // question of privilege instead.
             set_errno(libc::EINVAL);
             return -1;
-        }
+        };
         request.modes = libc::ADJ_OFFSET_SINGLESHOT;
-        request.offset = seconds
-            .saturating_mul(MICROS_PER_SECOND)
-            .saturating_add(asked.tv_usec % MICROS_PER_SECOND);
+        request.offset = micros;
     }
     // Safety: `request` is a live `timex`, which is the whole of what this number reads.
     let state = unsafe {
@@ -710,13 +732,16 @@ pub unsafe fn genuine_adjtime(
         return -1;
     }
     if !olddelta.is_null() {
-        // Safety: `olddelta` is non-null, so the caller's guarantee makes it valid for this write.
-        unsafe {
-            *olddelta = libc::timeval {
-                tv_sec: request.offset / MICROS_PER_SECOND,
-                tv_usec: request.offset % MICROS_PER_SECOND,
-            };
+        let mut left = libc::timeval {
+            tv_sec: request.offset / MICROS_PER_SECOND,
+            tv_usec: request.offset % MICROS_PER_SECOND,
+        };
+        if cfg!(target_env = "musl") && left.tv_usec < 0 {
+            left.tv_sec -= 1;
+            left.tv_usec += MICROS_PER_SECOND;
         }
+        // Safety: `olddelta` is non-null, so the caller's guarantee makes it valid for this write.
+        unsafe { *olddelta = left };
     }
     0
 }
@@ -724,12 +749,40 @@ pub unsafe fn genuine_adjtime(
 /// Microseconds in a second, the unit a one-shot `adjtimex` offset is counted in.
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
-/// The widest delta libc's own `adjtime` takes here before it refuses with `EINVAL`, in seconds.
+/// The microseconds libc's own `adjtime` moves the clock by for `delta`, or `None` when it refuses
+/// the delta with `EINVAL` before it asks the kernel anything.
 ///
 /// Linux has no `adjtime` system call, so libc folds the delta into the microseconds field of a
-/// `timex`, whose room it measures as an `int`, and keeps two seconds of margin below that. The
-/// bound is libc's rather than the kernel's, and it is what a program sees without us.
-pub const ADJTIME_SECONDS: i64 = libc::c_int::MAX as i64 / 1_000_000 - 2;
+/// `timex`. glibc first carries whole seconds out of the microseconds, then refuses seconds past
+/// the room an `int` of microseconds has, less two seconds of margin, either way. musl measures
+/// the two fields as written, refusing more than 1000 seconds or a billion microseconds and
+/// nothing below, and adds them up as C does.
+#[must_use]
+pub const fn adjtime_micros(delta: &libc::timeval) -> Option<i64> {
+    if cfg!(target_env = "musl") {
+        if delta.tv_sec > 1_000 || delta.tv_usec > 1_000_000_000 {
+            return None;
+        }
+        return Some(
+            delta
+                .tv_sec
+                .wrapping_mul(MICROS_PER_SECOND)
+                .wrapping_add(delta.tv_usec),
+        );
+    }
+    let bound = libc::c_int::MAX as i64 / MICROS_PER_SECOND - 2;
+    let seconds = delta
+        .tv_sec
+        .saturating_add(delta.tv_usec / MICROS_PER_SECOND);
+    if seconds < -bound || seconds > bound {
+        return None;
+    }
+    Some(seconds * MICROS_PER_SECOND + delta.tv_usec % MICROS_PER_SECOND)
+}
+
+/// Whether libc's `settimeofday` answers a call with no time as a success at once, without asking
+/// the kernel anything: musl's does, and glibc's hands the timezone to the kernel.
+pub const SETTIMEOFDAY_NULL_ANSWERS: bool = cfg!(target_env = "musl");
 
 /// The first whole second a set of the wall clock may not name.
 ///
