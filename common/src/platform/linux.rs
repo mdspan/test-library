@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::elf::Genuine;
-use crate::time::Family;
 use crate::time::ticks::Times;
+use crate::time::{Family, Nanos};
 
 /// What the header's platform field carries for Linux.
 pub const OS_TAG: u32 = 1;
@@ -631,7 +631,9 @@ pub unsafe fn genuine_settimeofday(
 /// Sets a genuine clock, libc's convention, for a process this library is not faking.
 ///
 /// Through the raw syscall, avoiding libc for the reason [`genuine_clock_gettime`] does: the
-/// interposer exports `clock_settime`.
+/// interposer exports `clock_settime`. glibc refuses a nanosecond count outside a second with
+/// `EINVAL` before the kernel sees the call, which matters for the clocks the kernel refuses
+/// without reading the value, the CPU clocks among them, so this does the same there.
 ///
 /// # Safety
 /// `tp` must be null or valid for reads of a `timespec`.
@@ -640,6 +642,14 @@ pub unsafe fn genuine_clock_settime(
     clock: libc::clockid_t,
     tp: *const libc::timespec,
 ) -> libc::c_int {
+    if cfg!(target_env = "gnu") && !tp.is_null() {
+        // Safety: `tp` is non-null, so the caller's guarantee makes it valid for this read.
+        let nanos = unsafe { (*tp).tv_nsec };
+        if !(0..Nanos::SECOND).contains(&nanos) {
+            set_errno(libc::EINVAL);
+            return -1;
+        }
+    }
     // Safety: the caller guarantees `tp`, and the kernel takes the clock id as it comes.
     let result = unsafe {
         genuine_syscall(

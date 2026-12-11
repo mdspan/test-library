@@ -669,6 +669,24 @@ fn assert_passed_through(report: &Report) {
     }
 }
 
+/// A nanosecond count a second long, on CPU clocks no family holds: the program gets the answer
+/// its libc gives without the library, which for glibc refuses the value before the kernel refuses
+/// the clock.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_malformed_set_of_a_clock_no_family_holds_is_refused_as_libc_refuses_it() {
+    let alone = Run::prog("cpu_clock_set").without_library().run();
+    assert!(alone.stdout.contains("own.result=-1"), "{}", alone.stdout);
+    let dir = tempfile::tempdir().unwrap();
+    for env in [&[][..], &[("LIBTIMEWARP_RATE", "2")][..]] {
+        let mut run = Run::prog("cpu_clock_set").session_dir(dir.path());
+        for (name, value) in env {
+            run = run.env(name, value);
+        }
+        assert_eq!(run.run().stdout, alone.stdout, "{env:?}");
+    }
+}
+
 #[test]
 fn a_clock_the_kernel_cannot_set_is_refused_the_way_the_kernel_refuses_it() {
     for target in every_target() {
