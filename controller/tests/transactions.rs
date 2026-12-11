@@ -17,6 +17,7 @@
 
 mod fixture;
 
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use common::platform::clock;
@@ -255,6 +256,30 @@ fn monotonic_and_boottime_refuse_a_move_backwards() {
         transaction.commit().unwrap();
     }
     assert_ne!(fixture.live(), before);
+}
+
+#[test]
+fn a_refusal_is_handed_over_while_the_write_lock_is_still_held() {
+    let _one = one_at_a_time();
+    let fixture = fixture();
+    let lock = naming::lock_path(&fixture.path());
+    let held = || {
+        let file = std::fs::File::open(&lock).unwrap();
+        let mut request = common::sync::lock_request();
+        // Safety: the descriptor is open on the lock file and `request` is a live `flock`.
+        let probed =
+            unsafe { common::platform::probe_write_lock(file.as_raw_fd(), &raw mut request) };
+        assert_eq!(probed, 0);
+        i64::from(request.l_type) != i64::from(libc::F_UNLCK)
+    };
+
+    let mut transaction = fixture.controller.begin().unwrap();
+    transaction.shift(Family::Monotonic, Nanos(-1)).unwrap();
+    match transaction.commit_or_else(|refusal| (refusal, held())) {
+        Err((Error::WouldGoBackwards(Family::Monotonic), true)) => {}
+        other => panic!("the refusal was handed over as {other:?}"),
+    }
+    assert!(!held(), "the lock outlived the commit");
 }
 
 #[test]

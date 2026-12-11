@@ -301,6 +301,15 @@ impl<'a> Transaction<'a> {
     /// clear, so the section closes looking to a reader exactly like a writer that died between
     /// **W3** and **W7**.
     pub fn commit(self) -> Result<(), Error> {
+        self.commit_or_else(|refusal| refusal)
+    }
+
+    /// [`Transaction::commit`], with `refused` handed the refusal while the write lock is still
+    /// held, so whatever it puts back outside the session is back before another writer begins.
+    ///
+    /// # Errors
+    /// What `refused` makes of the first refused operation's [`Error`].
+    pub fn commit_or_else<E>(self, refused: impl FnOnce(Error) -> E) -> Result<(), E> {
         let Self {
             header,
             lock,
@@ -315,9 +324,10 @@ impl<'a> Transaction<'a> {
             }
             Ok(next)
         });
-        drop(lock); // W12
         drop(staged);
-        published.map_err(Error::from)
+        let outcome = published.map_err(|refusal| refused(Error::from(refusal)));
+        drop(lock); // W12
+        outcome
     }
 
     /// Discards the staged operations and releases the write lock, having written nothing.

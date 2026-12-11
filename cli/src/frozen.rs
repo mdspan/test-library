@@ -257,7 +257,7 @@ pub(crate) fn thaw(
 }
 
 /// Stages `steps`, writes `remembered` to `file`, and commits. When the commit is refused, `undo`
-/// is applied to what the file holds by then.
+/// is applied to what the file holds, before the write lock is released.
 fn commit(
     mut transaction: Transaction<'_>,
     steps: &[Step],
@@ -269,11 +269,12 @@ fn commit(
         step.stage(&mut transaction)?;
     }
     file.store(remembered)?;
-    transaction.commit().or_else(|refused| {
-        let mut now = file.load()?;
-        undo(&mut now);
-        file.store(&now)?;
-        Err(refused.into())
+    transaction.commit_or_else(|refused| {
+        let put_back = file.load().and_then(|mut now| {
+            undo(&mut now);
+            file.store(&now)
+        });
+        put_back.err().unwrap_or_else(|| refused.into())
     })
 }
 
