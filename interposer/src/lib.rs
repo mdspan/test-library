@@ -339,11 +339,13 @@ fn command_names() -> Vec<String> {
 
 /// The basename of the file this process runs, or `None` when it cannot be learned.
 ///
-/// `std::env::current_exe` resolves the file the same way on Linux, FreeBSD, and macOS alike,
-/// through `/proc/self/exe`, a `sysctl`, and `_NSGetExecutablePath` respectively, following any
-/// symbolic link on the way.
+/// `std::env::current_exe` asks `/proc/self/exe` on Linux and a `sysctl` on FreeBSD, which both
+/// name the file itself. On macOS it asks `_NSGetExecutablePath`, which answers the path the
+/// program was started by, a symbolic link's own when it was started through one, so the path is
+/// resolved here. A path that no longer resolves stands as it was answered.
 fn own_command() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
+    let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     Some(exe.file_name()?.to_string_lossy().into_owned())
 }
 
