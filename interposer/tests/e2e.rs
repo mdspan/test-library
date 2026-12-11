@@ -511,6 +511,7 @@ const INTERPOSED: &[&str] = &[
     "__xstat64",
     "adjtime",
     "aio_suspend",
+    "aio_suspend64",
     "alarm",
     "clock",
     "clock_gettime",

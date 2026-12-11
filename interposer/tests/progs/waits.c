@@ -516,6 +516,13 @@ static void aio_timeout(void) {
     timeout = spec_of(base_ns);
     begin();
     done("aio_suspend", base_ns, aio_suspend(list, 1, &timeout));
+#ifdef __GLIBC__
+    /* The name glibc's header gives the call where `_FILE_OFFSET_BITS` is 64. */
+    timeout = spec_of(base_ns);
+    begin();
+    done("aio_suspend64", base_ns,
+         aio_suspend64((const struct aiocb64 *const *)list, 1, &timeout));
+#endif
     /* The read is left where it is: closing the write end would complete it, and the process is
        about to leave anyway. */
 }

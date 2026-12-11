@@ -418,6 +418,14 @@ genuine! {
         timeout: *const libc::timespec,
     ) -> libc::c_int;
 
+    /// The genuine `aio_suspend64`, which glibc exports and musl has not since 1.2.4.
+    #[cfg(target_os = "linux")]
+    fn aio_suspend64(
+        list: *const *const libc::aiocb,
+        nent: libc::c_int,
+        timeout: *const libc::timespec,
+    ) -> libc::c_int;
+
     /// The genuine `kevent`, the BSDs' own way of waiting on a set of events with a deadline.
     #[cfg(any(target_os = "freebsd", target_os = "macos"))]
     fn kevent(

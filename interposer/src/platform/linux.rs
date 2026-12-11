@@ -644,6 +644,18 @@ pub(super) unsafe extern "C" fn aio_suspend(
 /// # Safety
 /// Called by the program with libc's contract for this function.
 #[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn aio_suspend64(
+    list: *const *const libc::aiocb,
+    nent: libc::c_int,
+    timeout: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: the caller is the program, calling under libc's contract.
+    unsafe { wait::aio_suspend64(list, nent, timeout) }
+}
+
+/// # Safety
+/// Called by the program with libc's contract for this function.
+#[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn recvmmsg(
     sockfd: libc::c_int,
     msgvec: *mut libc::mmsghdr,

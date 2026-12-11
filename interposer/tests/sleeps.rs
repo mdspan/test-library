@@ -66,6 +66,7 @@ const MONOTONIC_WAITS: &[&str] = &[
     "epoll_pwait2",
     "sigtimedwait",
     "aio_suspend",
+    "aio_suspend64",
     "recvmmsg",
     "pthread_cond_timedwait_monotonic",
     "pthread_cond_clockwait",

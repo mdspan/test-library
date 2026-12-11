@@ -1576,6 +1576,32 @@ pub(crate) unsafe fn aio_suspend(
     unsafe { genuine::aio_suspend(list, nent, timeout) }.unwrap_or_else(unsupported)
 }
 
+/// `aio_suspend` under the name glibc's header gives it where `_FILE_OFFSET_BITS` is 64, as a
+/// build with meson's defaults has it, over a list of the same type on every 64-bit Linux. Where
+/// libc exports no such name, as musl has not since 1.2.4, the genuine function is the plain one,
+/// which is where musl's loader sends the name.
+///
+/// # Safety
+/// As [`aio_suspend`].
+#[cfg(target_os = "linux")]
+#[inline]
+pub(crate) unsafe fn aio_suspend64(
+    list: *const *const libc::aiocb,
+    nent: libc::c_int,
+    timeout: *const libc::timespec,
+) -> libc::c_int {
+    // Safety: `timeout` is the caller's, read only where it is non-null.
+    let converted =
+        unsafe { relative_timeout(Func::AioSuspend, monotonic_timebase(), timeout, None) };
+    let timeout = converted.as_ref().map_or(timeout, ptr::from_ref);
+    // Safety: the list is the caller's, passed on unchanged.
+    let named = unsafe { genuine::aio_suspend64(list, nent, timeout) };
+    named
+        // Safety: as above.
+        .or_else(|| unsafe { genuine::aio_suspend(list, nent, timeout) })
+        .unwrap_or_else(unsupported)
+}
+
 /// # Safety
 /// `msgvec` must be valid for `vlen` `mmsghdr`s, and `timeout` null or valid for reads and writes
 /// of a `timespec`.
