@@ -22,6 +22,9 @@ use failure::Failure;
 use output::Output;
 
 fn main() -> ExitCode {
+    // A program of a session that runs the tool passes the library on to it, and on macOS the
+    // library's replacements then answer this program's own clock calls from that session.
+    common::platform::read_past_library();
     let mut out = Output::new(BufWriter::new(io::stdout().lock()));
     let ran = match args::parse(std::env::args_os().skip(1)) {
         Ok(Parsed::Help) => out.text(&args::help()),

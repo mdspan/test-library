@@ -9,6 +9,7 @@
 //! | `default_timebase` | The first clock in a family's column of the family table. FreeBSD answers from the running kernel, because the names crossed over at 15.0. |
 //! | `genuine_clock_gettime` | Reads a genuine clock into the caller's `timespec`, libc's convention. Async-signal-safe, and never routed through a symbol we interpose. |
 //! | `prime_genuine` | Settles, from the constructor, how `genuine_clock_gettime` reads: the kernel's vDSO on Linux, libc on FreeBSD. On both it also has libc read its own clock once, which ties a libc that finds the kernel's clock data at its first read to that data. Nothing on macOS, where dyld settles it at load. |
+//! | `read_past_library` | Called by a program that is not the library, such as the tool, before it reads a clock: has `genuine_clock_gettime` reach past a library of ours loaded into that program. Only macOS has anything to do, where dyld points the program's own imports at the library's replacements; elsewhere its genuine clock already reaches no name the library interposes. |
 //! | `genuine_times` | Reads the genuine CPU times and elapsed ticks `times` reports, as [`Times`](crate::time::ticks::Times) counts 64 bits wide, or `None` with `errno` set. Never routed through a symbol we interpose. |
 //! | `genuine_getrusage` | Reads the genuine `rusage` of a target, libc's convention. Never routed through a symbol we interpose. |
 //! | `genuine_settimeofday`, `genuine_clock_settime`, `genuine_adjtime` | Set the genuine clock, libc's convention, for a process this library is not faking. |

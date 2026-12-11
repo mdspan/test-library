@@ -372,6 +372,46 @@ fn a_controller_reads_the_hook_a_session_carries() {
     controller.begin().unwrap().abort();
 }
 
+#[test]
+fn the_tool_run_by_a_program_of_a_session_changes_and_reads_that_session() {
+    let _one = one_at_a_time();
+    let dir = tempfile::tempdir().unwrap();
+    // Monotonic a day ahead, so a reading the session fakes twice is a day off.
+    let report = harness::Run::prog("probe")
+        .session_dir(dir.path())
+        .env("LIBTIMEWARP_MONOTONIC_SHIFT", "1d")
+        .run();
+    let path = report.get("probe.shared").to_owned();
+    let controller = Controller::attach(Path::new(&path)).unwrap();
+
+    // The library loaded into the tool and attached to the session the tool changes, which is
+    // what a program of the session passes on to the tool it runs.
+    let tool = |args: &[&str]| {
+        let mut run = harness::Run::new(harness::tool())
+            .session_dir(dir.path())
+            .env("LIBTIMEWARP__SHARED_FILE", &path)
+            .within(std::time::Duration::from_secs(60));
+        for arg in args {
+            run = run.arg(*arg);
+        }
+        run.run()
+    };
+
+    tool(&["--session", &path, "set-rate", "monotonic", "3"]);
+    assert_eq!(
+        controller.info().monotonic.rate,
+        Rate::from_f64(3.0).unwrap()
+    );
+
+    let before = controller.get(Family::Monotonic).unwrap();
+    let read = tool(&["--session", &path, "get", "monotonic"]).nanos("monotonic.ns");
+    let after = controller.get(Family::Monotonic).unwrap();
+    assert!(
+        (before.0..=after.0).contains(&read),
+        "the tool read {read}, outside [{before:?}, {after:?}]"
+    );
+}
+
 /// The `tick=` lines of a run, each the wall clock, Monotonic and Boottime as the program read
 /// them.
 fn parse(printed: &str) -> Vec<[i64; 3]> {

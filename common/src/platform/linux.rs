@@ -412,6 +412,13 @@ const ABSENT: usize = 1;
 /// half of the return register the callee's to leave as it likes.
 type VdsoClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
 
+/// Nothing to do: the genuine clock of a program that is not the library reaches past it.
+///
+/// Such a program finds the kernel's vDSO at its first read, and a lookup made after a library
+/// loaded beside it has put its own object in the auxiliary vector refuses that object's entries
+/// and settles on the system call.
+pub const fn read_past_library() {}
+
 /// Finds the kernel's vDSO clock now, while the auxiliary vector still names the kernel's object,
 /// and has libc find its own.
 ///

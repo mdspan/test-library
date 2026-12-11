@@ -413,6 +413,10 @@ type LibcClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespe
 /// libc on the kernel's page. Until this has run, and in a process that never runs it, the clock
 /// is read through the system call.
 ///
+/// Nothing to do: a program that is not the library never primes, so its genuine clock is the
+/// system call, which no library loaded beside it can answer.
+pub const fn read_past_library() {}
+
 /// A lookup takes the loader's lock, which is why this belongs to the constructor rather than to
 /// the first read.
 pub fn prime_genuine() {

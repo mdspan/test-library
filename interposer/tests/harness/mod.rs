@@ -78,6 +78,29 @@ pub(crate) fn release_library() -> PathBuf {
         .clone()
 }
 
+static TOOL: OnceLock<PathBuf> = OnceLock::new();
+
+/// The `libtimewarp` tool, built beside the library under test, for a case that runs it the way a
+/// program of a session would.
+pub(crate) fn tool() -> PathBuf {
+    TOOL.get_or_init(|| {
+        let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cargo
+            .args(["build", "-p", "cli"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env_remove("CARGO_MAKEFLAGS");
+        if target_dir().ends_with("release") {
+            cargo.arg("--release");
+        }
+        let status = cargo.status().expect("cargo builds the tool");
+        assert!(status.success(), "building the tool");
+        let path = target_dir().join(format!("libtimewarp{}", std::env::consts::EXE_SUFFIX));
+        assert!(path.exists(), "{} was not built", path.display());
+        path
+    })
+    .clone()
+}
+
 /// The disassembler a case reads machine code with: binutils' `objdump`, unless `OBJDUMP` names
 /// another, the way `CC` names the C compiler.
 pub(crate) fn objdump() -> Command {

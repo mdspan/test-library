@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::ptr;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::time::ticks::{self, Times};
 use crate::time::{Family, Nanos};
@@ -171,6 +172,36 @@ const CLK_TCK: i64 = 100;
 /// bound before any code of the process ran.
 pub const fn prime_genuine() {}
 
+/// What `libtimewarp_genuine_clock_gettime` is called through: `clock_gettime`'s shape.
+type ClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
+
+/// The genuine clock the library exports, where a program that is not the library asked for it
+/// with [`read_past_library`] and found the library loaded into it; null otherwise.
+static PAST_LIBRARY: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// Has every genuine clock read of this program go through the library's own export, where the
+/// library is loaded into it. For a program that is not the library, before its first clock read.
+///
+/// dyld points the imports of every image but the library's own at the library's replacements, so
+/// this program's own calls to the clock functions would read the session the library loaded
+/// beside it attached to: faked, and while this program holds that session's write section open,
+/// never. The export reads through the library's imports, which dyld binds to libSystem's.
+pub fn read_past_library() {
+    // Safety: the name is NUL-terminated, and `RTLD_DEFAULT` asks every image of the process.
+    let found = unsafe {
+        libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"libtimewarp_genuine_clock_gettime".as_ptr(),
+        )
+    };
+    if found.is_null() {
+        // `dlerror` reports and clears, so the program's next one is its own.
+        // Safety: `dlerror` takes nothing and reports on the calling thread alone.
+        let _reported = unsafe { libc::dlerror() };
+    }
+    PAST_LIBRARY.store(found, Ordering::Release);
+}
+
 /// Reads a genuine clock. libc's convention.
 ///
 /// libSystem's `clock_gettime` reads the four counter clocks through `mach_absolute_time` and its
@@ -185,6 +216,13 @@ pub unsafe fn genuine_clock_gettime(
     clock: libc::clockid_t,
     ts: *mut libc::timespec,
 ) -> libc::c_int {
+    let past = PAST_LIBRARY.load(Ordering::Acquire);
+    if !past.is_null() {
+        // Safety: the library exports the name with exactly this signature.
+        let read = unsafe { std::mem::transmute::<*mut c_void, ClockGettime>(past) };
+        // Safety: the caller guarantees `ts`, which passes on unchanged.
+        return unsafe { read(clock, ts) };
+    }
     let counter: unsafe extern "C" fn() -> u64 = match clock {
         clock::MONOTONIC => mach_absolute_time,
         clock::MONOTONIC_APPROX => mach_approximate_time,
