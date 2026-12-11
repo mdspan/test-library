@@ -209,6 +209,26 @@ pub(crate) fn deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> Option<
     deadline_from(func, clock, at, reading)
 }
 
+/// The genuine deadline on `clock` that a timer's fake absolute expiry becomes, or `None` when the
+/// arm passes through as the program wrote it.
+///
+/// An expiry still ahead becomes one as [`deadline`] has it. One the clock has already passed fires
+/// at once all the same, and it keeps its place as well: the kernel counts the periods a repeating
+/// timer has missed since such an expiry, and fires the later ones on the grid that expiry starts.
+/// So the time the clock has run past it converts as a duration does and is taken back from the
+/// genuine now, though never past the zero of the clock, which an arm may not name.
+#[inline]
+pub(crate) fn expiry_deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> Option<Nanos> {
+    let reading = Reading::of(func, clock)?;
+    let passed = reading.showing.saturating_sub(at);
+    if passed.0 <= 0 || remaining_until(at, reading.showing).is_none() {
+        return deadline_from(func, clock, at, reading);
+    }
+    let genuine_passed = genuine_remaining(func, clock, passed, reading.faked)?;
+    let genuine_now = platform::genuine_nanos(clock)?;
+    Some(Nanos(genuine_now.saturating_sub(genuine_passed).0.max(0)))
+}
+
 /// What a program reads on a clock: the value, and whether the session faked it or it is the
 /// genuine clock's own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

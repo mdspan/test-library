@@ -64,11 +64,14 @@ const fn itimer_clock(which: libc::c_int) -> Option<libc::clockid_t> {
 }
 
 /// The genuine `(expiry, interval)` a fake pair becomes, or `None` when the arm passes through as
-/// the program wrote it: it disarms the timer, or nothing fakes this clock.
+/// the program wrote it: it sets nothing, or nothing fakes this clock.
 ///
 /// The expiry is converted first, because it is the field that decides whether the timer is armed
 /// at all, and an interval of nothing is a timer that does not repeat rather than a duration. Each
-/// field the program set stays set, however short the rate or the hook makes it.
+/// field the program set stays set, however short the rate or the hook makes it. A disarm keeps its
+/// expiry of nothing and has its interval converted all the same: the kernel keeps the interval of
+/// a disarmed timerfd and of a disarmed interval timer that counts consumption, and a query hands
+/// it back to be converted the other way.
 #[inline]
 fn armed(
     func: Func,
@@ -78,10 +81,13 @@ fn armed(
     absolute: bool,
 ) -> Option<(Nanos, Nanos)> {
     if expiry.0 == 0 {
-        return None;
+        if interval.0 == 0 {
+            return None;
+        }
+        return Some((Nanos::ZERO, genuine_interval(func, clock, interval)?));
     }
     let genuine_expiry = if absolute {
-        wait::deadline(func, clock, expiry)?
+        wait::expiry_deadline(func, clock, expiry)?
     } else {
         wait::genuine_duration(func, clock, expiry)?
     };

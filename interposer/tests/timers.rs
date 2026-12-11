@@ -713,6 +713,56 @@ fn a_short_interval_still_reads_as_one_on_a_slow_clock() {
     assert_still_armed(&report, &[]);
 }
 
+/// What `repeating` reports in `mode`: under the library with `env`, or with no library at all
+/// where `env` is `None`.
+fn repeating(dir: &Path, mode: &str, env: Option<&[(&str, &str)]>) -> Report {
+    let mut run = Run::new(harness::program_with("repeating", EXTRA_LIBRARIES))
+        .arg(mode)
+        .session_dir(dir)
+        .within(std::time::Duration::from_secs(60));
+    match env {
+        Some(env) => {
+            for (name, value) in env {
+                run = run.env(name, value);
+            }
+        }
+        None => run = run.without_library(),
+    }
+    run.run()
+}
+
+#[test]
+fn a_repeating_timer_whose_start_has_passed_counts_the_periods_it_missed() {
+    let dir = tempfile::tempdir().unwrap();
+    let alone = repeating(dir.path(), "missed", None);
+    let keys: Vec<String> = alone.under("").into_iter().map(|(key, _)| key).collect();
+    for key in &keys {
+        assert!(
+            alone.nanos(key) > 1,
+            "{key} counted no missed period:\n{}",
+            alone.stdout
+        );
+    }
+    // No session setting, and a clock ten times as fast and one half as fast: the start is ten and
+    // a half of the program's periods back on each.
+    for env in [&[][..], &every_rate("10")[..], &every_rate("0.5")[..]] {
+        let faked = repeating(dir.path(), "missed", Some(env));
+        for key in &keys {
+            assert_eq!(faked.get(key), alone.get(key), "{key} under {env:?}");
+        }
+    }
+}
+
+#[test]
+fn a_disarmed_timer_reads_back_the_interval_it_was_disarmed_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let alone = repeating(dir.path(), "disarm", None);
+    // A second at a rate of four is a whole number of genuine microseconds, so the interval timers'
+    // `timeval` carries it exactly.
+    let faked = repeating(dir.path(), "disarm", Some(&every_rate("4")));
+    assert_eq!(faked.stdout, alone.stdout);
+}
+
 #[test]
 fn a_hook_that_answers_an_arm_with_nothing_fires_the_timer_at_once() {
     let dir = tempfile::tempdir().unwrap();
