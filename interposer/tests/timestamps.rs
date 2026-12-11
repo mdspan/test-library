@@ -251,6 +251,31 @@ fn a_stat_buffer_carries_a_birth_time_faked_with_the_rest() {
     }
 }
 
+/// FreeBSD fills in a birth time the filesystem does not keep as one second before 1970. That is
+/// no instant a clock could move, and a program that asks whether a file has a birth time compares
+/// with it.
+#[cfg(target_os = "freebsd")]
+#[test]
+fn a_birth_time_the_filesystem_does_not_keep_stays_the_kernel_s_word_for_it() {
+    let absent = |report: &Report| {
+        (
+            report.nanos("devfs.btime.sec"),
+            report.nanos("devfs.btime.nsec"),
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = Run::prog("stamps")
+        .without_library()
+        .arg(dir.path().to_string_lossy())
+        .arg(TARGET_SECONDS.to_string())
+        .run();
+    assert_eq!(absent(&genuine), (-1, 0), "devfs keeps a birth time here");
+
+    let dir = tempfile::tempdir().unwrap();
+    let faked = stamps(dir.path(), &[("LIBTIMEWARP_SHIFT", "-2h")]);
+    assert_eq!(absent(&faked), (-1, 0));
+}
+
 #[test]
 fn a_touch_with_an_explicit_time_reads_back_what_the_program_set() {
     // Setting the clock anchors it at a genuine reading with nanoseconds of its own, so the

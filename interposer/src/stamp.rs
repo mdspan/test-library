@@ -133,10 +133,27 @@ fn instant(seconds: i64, nanos: i64) -> Option<Nanos> {
         .map(Nanos)
 }
 
+/// Whether the timestamp at `place` in a `stat` buffer is the kernel's word for a birth time the
+/// filesystem does not keep: on FreeBSD, the last of the four, at one second before 1970 to the
+/// nanosecond. It names no instant, so it stands as the kernel wrote it.
+#[cfg(target_os = "freebsd")]
+const fn no_birth_time(place: usize, seconds: libc::time_t, nanos: i64) -> bool {
+    place == STAMPS - 1 && seconds == -1 && nanos == 0
+}
+
+/// The same where the kernel has no such word, and every timestamp is one.
+#[cfg(not(target_os = "freebsd"))]
+const fn no_birth_time(_place: usize, _seconds: libc::time_t, _nanos: i64) -> bool {
+    false
+}
+
 /// Rewrites every timestamp of a buffer the genuine call has just filled.
 #[inline]
 fn show_stamps<T: Stamped>(func: Func, buf: &mut T) {
-    for (seconds, nanos) in buf.stamps() {
+    for (place, (seconds, nanos)) in buf.stamps().into_iter().enumerate() {
+        if no_birth_time(place, *seconds, *nanos) {
+            continue;
+        }
         let Some(stamp) = instant(*seconds, *nanos) else {
             continue;
         };
