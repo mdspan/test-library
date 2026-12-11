@@ -983,7 +983,18 @@ fn copy_params(from: &layout::Params, to: &layout::Params) {
 pub fn attach(path: &Path) -> Result<Session, SessionError> {
     let path = naming::absolute(path)?;
     if let Some(dir) = path.parent() {
-        check_dir(dir)?;
+        // A directory that is not there holds no session file either.
+        check_dir(dir).map_err(|err| match err {
+            SessionError::Io(io)
+                if matches!(
+                    io.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                SessionError::NoSession
+            }
+            other => other,
+        })?;
     }
 
     let c_path = cstring(&path)?;

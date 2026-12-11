@@ -338,6 +338,19 @@ fn attaching_to_nothing_says_so() {
 }
 
 #[test]
+fn attaching_in_a_directory_that_is_not_there_says_there_is_no_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = attach(&tmp.path().join("gone/libtimewarp/absent.session")).unwrap_err();
+    assert!(matches!(err, SessionError::NoSession), "{err:?}");
+
+    // A path through a file names no directory either.
+    let plain = tmp.path().join("plain");
+    fs::write(&plain, b"").unwrap();
+    let err = attach(&plain.join("libtimewarp/absent.session")).unwrap_err();
+    assert!(matches!(err, SessionError::NoSession), "{err:?}");
+}
+
+#[test]
 fn a_foreign_file_is_refused_and_left_in_place() {
     let tmp = tempfile::tempdir().unwrap();
     let setup = setup_in(tmp.path());
