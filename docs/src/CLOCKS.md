@@ -17,10 +17,10 @@ to a whole family at once.
 Every clock in a family shows the family's value. On Linux, for example,
 `CLOCK_MONOTONIC_RAW` shows the same time as a faked `CLOCK_MONOTONIC`.
 `CLOCK_TAI` is the one clock with an offset of its own: it shows the
-Realtime family plus the number of leap seconds TAI is ahead today. On
-FreeBSD 15 the system only knows that number once a time daemon such as
-`ntpd` has set it; a session started before then shows `CLOCK_TAI` equal
-to the Realtime family.
+Realtime family plus the number of leap seconds TAI is ahead today. The
+system knows that number only once a time daemon such as `ntpd` or `chrony`
+has set it, which many systems never do; a session started before then
+shows `CLOCK_TAI` equal to the Realtime family.
 
 ## Which Clock Is in Which Family
 
@@ -56,8 +56,8 @@ would without the library; see [Setting the Time](COVERAGE.md#setting-the-time).
 ## Timebases
 
 Each of Realtime, Monotonic, and Boottime follows a real clock, called its
-**timebase**, and runs at its rate relative to it. By default each family
-follows the real clock of the same name:
+**timebase**, and runs at its rate relative to it. By default the
+timebase is this one:
 
 | Family | Linux | macOS | FreeBSD |
 | --- | --- | --- | --- |
@@ -99,6 +99,7 @@ scaled on its own.
   do their waits on it. A wait on the wall clock never ends: `timeout`,
   `alarm`, `setitimer(ITIMER_REAL)`, `sem_timedwait`, and a condition
   variable on its default clock all wait for the frozen date to move.
-- **Freeze everything.** `LIBTIMEWARP_RATE=0`. Programs that sleep under
-  it never wake; see
+- **Freeze everything.** `LIBTIMEWARP_RATE=0 LIBTIMEWARP_CPU_RATE=0`.
+  `LIBTIMEWARP_RATE=0` alone leaves the CPU clocks running. Programs that
+  sleep under a frozen clock never wake; see
   [What Gets Faked](COVERAGE.md#sleeps-timeouts-and-timers).

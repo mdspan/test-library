@@ -9,7 +9,8 @@ the groups.
 
 | Platform | Functions |
 | --- | --- |
-| all | `clock_gettime`, `gettimeofday`, `time`, `timespec_get`, `ftime` |
+| all | `clock_gettime`, `gettimeofday`, `time`, `timespec_get` |
+| Linux, macOS | `ftime` |
 | all, CPU time | `clock`, `times`, and `getrusage` for the process itself and, where the platform has it, the calling thread |
 | Linux | `syscall()` with `SYS_clock_gettime`, `SYS_gettimeofday`, or `SYS_time` |
 | macOS | `mach_absolute_time`, `mach_continuous_time`, `mach_approximate_time`, `mach_continuous_approximate_time`, `clock_gettime_nsec_np`, and `clock_get_time` on a port from `host_get_clock_service` |
@@ -34,8 +35,8 @@ ticks, which follows the Monotonic family.
 
 | Group | Platform | Functions |
 | --- | --- | --- |
-| sleeps | all | `nanosleep`, `sleep`, `usleep`, `thrd_sleep` |
-| sleeps | Linux, FreeBSD | `clock_nanosleep` |
+| sleeps | all | `nanosleep`, `sleep`, `usleep` |
+| sleeps | Linux, FreeBSD | `clock_nanosleep`, `thrd_sleep` |
 | sleeps | Linux | `syscall()` with `SYS_nanosleep` or `SYS_clock_nanosleep` |
 | sleeps | macOS | `mach_wait_until` |
 | timeouts | all | `poll`, `select`, `pselect`, `pthread_cond_timedwait`, `aio_suspend` |
@@ -154,20 +155,22 @@ Reading a date converts it from real time to faked time, and setting one
 converts it back, so a file you touch now shows now to every program in the
 session. A timestamp from 1970 or later that would fall before 1970 on the
 faked clock shows as 1970; one already before 1970 converts like any other.
-A date before 1678 or after 2262, which some filesystems keep, is not
-converted either way. The birth time FreeBSD reports for a file whose
-filesystem keeps none, one second before 1970, is not converted either.
+A date before 1677-09-21 or after 2262-04-11, which some filesystems
+keep, is not converted either way. The birth time FreeBSD reports for a
+file whose filesystem keeps none, one second before 1970, is not converted
+either.
 Under a frozen wall clock, setting a date stores the real current time.
 
 A date you set reads back as you set it, to the nanosecond, whichever call
-set it. Above a rate of 1 the faked clock skips nanoseconds, and a date
-reads back fewer than that many nanoseconds later. With a wall clock
-[timebase](CLOCKS.md#timebases) other than `CLOCK_REALTIME`, each read and
-each set converts against its own pair of readings of the two clocks, so a
-date can move by microseconds from one read to the next, and one set to a
-whole second can read back just before it. A date the system
-refuses, such as a fraction of a second outside its range, gets the error
-the system gives it; macOS refuses none.
+set it, unless it is before 1970 and lands on a real date from 1970 on,
+which shows as 1970 by the rule above. Above a rate of 1 the faked clock
+skips nanoseconds, and a date reads back fewer than that many nanoseconds
+later. With a wall clock [timebase](CLOCKS.md#timebases) other than
+`CLOCK_REALTIME`, each read and each set converts against its own pair of
+readings of the two clocks, so a date can move by microseconds from one
+read to the next, and one set to a whole second can read back just before
+it. A date the system refuses, such as a fraction of a second outside its
+range, gets the error the system gives it; macOS refuses none.
 
 **A live change to the wall clock moves every file's dates with it.** Each
 read and each set converts through the wall clock as it runs at that
@@ -215,8 +218,9 @@ a time and a timezone; each gets `EINVAL`, as it does without the library.
 - The CPU time `wait3` and `wait4` report for a child that ended, and
   FreeBSD's `wait6`. Under a Cpu rate other than 1 they report the child's
   real usage, where `getrusage(RUSAGE_CHILDREN)` and `times` report it
-  scaled, so a shell's `time` and GNU `time`, which read it through `wait4`
-  and `wait3`, disagree with what the child read of itself.
+  scaled, so zsh's `time` and GNU `time`, which read it through `wait4` and
+  `wait3`, disagree with what the child read of itself. Bash's `time` reads
+  `getrusage` and agrees with it.
 - The clocks listed under [Which Clock Is in Which Family](CLOCKS.md#which-clock-is-in-which-family)
   as never faked.
 - Programs that read the time without the C library, beyond the ones

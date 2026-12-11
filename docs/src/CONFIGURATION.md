@@ -121,8 +121,8 @@ Some combinations are worth knowing:
   A bare number is seconds, so `-7200` and `-2h` are the same. Write a
   year in days, `365d`.
 - **Dates** are RFC 3339 timestamps, `2020-01-01T00:00:00Z`, or `@`
-  followed by Unix seconds, `@1577836800`. Any date between the years 1678
-  and 2262 works.
+  followed by Unix seconds, `@1577836800`. Any date from
+  `1677-09-21T00:12:44Z` to `2262-04-11T23:47:16Z` works.
 - **Rates** are non-negative numbers. `0` freezes the family.
 - **Clock names** are the C names, `CLOCK_MONOTONIC_RAW` for example.
   [Clocks and Families](CLOCKS.md) lists the ones each platform has.
@@ -219,9 +219,10 @@ These are wrong values:
 - a duration, date, rate, or clock name that does not parse;
 - a negative rate;
 - `LIBTIMEWARP_TIME` together with a wall-clock shift;
-- a date outside 1678 to 2262;
-- a monotonic shift that would take the clock below zero, or past the
-  year 2262;
+- a date, or a wall-clock shift that lands on one, before
+  `1677-09-21T00:12:44Z` or after `2262-04-11T23:47:16Z`;
+- a monotonic shift that would take the clock below zero, or past about
+  292 years;
 - a clock name that cannot be that family's
   [timebase](CLOCKS.md#timebases);
 - a hook that fails to load, or whose `libtimewarp_hook_init` refuses;

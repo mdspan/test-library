@@ -138,7 +138,8 @@ library on like any other.
 - A program that reads the hardware counter itself, without calling
   `mach_absolute_time`, reads the real counter. So do the system libraries,
   which read it that way.
-- A clock port a system library obtained reads real time.
+- On Apple silicon, a clock port a system library obtained reads real
+  time.
 - On Intel Macs, programs built against SDKs old enough to use the 32-bit
   inode `stat` see real file dates.
 

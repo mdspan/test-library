@@ -33,7 +33,8 @@ The rules:
   already have read; an earlier operation of the same transaction is not
   shown to anyone until the transaction commits, so a later one may move
   back from it.
-- **The wall clock accepts any date** between the years 1678 and 2262.
+- **The wall clock accepts any date** from `1677-09-21T00:12:44Z` to
+  `2262-04-11T23:47:16Z`.
 - **Cpu can't be changed.** Its rate is fixed when the session is created,
   and it has no single value to get.
 - **A refused operation cancels the transaction.** Nothing in it is
@@ -67,5 +68,5 @@ A refused change or read reports one of these codes, and
 | `bad_argument` | A value out of range: a negative rate, a date outside the range, or an operation the family doesn't take. |
 | `would_go_backwards` | A backwards move on Monotonic or Boottime. |
 | `unsupported_for_keeper` | A change to a session on the `null` keeper. |
-| `not_ours` | The file or its directory belongs to another user, or is the wrong kind of file. |
+| `not_ours` | The file or its directory belongs to another user or is the wrong kind of file, or the directory has a mode other than `0700`. |
 | `io` | The operating system refused something else. |

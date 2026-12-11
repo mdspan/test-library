@@ -187,15 +187,21 @@ The options go before the command:
 libtimewarp --creator 4321 set-rate realtime 0
 ```
 
-`--pid` works for the programs a faked program starts, and fails for the
-program you started yourself: the tool reads the session's location from
-the process's environment, and that process received its environment before
-the library chose the session. `--creator` covers it.
+`--pid` works for the programs a faked program starts. On Linux and macOS
+it fails for the program you started yourself: the tool reads the session's
+location from the process's environment as the process received it, before
+the library chose the session. On FreeBSD the tool reads that environment
+as the library left it, with the session's name in it, so `--pid` works for
+that program too when it was started with `LIBTIMEWARP__SHARED_FILE` or a
+variable that only a new session reads; see
+[How Programs Find the Session](SESSIONS.md#how-programs-find-the-session).
+`--creator` covers every case.
 
 The tool computes the session directory the same way the library does, so
 run it with the same `LIBTIMEWARP_SESSION_DIR`, `XDG_RUNTIME_DIR`, and
 `TMPDIR` as the faked programs, or pass `--dir`. It reads
 `LIBTIMEWARP_SESSION_DIR` from the
 [configuration file](CONFIGURATION.md#the-configuration-file) too, when
-the environment leaves it unset. A relative directory is taken against the
-directory the tool runs in, and `list` prints it as an absolute path.
+the environment leaves it unset. A relative `LIBTIMEWARP_SESSION_DIR` is
+taken against the directory the tool runs in, and `list` prints it as an
+absolute path; `list` prints a relative `--dir` as given.

@@ -29,8 +29,11 @@ libtimewarp[26663] error: LIBTIMEWARP_RATE: not a valid value
 | `info` | A setting this build of the library ignores, such as asking for Go support from a build without it, or a program the library cannot fake Go in. |
 | `debug` | On FreeBSD, a program that is not written in Go, so has no Go clock routines to take over. |
 
-A healthy session logs nothing at `info` or above. Each problem is logged
-once per program.
+A healthy session logs nothing at `info` or above, except the `warn` line
+of a program started with neither `LIBTIMEWARP__SHARED_FILE` nor a variable
+that only a new session reads, such as one that takes every setting from
+the [configuration file](CONFIGURATION.md#the-configuration-file). Each
+problem is logged once per program.
 
 ## Faults
 
