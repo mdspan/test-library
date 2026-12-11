@@ -202,6 +202,14 @@ static void read_them_all(void) {
 #endif
     /* Where the birth time sits in the `stat` buffer, every reader above has already reported it. */
     printf("birth.in_stat=%d\n", BIRTH_IN_STAT);
+#ifdef __FreeBSD__
+    /* A file of devfs, which keeps no birth time. The kernel's word for that is one second before
+       1970, reported in its two halves. */
+    if (stat("/dev/null", &st) == 0) {
+        printf("devfs.btime.sec=%lld\n", (long long)BTIME_OF(&st).tv_sec);
+        printf("devfs.btime.nsec=%lld\n", (long long)BTIME_OF(&st).tv_nsec);
+    }
+#endif
 }
 
 #ifdef STATX_BASIC_STATS

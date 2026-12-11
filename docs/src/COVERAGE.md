@@ -146,8 +146,9 @@ converts it back, so a file you touch now shows now to every program in the
 session. A timestamp from 1970 or later that would fall before 1970 on the
 faked clock shows as 1970; one already before 1970 converts like any other.
 A date before 1678 or after 2262, which some filesystems keep, is not
-converted either way. Under a frozen wall clock, setting a date stores the
-real current time.
+converted either way. The birth time FreeBSD reports for a file whose
+filesystem keeps none, one second before 1970, is not converted either.
+Under a frozen wall clock, setting a date stores the real current time.
 
 A date you set reads back as you set it, to the nanosecond, whichever call
 set it. Above a rate of 1 the faked clock skips nanoseconds, and a date
