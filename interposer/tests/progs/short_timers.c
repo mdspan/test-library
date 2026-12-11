@@ -6,6 +6,8 @@
    can carry, or slow enough that a remaining converted back does, so a field the program set has
    to stay set through the arm and through the query. `alarm` as argv[2] adds `alarm(1)`, which
    only a clock millions of times faster than the genuine one brings under a genuine microsecond.
+   `specs` as argv[2] leaves out the timers that count in a `timeval`, for a run whose count of
+   units is a short wait in nanoseconds and a long one in microseconds.
 
    Linked against the library rather than preloading it, so the genuine clock comes from the
    library's own symbol. Every wait here spins on that clock around a check that takes no timeout,
@@ -231,7 +233,9 @@ int main(int argc, char **argv) {
     sigaddset(&blocked, SIGUSR1);
     sigprocmask(SIG_BLOCK, &blocked, NULL);
 
-    interval_timers(argc > 2 && strcmp(argv[2], "alarm") == 0);
+    if (argc <= 2 || strcmp(argv[2], "specs") != 0) {
+        interval_timers(argc > 2 && strcmp(argv[2], "alarm") == 0);
+    }
 #ifndef __APPLE__
     posix_timer();
 #endif

@@ -586,6 +586,16 @@ const SHORT_INTERVALS: &[&str] = &["getitimer", "setitimer_old"];
 /// One run of `short_timers`, arming each timer for `units` of the least its struct can name, and
 /// `alarm(1)` beside them when `alarm` says so.
 fn short_timers(dir: &Path, units: i64, alarm: bool, env: &[(&str, &str)]) -> Report {
+    run_short_timers(dir, units, alarm.then_some("alarm"), env)
+}
+
+/// One run of `short_timers` with the timers that carry a `timespec` alone, each armed for
+/// `nanos` nanoseconds.
+fn short_spec_timers(dir: &Path, nanos: i64, env: &[(&str, &str)]) -> Report {
+    run_short_timers(dir, nanos, Some("specs"), env)
+}
+
+fn run_short_timers(dir: &Path, units: i64, mode: Option<&str>, env: &[(&str, &str)]) -> Report {
     let mut run = Run::new(harness::program_linked_with(
         "short_timers",
         EXTRA_LIBRARIES,
@@ -593,8 +603,8 @@ fn short_timers(dir: &Path, units: i64, alarm: bool, env: &[(&str, &str)]) -> Re
     .without_library()
     .session_dir(dir)
     .arg(units.to_string());
-    if alarm {
-        run = run.arg("alarm");
+    if let Some(mode) = mode {
+        run = run.arg(mode);
     }
     for (name, value) in env {
         run = run.env(name, value);
@@ -678,13 +688,16 @@ const NANOSECOND_INTERVALS: &[&str] = &[];
 #[test]
 fn an_interval_reads_back_as_the_program_set_it_on_a_slow_clock() {
     let dir = tempfile::tempdir().unwrap();
-    // A thousand fake nanoseconds at 0.3 are no whole number of genuine ones, so the arm rounds
-    // them, and the kernel's count of what it was handed converts back to what the program set.
-    let report = short_timers(dir.path(), 1_000, false, &every_rate("0.3"));
+    // Fifty fake milliseconds and a nanosecond at 0.3 are no whole number of genuine nanoseconds,
+    // so the arm rounds them, and the kernel's count of what it was handed converts back to what
+    // the program set. Long enough that FreeBSD, which raises an interval shorter than a tick of
+    // its clock to one, keeps the interval it is handed.
+    let asked = 50_000_001;
+    let report = short_spec_timers(dir.path(), asked, &every_rate("0.3"));
     for key in NANOSECOND_INTERVALS {
         assert_eq!(
             report.nanos(&format!("{key}.interval")),
-            1_000,
+            asked,
             "{key} read back another interval than the one it was armed with"
         );
     }
