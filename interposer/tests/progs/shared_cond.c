@@ -2,10 +2,11 @@
    on with a deadline, so a case can see the wait read that deadline on the variable's own clock
    though the process waiting never built it.
 
-   `init PATH` builds a process-shared mutex and variable at the start of PATH. `wait PATH MILLIS`
-   waits on them until CLOCK_MONOTONIC, as the program reads it, has advanced MILLIS past its
-   reading, and reports what the wait answered and how far that clock advanced meanwhile, in
-   nanoseconds. */
+   `init PATH` builds a process-shared mutex and variable at the start of PATH, says so, and keeps
+   PATH mapped until its standard input ends: by default FreeBSD drops a process-shared object
+   once no process maps the file it lives in. `wait PATH MILLIS` waits on them until
+   CLOCK_MONOTONIC, as the program reads it, has advanced MILLIS past its reading, and reports what
+   the wait answered and how far that clock advanced meanwhile, in nanoseconds. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -61,6 +62,10 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("init=1\n");
+        fflush(stdout);
+        char byte;
+        while (read(STDIN_FILENO, &byte, 1) > 0) {
+        }
         return 0;
     }
 
@@ -72,6 +77,7 @@ int main(int argc, char **argv) {
     pthread_mutex_lock(&shared->mutex);
     int answer = pthread_cond_timedwait(&shared->cond, &shared->mutex, &deadline);
     pthread_mutex_unlock(&shared->mutex);
+    printf("wait.answer=%d\n", answer);
     printf("wait.timed_out=%d\n", answer == ETIMEDOUT);
     printf("wait.elapsed=%lld\n", monotonic_now() - start);
     return 0;

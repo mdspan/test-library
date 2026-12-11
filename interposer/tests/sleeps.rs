@@ -955,11 +955,21 @@ fn a_condition_variable_another_process_built_on_the_monotonic_clock_times_out_o
     let shared = dir.path().join("shared");
     let shared = shared.to_string_lossy();
     let program = harness::program_with("shared_cond", &["-pthread"]);
-    Run::new(&program)
-        .without_library()
-        .arg("init")
-        .arg(shared.as_ref())
-        .run();
+    let mut builder = Reaped(
+        Command::new(&program)
+            .arg("init")
+            .arg(shared.as_ref())
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut built = String::new();
+    BufReader::new(builder.0.stdout.take().unwrap())
+        .read_line(&mut built)
+        .unwrap();
+    assert_eq!(built, "init=1\n");
     // The process that waits never built the variable, so nothing of its own says which clock that
     // is: with no setting at all, and with a clock ten times as fast.
     for env in [&[][..], &[("LIBTIMEWARP_RATE", "10")][..]] {
@@ -985,6 +995,8 @@ fn a_condition_variable_another_process_built_on_the_monotonic_clock_times_out_o
             "under {env:?} the wait ended after {elapsed} ns of the program's clock"
         );
     }
+    drop(builder.0.stdin.take());
+    assert!(builder.0.wait().unwrap().success());
 }
 
 #[test]
