@@ -440,6 +440,7 @@ impl Drop for Quiet {
 
 unsafe extern "C" {
     fn pthread_setcancelstate(state: libc::c_int, oldstate: *mut libc::c_int) -> libc::c_int;
+    fn pthread_is_threaded_np() -> libc::c_int;
 }
 
 /// `PTHREAD_CANCEL_DISABLE`, which the libc crate does not spell for this platform.
@@ -487,8 +488,12 @@ pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
 
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 /// As quietly as [`open_quietly`] opens, since a log line can be written in the middle of a read.
+///
+/// With `SIGPIPE` ignored across the call as well, in a process that has only ever had one
+/// thread, so that a line for a pipe whose reader has gone does not end the program.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     let _quiet = Quiet::enter();
+    let _ignored = PipeIgnored::enter();
     loop {
         // Safety: the pointer and length name a live buffer, which `write` only reads.
         let written = unsafe { libc::write(fd, bytes.as_ptr().cast::<c_void>(), bytes.len()) };
@@ -497,6 +502,61 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
         }
     }
 }
+
+/// `SIGPIPE` ignored until this is dropped, so that a line written to a pipe whose reader has gone
+/// does not end the program: the kernel raises the signal for such a write, and its default action
+/// ends the process.
+///
+/// The kernel raises it for the process, where any thread that lets it through takes it, so it
+/// is the process that ignores it here. Every thread sees that change, which is why this does
+/// nothing in a process that has had a second thread. It does nothing either while a `SIGPIPE`
+/// waits to be delivered: that one is the program's own, and ignoring the signal discards it.
+struct PipeIgnored {
+    /// What the program had the signal do, where this changed it.
+    before: Option<libc::sigaction>,
+}
+
+impl PipeIgnored {
+    fn enter() -> Self {
+        Self {
+            before: Self::ignore(),
+        }
+    }
+
+    /// Ignores the signal where that is safe, answering what to put back.
+    fn ignore() -> Option<libc::sigaction> {
+        // Safety: the call takes nothing and reads a flag of libSystem's own.
+        if unsafe { pthread_is_threaded_np() } != 0 {
+            return None;
+        }
+        let mut pending: libc::sigset_t = 0;
+        // Safety: `pending` is a live set, which is all the call writes.
+        if unsafe { libc::sigpending(&raw mut pending) } != 0 || pending & PIPE != 0 {
+            return None;
+        }
+        // Safety: `sigaction` is a plain-old-data struct, so an all-zero value is a valid one.
+        let mut ignore: libc::sigaction = unsafe { std::mem::zeroed() };
+        ignore.sa_sigaction = libc::SIG_IGN;
+        // Safety: as above.
+        let mut before: libc::sigaction = unsafe { std::mem::zeroed() };
+        // Safety: both are live, and the call reads the one and writes the other.
+        let changed =
+            unsafe { libc::sigaction(libc::SIGPIPE, &raw const ignore, &raw mut before) } == 0;
+        changed.then_some(before)
+    }
+}
+
+impl Drop for PipeIgnored {
+    fn drop(&mut self) {
+        if let Some(before) = self.before {
+            // Safety: `before` is what the kernel handed back for this signal.
+            unsafe { libc::sigaction(libc::SIGPIPE, &raw const before, ptr::null_mut()) };
+        }
+    }
+}
+
+/// `SIGPIPE`'s bit in a `sigset_t`, where the first signal has the lowest.
+const PIPE: libc::sigset_t = 1 << (libc::SIGPIPE - 1);
 
 /// The id of this process.
 #[must_use]

@@ -268,6 +268,12 @@ mod sys {
     pub(super) const CLOCK_GETTIME: i64 = 232;
     /// `clock_settime(2)`.
     pub(super) const CLOCK_SETTIME: i64 = 233;
+    /// `sigprocmask(2)`.
+    pub(super) const SIGPROCMASK: i64 = 340;
+    /// `sigpending(2)`.
+    pub(super) const SIGPENDING: i64 = 343;
+    /// `sigtimedwait(2)`.
+    pub(super) const SIGTIMEDWAIT: i64 = 345;
     /// `fstat(2)`, as it has been since the inode number grew to 64 bits in 12.0.
     pub(super) const FSTAT: i64 = 551;
 }
@@ -744,12 +750,44 @@ pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
 /// The `stat` [`sys::FSTAT`] fills is the one of 12.0 and later, which is the one libc must spell.
 const _: () = assert!(size_of::<libc::stat>() == 224);
 
+/// A set of signals as the kernel keeps one: a bit for each, the first signal in the lowest bit of
+/// the first word.
+type SignalSet = [u32; 4];
+
+/// `SIGPIPE`'s bit, which sits in the first word of a [`SignalSet`].
+const PIPE_BIT: u32 = 1 << (libc::SIGPIPE - 1);
+
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 ///
 /// With `errno` left alone and at no cancellation point, for the reason [`open_quietly`] gives: a
 /// log line can be written in the middle of a read.
+///
+/// With `SIGPIPE` held back across the call as well. A write to a pipe whose reader has gone
+/// raises that signal in the writing thread, and its default action ends the process, which would
+/// be the program dying of a line the library wrote. The signal this write raised is taken back
+/// before the thread's mask is put back, so the program sees none of it. One that was pending
+/// before the write is the program's own, and stays.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
-    loop {
+    let pipe: SignalSet = [PIPE_BIT, 0, 0, 0];
+    let mut before: SignalSet = [0; 4];
+    // Safety: both sets are live and of the kernel's own size.
+    let held = !unsafe {
+        raw_syscall(
+            sys::SIGPROCMASK,
+            [
+                libc::c_long::from(libc::SIG_BLOCK),
+                as_arg(&raw const pipe),
+                as_arg(&raw mut before),
+                0,
+                0,
+                0,
+            ],
+        )
+    }
+    .refused;
+    let was_pending = pipe_is_pending();
+
+    let written = loop {
         // Safety: the pointer and length name a live buffer, which the kernel only reads.
         let written = unsafe {
             raw_syscall(
@@ -765,6 +803,61 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
             )
         };
         if !written.refused_with(libc::EINTR) {
+            break written;
+        }
+    };
+
+    if !held {
+        return;
+    }
+    if written.refused_with(libc::EPIPE) && !was_pending {
+        take_pipe_back(&pipe);
+    }
+    // Safety: `before` is the mask the kernel handed back above.
+    let _restored = unsafe {
+        raw_syscall(
+            sys::SIGPROCMASK,
+            [
+                libc::c_long::from(libc::SIG_SETMASK),
+                as_arg(&raw const before),
+                0,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+}
+
+/// Whether a `SIGPIPE` raised for this thread or its process waits to be delivered. Not, where the
+/// kernel would not say.
+fn pipe_is_pending() -> bool {
+    let mut pending: SignalSet = [0; 4];
+    // Safety: `pending` is a live set of the kernel's own size.
+    let asked = unsafe { raw_syscall(sys::SIGPENDING, [as_arg(&raw mut pending), 0, 0, 0, 0, 0]) };
+    let [low, ..] = pending;
+    !asked.refused && low & PIPE_BIT != 0
+}
+
+/// Takes a pending `SIGPIPE` off this thread, waiting for none.
+///
+/// The kernel sends the call back with `EINTR`, and the signal still pending, when another signal
+/// is there to deliver first, so the call is made again until it has answered for this one.
+fn take_pipe_back(pipe: &SignalSet) {
+    let at_once = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    loop {
+        // Safety: the set and the timeout are live, and a null pointer asks for no description of
+        // the signal taken.
+        let taken = unsafe {
+            raw_syscall(
+                sys::SIGTIMEDWAIT,
+                [as_arg(pipe), 0, as_arg(&raw const at_once), 0, 0, 0],
+            )
+        };
+        if !taken.refused_with(libc::EINTR) {
             return;
         }
     }

@@ -76,12 +76,11 @@ fn naming_no_destination_writes_nothing_anywhere() {
 
 /// Runs what follows it with descriptor 9 on a pipe whose reader leaves at once and its output on
 /// the case's own, and then says how it ended: the pipeline itself ends as its reader does.
-#[cfg(target_os = "linux")]
 const INTO_A_PIPE_NOBODY_READS: &str =
     r#"exec 3>&1; { sleep 0.3; "$@" 9>&1 >&3; echo "status=$?" >&3; } | true"#;
 
-// FreeBSD and macOS write the line through libc, with nothing held back.
-#[cfg(target_os = "linux")]
+// `probe` has one thread, and on macOS it is only in such a process that a line leaves no signal
+// behind.
 #[test]
 fn a_line_for_a_pipe_whose_reader_has_gone_does_not_end_the_program() {
     let dir = tempfile::tempdir().unwrap();
