@@ -11,7 +11,7 @@ the groups.
 | --- | --- |
 | all | `clock_gettime`, `gettimeofday`, `time`, `timespec_get` |
 | Linux, macOS | `ftime` |
-| all, CPU time | `clock`, `times`, and `getrusage` for the process itself and, where the platform has it, the calling thread |
+| all, CPU time | `clock`, `times`, and `getrusage` for the process itself, its children, and, where the platform has it, the calling thread |
 | Linux | `syscall()` with `SYS_clock_gettime`, `SYS_gettimeofday`, or `SYS_time` |
 | macOS | `mach_absolute_time`, `mach_continuous_time`, `mach_approximate_time`, `mach_continuous_approximate_time`, `clock_gettime_nsec_np`, and `clock_get_time` on a port from `host_get_clock_service` |
 
@@ -20,8 +20,9 @@ the wall clock, and one that reports CPU time reads the CPU clock of the
 process or thread it asks about. Each clock follows its
 [family](CLOCKS.md).
 
-The timezone `gettimeofday` can be handed is not faked: it comes back as
-the system leaves it without the library.
+The timezone `gettimeofday` can be handed, and the two zone fields `ftime`
+fills, are not faked: they come back as the system leaves them without the
+library.
 
 `timespec_get` reads the wall clock for `TIME_UTC`. Where the C library has
 the other bases of C23, `TIME_MONOTONIC` on FreeBSD 14 and glibc 2.43 and
@@ -56,12 +57,17 @@ away arrives after six real minutes.
 
 Each wait follows the family of the clock it measures:
 
-- `nanosleep`, `poll`, `select`, `epoll`, `kevent`, and `mach_wait_until`
-  follow Monotonic.
+- A duration that names no clock follows Monotonic: the sleeps
+  `nanosleep`, `sleep`, `usleep`, and `thrd_sleep`, and the timeouts of
+  `poll`, `ppoll`, `select`, `pselect`, `epoll`, `kevent`, `sigtimedwait`,
+  `aio_suspend`, and `recvmmsg`. So does `mach_wait_until`.
 - `clock_nanosleep`, `timer_settime`, timerfds, condition variables, and
   the calls with `clock` in their name, such as `sem_clockwait` and
   `pthread_mutex_clocklock`, follow the clock they were given.
-- `sem_timedwait` and `alarm` follow Realtime.
+- A deadline that names no clock follows Realtime: those of
+  `sem_timedwait`, the timed mutex, rwlock, and thread-join calls,
+  `cnd_timedwait`, `mtx_timedlock`, `mq_timedsend`, and `mq_timedreceive`.
+  So does `alarm`.
 - `setitimer` follows Realtime for `ITIMER_REAL`, and Cpu for the other
   two.
 - A futex wait follows Monotonic, or Realtime where its operation reads the
@@ -80,7 +86,8 @@ time.
 
 On FreeBSD the same kind of wait is a call to `_umtx_op`, which Rust's
 standard library makes there. Its three operations that wait on a word are
-converted, on the clock the call names.
+converted, on the clock the call names, or on `CLOCK_REALTIME`, as the
+system takes it, where the call names none.
 
 **A wall clock set before 1970 still times its deadlines.** A program
 under such a clock names deadlines before 1970, and its waits and timers
@@ -126,16 +133,19 @@ could not keep that is armed for a duration rather than a deadline, or
 queried, runs on real time. Where `/proc` cannot be read, a timerfd under a
 number some other timerfd was created under follows that one's clock.
 
-**Freezing is one way.** A sleep that starts or is running under rate 0
-gets the longest wait there is, about 292 years, or the longest the system
-lets that call wait where that is shorter: about 24 days for `poll`, and
-about three years for `select` and the interval timers on macOS. Setting
-the rate back leaves it asleep. A thread sleeping when you freeze stays
-asleep until the program is killed, and so does every thread that sleeps
-while the clock is frozen. A zero-length sleep or timeout still returns at
-once, as does a wait for a deadline the frozen clock has already reached,
-and a timer armed for such a deadline fires at once. Plan on restarting a
-frozen program, or freeze the wall clock alone with
+**Freezing is one way.** A sleep that starts under rate 0 gets the longest
+wait there is, about 292 years, or the longest the system lets that call
+wait where that is shorter: about 24 days for `poll` and `epoll`, about 34
+years for the interval timers on FreeBSD, and on macOS about three years
+for `select` and the interval timers and about 68 years for `pselect` and
+the `kevent` calls. Setting the rate back leaves it asleep, so every thread
+that sleeps while the clock is frozen stays asleep until the program is
+killed. A sleep already under way when you freeze still ends on time,
+since a wait is converted once, and the next one the thread starts under
+the freeze is the one that never ends. A zero-length sleep or timeout still
+returns at once, as does a wait for a deadline the frozen clock has already
+reached, and a timer armed for such a deadline fires at once. Plan on
+restarting a frozen program, or freeze the wall clock alone with
 `LIBTIMEWARP_REALTIME_RATE=0`, which leaves the waits that follow the
 monotonic clocks running.
 
@@ -197,7 +207,8 @@ it would without the library. `clock_settime` on any other clock of a
 family is refused. A clock that is never faked, such as a PTP card's, is
 set for real, exactly as it would be without the library: a program that
 has the device open for writing can set its clock, and setting another
-process's CPU clock fails with `EPERM`.
+process's CPU clock fails with `EPERM`, or on glibc with `EINVAL` when the
+nanoseconds lie outside a second.
 
 A refused call gets the error the system would have given it. Where a call
 is wrong in more than one way, which error that is depends on the system:

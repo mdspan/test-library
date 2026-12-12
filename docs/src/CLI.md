@@ -78,8 +78,9 @@ monotonic=1
 ```
 
 The state directory is `LIBTIMEWARP_STATE_DIR`, else
-`$XDG_STATE_HOME/libtimewarp`, else `~/.local/state/libtimewarp`. `thaw`
-removes the lines it uses, and the file once it is empty.
+`$XDG_STATE_HOME/libtimewarp` when `XDG_STATE_HOME` is an absolute path,
+else `~/.local/state/libtimewarp`. `thaw` removes the lines it uses, and
+the file once it is empty.
 
 ## Output
 
@@ -145,6 +146,9 @@ boottime.remembered=1.000000000
 | 0 | The command succeeded. |
 | 1 | The command failed. The reason is on standard error. |
 | 2 | The command line is wrong. The usage line follows the reason on standard error. |
+
+Output to a pipe whose reader has exited, `head` for instance, ends the
+tool with status 0 and nothing on standard error.
 
 A command the session refuses prints the [error code](CONTROL.md#errors)
 and the reason:

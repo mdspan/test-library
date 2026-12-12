@@ -45,7 +45,8 @@ library does without. To build without it:
 cargo build --release -p interposer --no-default-features
 ```
 
-Everything else works the same. Go programs then see the real time. The
+Everything else works the same. Programs that read the clock without
+libc, Go programs among them, then see the real time. The
 same effect is available for a single run through
 [`LIBTIMEWARP_EMULATE_VDSO=0`](CONFIGURATION.md#go-and-programs-that-bypass-libc).
 

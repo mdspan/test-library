@@ -15,7 +15,9 @@ The library goes into a program through the dynamic loader:
 
 Everything else is set with `LIBTIMEWARP_` variables in the same
 environment. The examples below use `LD_PRELOAD`; on macOS, write
-`DYLD_INSERT_LIBRARIES` in its place.
+`DYLD_INSERT_LIBRARIES` in its place, and run copies of `date` and the
+shells kept outside the system directories, whose programs
+[refuse the library](PLATFORMS.md#macos).
 
 ## A Fixed Date
 

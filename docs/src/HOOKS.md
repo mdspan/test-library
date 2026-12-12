@@ -13,8 +13,9 @@ call gets the answer it would have had without the hook.
 ## An Example
 
 Every wall-clock read in this session moves the clock forward exactly 1 ms,
-starting at 2020-01-01. The read count lives in the session's shared memory,
-so all the programs of the session share one sequence.
+starting at 2020-01-01. A file date `stat` reads is a wall-clock read too,
+so it takes a tick of its own. The read count lives in the session's shared
+memory, so all the programs of the session share one sequence.
 
 ```c
 /* Every wall-clock read in the session advances the clock by exactly 1 ms,
@@ -59,8 +60,8 @@ $ LIBTIMEWARP_HOOK=$PWD/tick.so@4096 LD_PRELOAD=$TIMEWARP \
 00:00:00.011
 ```
 
-The first `date` shows `.009` because the shell and `date` read the wall
-clock several times before printing.
+The first `date` shows `.009` because the shell's `stat` calls, as it
+finds and starts `date`, read nine file dates before the first clock read.
 
 ## The Functions
 
@@ -86,11 +87,17 @@ the error is logged and the programs run on real time.
 | --- | --- |
 | `func` | Which function the program called, from `enum libtimewarp_func`: `LIBTIMEWARP_FUNC_CLOCK_GETTIME`, `LIBTIMEWARP_FUNC_NANOSLEEP`, `LIBTIMEWARP_FUNC_STAT`, and so on. Aliases report the name they alias. A clock the Go runtime reads for itself arrives as `LIBTIMEWARP_FUNC_CLOCK_GETTIME`. |
 | `kind` | Which of the four conversions below this is. |
-| `clock` | The clock id being read or waited on. A call that names no clock carries one of the family it follows: `CLOCK_REALTIME` for a wall-clock read, a file timestamp, `alarm`, and setting the clock; the Monotonic family's timebase for a sleep or timeout given as a duration and for the elapsed time of `times`; `CLOCK_THREAD_CPUTIME_ID` for `getrusage` on the calling thread; and `CLOCK_PROCESS_CPUTIME_ID` for the rest of CPU time, such as `clock` and `setitimer(ITIMER_VIRTUAL)`. |
+| `clock` | The clock id being read or waited on. A call that names no clock carries one of the family it follows: `CLOCK_REALTIME` for a wall-clock read, a file timestamp, a deadline, `alarm` and `setitimer(ITIMER_REAL)`, and setting the clock; the Monotonic family's default timebase for a sleep or timeout given as a duration and for the elapsed time of `times`, whichever timebase the session follows; `CLOCK_THREAD_CPUTIME_ID` for `getrusage` on the calling thread; and `CLOCK_PROCESS_CPUTIME_ID` for the rest of CPU time, such as `clock` and `setitimer(ITIMER_VIRTUAL)`. |
 | `value` | The number to convert, in nanoseconds. |
 | `real_ns` | The real reading of `clock` right now. |
 | `keeper` | The answer the call gets if the hook declines. |
 | `arena`, `size` | The session's shared memory and its size, or `NULL` and 0. |
+
+On macOS a Mach call carries the clock that reads the same counter:
+`CLOCK_UPTIME_RAW` for `mach_absolute_time`, `mach_wait_until`, and a
+`SYSTEM_CLOCK` port, `CLOCK_UPTIME_RAW_APPROX` for `mach_approximate_time`,
+`CLOCK_MONOTONIC_RAW` and `CLOCK_MONOTONIC_RAW_APPROX` for the two
+continuous counters, and `CLOCK_REALTIME` for a `CALENDAR_CLOCK` port.
 
 Every call is one of four conversions:
 
@@ -175,7 +182,7 @@ register in use would find something else there and crash the program.
 Signals that arrive meanwhile are delivered once the hook returns, so a hook
 must not wait for one, and each of those reads costs two more system calls.
 
-The [promises](README.md#what-it-promises) libtimewarp makes, monotonic
+The [promises](index.md#what-it-promises) libtimewarp makes, monotonic
 clocks never running backwards among them, hold for the calls the hook
 declines. For the calls it handles they are the hook's to keep: a hook that
 answers `CLOCK_MONOTONIC` reads has to return values that never decrease,

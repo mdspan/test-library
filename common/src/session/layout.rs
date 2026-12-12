@@ -294,7 +294,7 @@ impl Params {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriterState {
     /// The process inside the section. The lock, not this, decides liveness; the pid is for the
-    /// log line and the fault record.
+    /// log line.
     pub pid: u32,
     /// Whether the shadow holds a whole copy of the value this write intends to publish.
     pub shadow_complete: bool,

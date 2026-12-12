@@ -2,9 +2,10 @@
 
 ## Turning On the Log
 
-The library writes nothing unless you ask: a program's standard error
-belongs to the program, and a line from the library could end up in its
-output. Name a destination:
+The library writes nothing unless you ask, except the one line of a
+program [failing closed](CONFIGURATION.md#failing-closed): a program's
+standard error belongs to the program, and a line from the library could
+end up in its output. Name a destination:
 
 ```sh
 LIBTIMEWARP_LOG=/tmp/timewarp.log ...    # append to a file
@@ -24,16 +25,17 @@ libtimewarp[26663] error: LIBTIMEWARP_RATE: not a valid value
 
 | Level | Event |
 | --- | --- |
-| `error` | A [wrong value](CONFIGURATION.md#when-a-value-is-wrong), a hook that fails to load, or a session file the program cannot use. The program is running on real time. |
-| `warn` | A program that was changing the clock appears to have died mid-change. The session recovers by itself. Or, on FreeBSD, a Go program built by a Go release the library does not match, named in the line; that program runs on real time. Or a program started with nothing in its environment for the session's name to take the place of; the programs a Go program like it starts begin sessions of their own. |
+| `error` | A [wrong value](CONFIGURATION.md#when-a-value-is-wrong), a hook that fails to load, or a session file the program cannot use. The program is running on real time. Or a `LIBTIMEWARP_LOG_FD` that names no open descriptor, which sends the lines to `LIBTIMEWARP_LOG` instead; the program is faked as usual. |
+| `warn` | A program that was changing the clock appears to have died mid-change. The session recovers by itself. Or, on FreeBSD, a Go program built by a Go release the library does not match, named in the line; that program runs on real time. Or a program started with nothing in its environment for the session's name to take the place of, or whose starting environment the library could not find; the programs a Go program like it starts begin sessions of their own. |
 | `info` | A setting this build of the library ignores, such as asking for Go support from a build without it, or a program the library cannot fake Go in. |
 | `debug` | On FreeBSD, a program that is not written in Go, so has no Go clock routines to take over. |
 
 A healthy session logs nothing at `info` or above, except the `warn` line
 of a program started with neither `LIBTIMEWARP__SHARED_FILE` nor a variable
 that only a new session reads, such as one that takes every setting from
-the [configuration file](CONFIGURATION.md#the-configuration-file). Each
-problem is logged once per program.
+the [configuration file](CONFIGURATION.md#the-configuration-file), and
+that of a program whose starting environment the library could not find.
+Each problem is logged once per program.
 
 ## Faults
 
@@ -56,7 +58,10 @@ hook that fails to load there, sends only that program to real time, and the
 rest of the session carries on.
 
 The session keeps the first fault it gets. Later ones appear only in the
-log.
+log, and so does a problem met before there is a session to record it in: a
+configuration file that cannot be read, both command lists set, a session
+directory that cannot be used, or a session a program inherited that it
+cannot open. `libtimewarp info` then finds no session of that program's.
 
 ## Common Problems
 

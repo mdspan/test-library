@@ -90,8 +90,9 @@ Beside each session file is a small lock file with the same name, ending in
 `.lock`.
 
 The directory is created private to you, mode `0700`, and the library
-refuses a directory with any other mode, and a directory or a file owned by
-anyone else. A session is shared by the programs of one user.
+refuses a directory with any other mode, a symbolic link in the
+directory's place, and a directory or a file owned by anyone else. A
+session is shared by the programs of one user.
 
 Programs in different containers can share a session as long as they run as
 the same user and see the same directory. Set `LIBTIMEWARP_SESSION_DIR` to
@@ -119,10 +120,10 @@ rm -r "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"/libtimewarp*
 Remove only sessions whose programs have exited. A running program keeps
 using its session, and the controller can no longer find a deleted one.
 
-A session file takes two pages or more, and a runtime directory is often a
-small in-memory filesystem. Once the directory has no room for another
-session file, a program started under the library logs an `error` line and
-runs on real time, or exits when
+A session file takes 8 KiB or more, a whole page where pages are larger,
+and a runtime directory is often a small in-memory filesystem. Once the
+directory has no room for another session file, a program started under
+the library logs an `error` line and runs on real time, or exits when
 [`LIBTIMEWARP_FAIL_CLOSED`](CONFIGURATION.md#failing-closed) is set.
 
 ## After an Upgrade

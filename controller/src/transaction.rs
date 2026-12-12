@@ -276,7 +276,8 @@ impl<'a> Transaction<'a> {
     /// zero freezes the family.
     ///
     /// A rate crosses this edge as a `double` and converts to the library's 32.32 fixed point
-    /// here, which is the one place in the library a floating point rate appears.
+    /// here, the same conversion a rate the configuration names goes through when a session is
+    /// created.
     ///
     /// # Errors
     /// [`Error::BadArgument`] for a negative rate, a rate at or above the ceiling, a rate that is

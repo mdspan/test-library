@@ -53,8 +53,8 @@ The rules:
   [wrong value](CONFIGURATION.md#when-a-value-is-wrong), can be read, and
   every change is refused with `unsupported_for_keeper`.
 
-A controller that crashes in the middle of a change leaves the session as
-it was.
+A controller that crashes in the middle of a change leaves the session
+either as it was or with the whole change made, never part of it.
 
 ## Errors
 
@@ -65,8 +65,8 @@ A refused change or read reports one of these codes, and
 | --- | --- |
 | `no_session` | There is no session file at that path. |
 | `bad_session_file` | The file is not a session this version can read. |
-| `bad_argument` | A value out of range: a negative rate, a date outside the range, or an operation the family doesn't take. |
+| `bad_argument` | A value out of range: a rate that is negative, not a number, or 2^32 or more; a date outside the range; or an operation the family doesn't take. |
 | `would_go_backwards` | A backwards move on Monotonic or Boottime. |
 | `unsupported_for_keeper` | A change to a session on the `null` keeper. |
 | `not_ours` | The file or its directory belongs to another user or is the wrong kind of file, or the directory has a mode other than `0700`. |
-| `io` | The operating system refused something else. |
+| `io` | The operating system refused something else, such as opening a symbolic link or a directory at the session file's path. |

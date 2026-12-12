@@ -160,6 +160,8 @@ clock there.
   `kevent` on real time; everything else it does is faked. A Rust program
   built with a `libc` crate older than 0.2.176 is such a program, on
   whatever release it was built.
+- Timers armed through a kqueue fire on real time, as on macOS; a
+  `kevent` timeout is faked.
 - Build the library with the system's linker, lld. GNU ld from binutils
   refuses the symbol version the library gives those five names.
 - The two columns in [Which Clock Is in Which Family](CLOCKS.md#which-clock-is-in-which-family)

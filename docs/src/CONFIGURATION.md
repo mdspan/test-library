@@ -21,8 +21,8 @@ itself.
 Settings you use every time can go in a [TOML](https://toml.io) file.
 Without `LIBTIMEWARP_CONFIG`, the library reads
 `~/.config/libtimewarp/config.toml` if it exists (under `$XDG_CONFIG_HOME`
-when that is set), and `/etc/libtimewarp/config.toml` otherwise. Only one
-file is read.
+when that is set to an absolute path), and `/etc/libtimewarp/config.toml`
+otherwise. Only one file is read.
 
 ```toml
 # ~/.config/libtimewarp/config.toml
@@ -123,7 +123,8 @@ Some combinations are worth knowing:
 - **Dates** are RFC 3339 timestamps, `2020-01-01T00:00:00Z`, or `@`
   followed by Unix seconds, `@1577836800`. Any date from
   `1677-09-21T00:12:44Z` to `2262-04-11T23:47:16Z` works.
-- **Rates** are non-negative numbers. `0` freezes the family.
+- **Rates** are non-negative numbers below 4294967296 (2^32). `0` freezes
+  the family.
 - **Clock names** are the C names, `CLOCK_MONOTONIC_RAW` for example.
   [Clocks and Families](CLOCKS.md) lists the ones each platform has.
 
@@ -131,7 +132,7 @@ Some combinations are worth knowing:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_EMULATE_VDSO` | `1` | `0` leaves programs that read the clock without libc, Go programs among them, on real time. Every other program is faked as usual. |
+| `LIBTIMEWARP_EMULATE_VDSO` | `1` | `0` leaves programs that read the clock without libc, Go programs among them, on real time. Every other program is faked as usual. On macOS, where Go reads the clock through libc, it changes nothing. A library built [without Go support](INSTALL.md#leaving-out-go-support) defaults to `0`. |
 
 ## Hooks and Timekeepers
 
@@ -171,13 +172,14 @@ itself. Set one list or the other, never both.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_LOG` | none | Append log lines to this file. A relative path is taken against the directory the first faked program started in. |
-| `LIBTIMEWARP_LOG_FD` | none | Write log lines to this open file descriptor, `2` for standard error. Wins over `LIBTIMEWARP_LOG`. |
-| `LIBTIMEWARP_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace`. |
+| `LIBTIMEWARP_LOG` | none | Append log lines to this file. A relative path is taken against the directory the first faked program started in, or, given as `log.file` in the configuration file, against each program's own working directory. |
+| `LIBTIMEWARP_LOG_FD` | none | Write log lines to this open file descriptor, `2` for standard error. Wins over `LIBTIMEWARP_LOG`, unless the descriptor is not open: then the lines go to `LIBTIMEWARP_LOG`, the first of them an `error` saying so. |
+| `LIBTIMEWARP_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace`. Any other value means `info`. |
 
 With neither `LIBTIMEWARP_LOG` nor `LIBTIMEWARP_LOG_FD` set, the library
-writes nothing anywhere. [Logging and Troubleshooting](TROUBLESHOOTING.md)
-lists what it logs.
+writes nothing anywhere, except the one line a program
+[failing closed](#failing-closed) prints as it exits.
+[Logging and Troubleshooting](TROUBLESHOOTING.md) lists what it logs.
 
 The destination can be a pipe or a socket. When its reader has gone, the
 line is lost and the program runs on: the library keeps the `SIGPIPE` that
@@ -217,15 +219,21 @@ there is a session to record it in, the problem is also recorded there, and
 These are wrong values:
 
 - a duration, date, rate, or clock name that does not parse;
-- a negative rate;
+- a negative rate, or one of 4294967296 (2^32) or more;
 - `LIBTIMEWARP_TIME` together with a wall-clock shift;
 - a date, or a wall-clock shift that lands on one, before
   `1677-09-21T00:12:44Z` or after `2262-04-11T23:47:16Z`;
 - a monotonic shift that would take the clock below zero, or past about
   292 years;
 - a clock name that cannot be that family's
-  [timebase](CLOCKS.md#timebases);
+  [timebase](CLOCKS.md#timebases), or that names a clock the system cannot
+  read;
+- a `LIBTIMEWARP_KEEPER` other than `affine` or `null`;
 - a hook that fails to load, or whose `libtimewarp_hook_init` refuses;
+- a hook path of 4096 bytes or more, or shared memory of about 4 GiB or
+  more, which a session file cannot hold;
+- a session directory that cannot be used, or has no room for another
+  session file;
 - both `LIBTIMEWARP_SKIP_CMDS` and `LIBTIMEWARP_ONLY_CMDS`;
 - a [configuration file](#the-configuration-file) that cannot be read, is
   not valid TOML, or has an unknown key or a value of the wrong type.
@@ -257,7 +265,9 @@ to load there for instance, exits too.
 
 `LIBTIMEWARP__SHARED_FILE`, with two underscores, is how the programs of a
 session find it. The library sets it to the absolute path of the session
-file; you never need to. Unset it to start
+file; you never need to. It also replaces a relative `LIBTIMEWARP_CONFIG`
+or `LIBTIMEWARP_LOG` with its absolute path, so the programs the session
+starts name the same file wherever they run. Unset it to start
 a fresh session from inside a faked shell; see
 [Sessions](SESSIONS.md#one-clock-per-process-tree).
 
