@@ -2,8 +2,9 @@
 
 ## Go
 
-`time.Now`, `time.Since`, timers, and tickers follow the faked clock. On
-macOS, Go calls the system library like any other program, and nothing
+`time.Now`, `time.Since`, timers, and tickers follow the faked clock; on
+Linux and FreeBSD, timers and tickers run late under a rate above 1, as
+described below. On macOS, Go calls the system library like any other program, and nothing
 below applies but
 [The Programs a Go Program Starts](#the-programs-a-go-program-starts).
 One call stays real in a Go program on macOS, `usleep`: the Go runtime
@@ -63,11 +64,13 @@ log then names the release at `warn` level; see
 directly:
 
 - **File timestamps.** `os.Stat` shows real dates.
-- **How long a sleep blocks when time runs fast.** A Go sleep or timer ends
-  at the right faked instant as far as the program can tell, but under a
-  rate above 1 it blocks for about the real length of the sleep: at rate 10,
-  `time.Sleep(10 * time.Second)` takes about ten real seconds. Under a rate
-  below 1 the timing is right. A freeze holds every Go timer, as it should.
+- **How long a sleep blocks when time runs fast.** The Go runtime hands the
+  kernel the length of a sleep unscaled, so under a rate above 1 a Go
+  sleep, timer, or ticker blocks for about its real length and ends late
+  on the faked clock: at rate 10, `time.Sleep(10 * time.Second)` takes
+  about ten real seconds, and `time.Since` then reports about 100 seconds.
+  Under a rate below 1 the timing is right. A freeze holds every Go timer,
+  as it should.
 
 ### The Programs a Go Program Starts
 
@@ -141,7 +144,16 @@ library on like any other.
 - On Apple silicon, a clock port a system library obtained reads real
   time.
 - On Intel Macs, programs built against SDKs old enough to use the 32-bit
-  inode `stat` see real file dates.
+  inode `stat` see real file dates, and one old enough to call the
+  `pselect` of macOS 10.4 waits in it on real time.
+- A call a system library or framework makes for the program is caught
+  only in part. On Apple silicon a call one system library makes into
+  another is caught only for `time`, `ftime`, `times`, `poll`,
+  `pthread_cond_timedwait`, `setitimer`, `getitimer`, `stat`, `fstat`, and
+  `lstat`; on Intel Macs every such call is caught. A call a system library
+  makes within itself is caught on neither. So a framework that reads the
+  clock itself can show real time.
+- A call made by number through `syscall()`.
 
 **Timeouts are fewer.** macOS has no `clock_nanosleep`, `ppoll`, timed
 mutex or semaphore waits, POSIX timers, or timerfds, so there is nothing of

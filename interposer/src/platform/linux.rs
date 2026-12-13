@@ -1,6 +1,6 @@
 //! Linux: `LD_PRELOAD` puts us ahead of libc, so defining the name is the whole mechanism.
 //!
-//! Four of these names are glibc's own internal aliases, which a program reaches when libc was
+//! Eight of these names are glibc's own internal aliases, which a program reaches when libc was
 //! built to call them, two are the names its headers give `poll` and `ppoll` under
 //! `_FORTIFY_SOURCE`, and one is `syscall()`, which is Linux's way of asking for a call by number.
 //! A Go runtime that skips libc is caught by the synthetic vDSO in [`crate::vdso`].

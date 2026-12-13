@@ -13,7 +13,9 @@ LIBTIMEWARP_LOG_FD=2 ...                 # write to standard error
 ```
 
 Every program of the session appends to the same file, one whole line at a
-time. The file is created readable by you alone.
+time. The file is created readable by you alone. A file the library cannot
+open gets no lines and no complaint: the path must not be a symbolic link,
+and its directory has to exist.
 
 A line looks like this:
 
@@ -26,7 +28,7 @@ libtimewarp[26663] error: LIBTIMEWARP_RATE: not a valid value
 | Level | Event |
 | --- | --- |
 | `error` | A [wrong value](CONFIGURATION.md#when-a-value-is-wrong), a hook that fails to load, or a session file the program cannot use. The program is running on real time. Or a `LIBTIMEWARP_LOG_FD` that names no open descriptor, which sends the lines to `LIBTIMEWARP_LOG` instead; the program is faked as usual. |
-| `warn` | A program that was changing the clock appears to have died mid-change. The session recovers by itself. Or, on FreeBSD, a Go program built by a Go release the library does not match, named in the line; that program runs on real time. Or a program started with nothing in its environment for the session's name to take the place of, or whose starting environment the library could not find; the programs a Go program like it starts begin sessions of their own. |
+| `warn` | A program that was changing the clock appears to have died mid-change. The session recovers by itself. Or, on FreeBSD, a Go program built by a Go release the library does not match, named in the line when Go 1.18 or later built the program; that program's Go code reads real time. Or a program started with nothing in its environment for the session's name to take the place of, or whose starting environment the library could not find; the programs a Go program like it starts begin sessions of their own. |
 | `info` | A setting this build of the library ignores, such as asking for Go support from a build without it, or a program the library cannot fake Go in. |
 | `debug` | On FreeBSD, a program that is not written in Go, so has no Go clock routines to take over. |
 
@@ -59,7 +61,7 @@ rest of the session carries on.
 
 The session keeps the first fault it gets. Later ones appear only in the
 log, and so does a problem met before there is a session to record it in: a
-configuration file that cannot be read, both command lists set, a session
+configuration file that cannot be used, both command lists set, a session
 directory that cannot be used, or a session a program inherited that it
 cannot open. `libtimewarp info` then finds no session of that program's.
 

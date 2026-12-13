@@ -31,7 +31,7 @@ fn timer_key(timer: libc::timer_t) -> usize {
     timer.addr()
 }
 
-/// The key a descriptor is, or `None` for one no `timerfd_create` ever returned.
+/// The key a descriptor is, or `None` for a negative number, which names no descriptor.
 #[cfg(target_os = "linux")]
 fn timerfd_key(fd: libc::c_int) -> Option<usize> {
     usize::try_from(fd).ok()

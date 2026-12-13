@@ -39,15 +39,16 @@ pub enum Error {
     NoSession,
     /// The file exists and fails the checks a session file must pass.
     BadSessionFile(BadHeader),
-    /// A value out of range: a negative rate, a rate above the ceiling, a value outside the range
-    /// an instant can hold, or an operation the family has no meaning for.
+    /// A value out of range: a negative rate, a rate at or above the ceiling or not a number, a
+    /// value outside the range an instant can hold, or an operation the family has no meaning for.
     BadArgument(&'static str),
     /// A refused backwards move on Monotonic or Boottime.
     WouldGoBackwards(Family),
     /// A change on a null session. Every change goes through a transaction, and the null keeper
     /// has no parameters to change.
     UnsupportedForKeeper,
-    /// The file or its directory is owned by another uid, or is the wrong kind of file.
+    /// The file or its directory is owned by another uid or is the wrong kind of file, or the
+    /// directory's permission bits are not `0700`.
     NotOurs(&'static str),
     /// Anything else the operating system refused.
     Io(io::Error),

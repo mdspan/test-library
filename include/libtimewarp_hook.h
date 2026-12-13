@@ -180,10 +180,12 @@ struct libtimewarp_call {
 /*
  * Required. Runs on every interposed call, in every process of the session.
  *
- * Returns LIBTIMEWARP_HANDLED after writing *out, which the program then sees
- * unaltered, or LIBTIMEWARP_DECLINED to let the keeper answer. A handled
- * setter is the one exception: the program wants success rather than a number,
- * so *out is ignored there.
+ * Returns LIBTIMEWARP_HANDLED after writing *out, which the program then sees,
+ * or LIBTIMEWARP_DECLINED to let the keeper answer. A handled setter is one
+ * exception: the program wants success rather than a number, so *out is
+ * ignored there. A wait answered below 0 and a timer arm answered with 0 or
+ * less are the others, as enum libtimewarp_kind says, and an answer rounds up
+ * to the unit its call counts in.
  *
  * This runs wherever its process reads the clock, which can include signal
  * handlers and borrowed stacks such as the Go runtime's. A hook meant to hold

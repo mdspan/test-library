@@ -26,8 +26,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::platform::{self, thread_id};
 
 /// How many slots the table has. A thread is refused once the [`PROBES`] slots from the one it
-/// hashes to are all held, which with a thousand threads inside the hook is about one claim in a
-/// hundred thousand.
+/// hashes to are all held, which with a thousand threads inside the hook, named at random, is about
+/// one claim in two and a half thousand, and rarer for names that come in runs.
 const SLOTS: usize = 4096;
 
 /// How far a claim walks from the slot a thread hashes to before it gives up.
@@ -128,7 +128,7 @@ impl Drop for Held<'_> {
     }
 }
 
-/// Takes the gate, or `None` when this thread already holds it.
+/// Takes the gate, or `None` when this thread already holds it or its window is full.
 ///
 /// `None` is what makes a nested clock read from inside the hook run the keeper alone.
 #[inline]

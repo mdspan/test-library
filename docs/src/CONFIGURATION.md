@@ -8,15 +8,17 @@ Most of them describe the clock a new [session](SESSIONS.md) starts with,
 and apply only when a session is created: the first faked program you start
 reads them, and the programs it starts join its session and ignore them.
 To change a clock once it is running, use the [controller](CONTROL.md).
-The exceptions are the variables under [Logging](#logging) and
-[Excluding Commands](#excluding-commands), which every program reads for
-itself.
+The exceptions are `LIBTIMEWARP_CONFIG` and the variables under
+[Logging](#logging) and [Excluding Commands](#excluding-commands), which
+every program reads for itself, and
+[`LIBTIMEWARP_FAIL_CLOSED`](#failing-closed), which a program that joins a
+session reads for a problem it meets before it reaches the session.
 
 ## The Configuration File
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_CONFIG` | none | Read this configuration file in place of the defaults. A relative path is taken against the directory the first faked program started in. |
+| `LIBTIMEWARP_CONFIG` | none | Read this configuration file in place of the defaults. A relative path set when the session starts is taken against the directory the first faked program started in. |
 
 Settings you use every time can go in a [TOML](https://toml.io) file.
 Without `LIBTIMEWARP_CONFIG`, the library reads
@@ -69,9 +71,11 @@ rules as in [Values](#values).
 The file only describes how a session starts. Editing it does not change a
 program that is already running; use the [controller](CONTROL.md) for that.
 
-A file the library cannot read, that is not valid TOML, that has a key not
+A file the library cannot read, one `LIBTIMEWARP_CONFIG` names that does
+not exist included, or that is not valid TOML, that has a key not
 in the table above, or a value of the wrong type, leaves the program on
-the real time. The log line names the file and the line:
+the real time. The log line names the file and, unless the file could not
+be read, the line:
 
 ```console
 $ LIBTIMEWARP_LOG_FD=2 LD_PRELOAD=$TIMEWARP date -u
@@ -132,7 +136,7 @@ Some combinations are worth knowing:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_EMULATE_VDSO` | `1` | `0` leaves programs that read the clock without libc, Go programs among them, on real time. Every other program is faked as usual. On macOS, where Go reads the clock through libc, it changes nothing. A library built [without Go support](INSTALL.md#leaving-out-go-support) defaults to `0`. |
+| `LIBTIMEWARP_EMULATE_VDSO` | `1` | `0` leaves programs that read the clock without libc, Go programs among them, on real time. Every other program is faked as usual. Any other value, `false` included, counts as `1`. On macOS, where Go reads the clock through libc, it changes nothing. A library built [without Go support](INSTALL.md#leaving-out-go-support) defaults to `0`. |
 
 ## Hooks and Timekeepers
 
@@ -172,7 +176,7 @@ itself. Set one list or the other, never both.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_LOG` | none | Append log lines to this file. A relative path is taken against the directory the first faked program started in, or, given as `log.file` in the configuration file, against each program's own working directory. |
+| `LIBTIMEWARP_LOG` | none | Append log lines to this file. A relative path set when the session starts is taken against the directory the first faked program started in, or, given as `log.file` in the configuration file, against each program's own working directory. A file the library cannot open, such as one in a directory that does not exist or a symbolic link, gets no lines, and nothing says so. |
 | `LIBTIMEWARP_LOG_FD` | none | Write log lines to this open file descriptor, `2` for standard error. Wins over `LIBTIMEWARP_LOG`, unless the descriptor is not open: then the lines go to `LIBTIMEWARP_LOG`, the first of them an `error` saying so. |
 | `LIBTIMEWARP_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug`, or `trace`. Any other value means `info`. |
 
@@ -235,6 +239,8 @@ These are wrong values:
 - a session directory that cannot be used, or has no room for another
   session file;
 - both `LIBTIMEWARP_SKIP_CMDS` and `LIBTIMEWARP_ONLY_CMDS`;
+- a session the program inherited, named in `LIBTIMEWARP__SHARED_FILE`,
+  that is gone or cannot be opened;
 - a [configuration file](#the-configuration-file) that cannot be read, is
   not valid TOML, or has an unknown key or a value of the wrong type.
 
@@ -242,7 +248,7 @@ These are wrong values:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `LIBTIMEWARP_FAIL_CLOSED` | `0` | `1` makes a wrong value stop the program, with exit status 78. |
+| `LIBTIMEWARP_FAIL_CLOSED` | `0` | `1` makes a wrong value stop the program, with exit status 78. Any other value but `0`, `false` included, counts as `1`. |
 
 Real time is the safe answer inside a program you are only observing, and
 the wrong one for a test: a test that asked for 2020 and got today may pass
@@ -259,15 +265,21 @@ $ echo $?
 
 The setting belongs to the session like the clock settings do, so a
 program that joins the session later and hits a problem, a hook that fails
-to load there for instance, exits too.
+to load there for instance, exits too. A problem a program meets before it
+reaches a session goes by that program's own setting instead: a
+configuration file it cannot use, both command lists, a session directory
+it cannot use, or an inherited session it cannot open.
 
 ## Variables the Library Sets
 
 `LIBTIMEWARP__SHARED_FILE`, with two underscores, is how the programs of a
 session find it. The library sets it to the absolute path of the session
-file; you never need to. It also replaces a relative `LIBTIMEWARP_CONFIG`
-or `LIBTIMEWARP_LOG` with its absolute path, so the programs the session
-starts name the same file wherever they run. Unset it to start
+file; you never need to. The program that creates the session also
+replaces a relative `LIBTIMEWARP_CONFIG` or `LIBTIMEWARP_LOG` with its
+absolute path, so the programs the session starts name the same file
+wherever they run. A relative path first given to a program that joins the
+session stays as given, and each program takes it against its own working
+directory. Unset `LIBTIMEWARP__SHARED_FILE` to start
 a fresh session from inside a faked shell; see
 [Sessions](SESSIONS.md#one-clock-per-process-tree).
 

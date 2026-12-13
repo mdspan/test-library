@@ -31,7 +31,9 @@ impl Step {
     /// The step `operation` spells.
     ///
     /// # Errors
-    /// [`Failure::Other`] for an unknown family or a value its operation does not take.
+    /// [`Failure::Other`] for an unknown family or a value its operation does not take, and
+    /// [`Failure::Refused`] for a duration or a time that parses and lies outside the range an
+    /// instant holds.
     pub(crate) fn parse(operation: &Operation) -> Result<Self, Failure> {
         let family = family::named(&operation.family)?;
         let value = operation.value.as_str();

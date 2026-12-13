@@ -428,7 +428,8 @@ pub enum SessionError {
     /// The file exists and fails the header checks. The fix is deleting it; we leave it in place,
     /// because a newer layout may belong to a newer library that is running on it right now.
     BadSessionFile(BadHeader),
-    /// The file or its directory is owned by another uid, or is the wrong kind of file.
+    /// The file or its directory is owned by another uid or is the wrong kind of file, or the
+    /// directory's permission bits are not `0700`.
     NotOurs(&'static str),
     /// A generated name landed on an existing file. Nothing is written; we never take over a
     /// session that may be live.

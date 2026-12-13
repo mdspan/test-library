@@ -72,9 +72,11 @@ A session is a file, `pid-<pid>-<id>.session`, where `<pid>` is the process
 that created it and `<id>` is random. It sits in the first of these
 directories that applies:
 
-1. `$LIBTIMEWARP_SESSION_DIR/libtimewarp`, when `LIBTIMEWARP_SESSION_DIR` is set,
-   in the environment or the [configuration file](CONFIGURATION.md#the-configuration-file).
-2. `$XDG_RUNTIME_DIR/libtimewarp`, when `XDG_RUNTIME_DIR` is set.
+1. `$LIBTIMEWARP_SESSION_DIR/libtimewarp`, when `LIBTIMEWARP_SESSION_DIR` is set
+   and not empty, in the environment or the
+   [configuration file](CONFIGURATION.md#the-configuration-file).
+2. `$XDG_RUNTIME_DIR/libtimewarp`, when `XDG_RUNTIME_DIR` is set and not
+   empty.
 3. `$TMPDIR/libtimewarp-<uid>`, or `/tmp/libtimewarp-<uid>` when `TMPDIR`
    is unset or empty. On macOS an unset `TMPDIR` means the system's
    temporary directory for your user, which `getconf DARWIN_USER_TEMP_DIR`
@@ -89,14 +91,21 @@ kept as they are.
 Beside each session file is a small lock file with the same name, ending in
 `.lock`.
 
-The directory is created private to you, mode `0700`, and the library
-refuses a directory with any other mode, a symbolic link in the
-directory's place, and a directory or a file owned by anyone else. A
-session is shared by the programs of one user.
+The library creates the last directory of that path, `libtimewarp` or
+`libtimewarp-<uid>`, and nothing above it: the directory
+`LIBTIMEWARP_SESSION_DIR`, `XDG_RUNTIME_DIR`, or `TMPDIR` names has to
+exist already. The directory is created private to you, mode `0700`, and
+the library refuses a directory with any other permissions, a symbolic
+link in the directory's place, and a directory or a file owned by anyone
+else. A session is shared by the programs of one user.
 
 Programs in different containers can share a session as long as they run as
-the same user and see the same directory. Set `LIBTIMEWARP_SESSION_DIR` to
-a directory mounted in both. On Linux they also have to share a time
+the same user and see the session file at the same path. Set
+`LIBTIMEWARP_SESSION_DIR` to a directory mounted at one path in both, and
+start the programs of the second container from a program of the session,
+or with its `LIBTIMEWARP__SHARED_FILE`: a program joins the session that
+variable names, and one started without it creates a session of its own.
+On Linux they also have to share a time
 namespace, and so does the [command-line tool](CLI.md) that changes the
 session: a container with offsets of its own for `CLOCK_MONOTONIC` and
 `CLOCK_BOOTTIME`, set by `unshare --time` or a runtime's `timeOffsets`,

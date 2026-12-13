@@ -21,7 +21,7 @@ impl Family {
     /// The three families that carry a line over a timebase. Cpu scales its own reading instead.
     pub const WITH_A_TIMEBASE: [Self; 3] = [Self::Realtime, Self::Monotonic, Self::Boottime];
 
-    /// Whether the family refuses a move that would take it below zero.
+    /// Whether the family refuses a live move to a value below what it has shown.
     #[must_use]
     pub const fn is_nondecreasing(self) -> bool {
         matches!(self, Self::Monotonic | Self::Boottime)

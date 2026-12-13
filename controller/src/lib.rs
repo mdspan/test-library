@@ -109,9 +109,9 @@ impl Controller {
         Keeper::from_tag(self.session.header().keeper).unwrap_or(Keeper::Null)
     }
 
-    /// **W1**: takes the write lock, and nothing else.
+    /// **W1**: takes the write lock, and closes the section of a writer that died inside one.
     ///
-    /// The sequence counter stays even, so readers keep reading the old parameters for as long as
+    /// The sequence counter is even from then on, so readers keep reading the old parameters for as long as
     /// the transaction is open and only other writers wait. The wait has no bound: a held lock
     /// means a live writer that will finish.
     ///

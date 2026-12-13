@@ -46,7 +46,7 @@
 //! | `times` | Nothing. | The cache's own use of it. The genuine answer is built from `getrusage` and `gettimeofday` called from this library, so it is scaled once, here. |
 //! | `getrusage` | Nothing. | The cache's own calls. |
 //! | `nanosleep` | Nothing. | The `sleep` and `usleep` libSystem builds out of it, which is why each of those is a row too. |
-//! | `sleep`, `usleep` | Nothing. | Nothing beyond that: each converts and then blocks in the genuine `nanosleep`. |
+//! | `sleep`, `usleep` | Nothing. | Nothing beyond that: each converts and then blocks in the genuine `nanosleep`, but for `usleep` in a Go program, which goes to the genuine `usleep` unconverted. |
 //! | `mach_wait_until` | Nothing. | The cache's own use of it. |
 //! | `poll` | Nothing. | The cache's own use of it. |
 //! | the three `select` names, the two `pselect` names | Nothing. | The cache's own use of them. Each waits in the genuine function of its own spelling, so each refuses what that spelling refuses, a conforming one's more than `FD_SETSIZE` descriptors among it. |
@@ -151,11 +151,10 @@ unsafe impl Sync for Row {}
 // macOS has existed, the second of them obsolete for nearly as long, and `timespec_get` arrived at
 // 10.15. The Mach names are there but deprecated in favour of a crate this workspace does not
 // depend on, and the Mach routines proper are not there at all. The rest are the
-// spellings: the binding for `select` is the suffixed one on `x86_64` and the plain one on
-// aarch64, and the binding for the `stat` names is the plain one on both, which on `x86_64` is the
-// narrower
-// buffer rather than the one this libc declares. A row has to name the address it means, so each
-// is written out here.
+// spellings: the binding for `select` and for the `stat` names is the suffixed one on `x86_64` and
+// the plain one on aarch64, and the plain spelling of a `stat` name on `x86_64` fills a narrower
+// buffer than the one this libc declares. A row has to name the address it means, so each is
+// written out here.
 unsafe extern "C" {
     /// The CPU time this process has consumed, in `CLOCKS_PER_SEC` units.
     fn clock() -> libc::clock_t;
@@ -284,8 +283,8 @@ unsafe extern "C" {
 /// Declares a replacement: the function the program reaches, and the row that puts it there.
 ///
 /// One list, because a replacement with no row in the table is simply never called, and a
-/// compiler that is happy proves nothing about that. The row is what the build step checks back
-/// out of the built library.
+/// compiler that is happy proves nothing about that. The row is what a test checks back out of
+/// the built library.
 macro_rules! replacements {
     ($(
         $(#[doc = $doc:expr])*

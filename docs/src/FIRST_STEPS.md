@@ -15,8 +15,8 @@ The library goes into a program through the dynamic loader:
 
 Everything else is set with `LIBTIMEWARP_` variables in the same
 environment. The examples below use `LD_PRELOAD`; on macOS, write
-`DYLD_INSERT_LIBRARIES` in its place, and run copies of `date` and the
-shells kept outside the system directories, whose programs
+`DYLD_INSERT_LIBRARIES` in its place, and run copies of `date`, `sleep`,
+and the shells kept outside the system directories, whose programs
 [refuse the library](PLATFORMS.md#macos).
 
 ## A Fixed Date
@@ -111,7 +111,7 @@ old ones.
 
 ## Where to Go Next
 
-- [Configuration](CONFIGURATION.md) lists every variable.
+- [Configuration](CONFIGURATION.md) lists every variable the library reads.
 - [Clocks and Families](CLOCKS.md) explains why `LIBTIMEWARP_SHIFT` moves the
   date and leaves uptime alone, and how to change that.
 - [Platform Notes](PLATFORMS.md) covers Go and the programs macOS will not

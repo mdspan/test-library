@@ -218,7 +218,7 @@ pub struct ParamsValue {
     pub cpu_rate: Rate,
     /// Whole seconds by which genuine `CLOCK_TAI` leads genuine `CLOCK_REALTIME`.
     pub tai_offset: i64,
-    /// Bumped by `set_time`, left alone by a rate change.
+    /// Bumped by `set_time` and `shift`, left alone by a rate change.
     pub epoch: u64,
 }
 
@@ -249,8 +249,8 @@ pub struct Params {
     pub cpu_rate: AtomicU64,
     /// Whole seconds by which genuine `CLOCK_TAI` leads genuine `CLOCK_REALTIME`, fixed at creation.
     pub tai_offset: AtomicI64,
-    /// A discontinuity counter in the published parameters: bumped by `set_time`, left alone by a
-    /// rate change, so a reader can tell a deliberate step from continuous motion.
+    /// A discontinuity counter in the published parameters: bumped by `set_time` and `shift`, left
+    /// alone by a rate change, so a reader can tell a deliberate step from continuous motion.
     pub epoch: AtomicU64,
     /// Alignment only; the layout puts nothing here.
     pub padding: u64,
@@ -357,7 +357,7 @@ pub struct Header {
     pub abi_version: u32,
     /// Which OS's clock ids the parameters speak, and which architecture wrote them.
     pub platform: u32,
-    /// Set last by the creator, checked first by attachers.
+    /// Set last by the creator, and checked by attachers after the length and the magic.
     pub ready: AtomicU32,
     /// The [`Keeper`] that computes the families' values.
     pub keeper: u32,
@@ -456,7 +456,8 @@ impl std::fmt::Display for BadHeader {
 }
 
 impl Header {
-    /// Checks everything that says the file is a session of ours, ready flag first.
+    /// Checks everything that says the file is a session of ours: the length and the magic, then
+    /// the ready flag, then the rest.
     ///
     /// # Errors
     /// The first [`BadHeader`] that applies.

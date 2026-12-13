@@ -117,7 +117,10 @@ its faked clock.
 
 A change prints each family it touched once, in the order the family first
 appears on the command line: what the family shows after a `shift` or
-`set-time`, then its rate after a `set-rate`:
+`set-time`, then its rate after a `set-rate`. `get` prints what a family
+shows the same way: `<family>.ns`, then `realtime.iso` for Realtime, or for
+Monotonic and Boottime `<family>.elapsed`, the seconds since boot, such as
+`monotonic.elapsed=331906.498629987s`.
 
 ```console
 $ libtimewarp shift realtime -2h set-rate realtime 10 set-rate monotonic 10
@@ -138,6 +141,8 @@ monotonic.remembered=10.000000000
 boottime.rate=0.000000000
 boottime.remembered=1.000000000
 ```
+
+`thaw` prints each family's rate as it is after the thaw.
 
 ## Exit Status
 
@@ -208,4 +213,11 @@ run it with the same `LIBTIMEWARP_SESSION_DIR`, `XDG_RUNTIME_DIR`, and
 [configuration file](CONFIGURATION.md#the-configuration-file) too, when
 the environment leaves it unset. A relative `LIBTIMEWARP_SESSION_DIR` is
 taken against the directory the tool runs in, and `list` prints it as an
-absolute path; `list` prints a relative `--dir` as given.
+absolute path; `list` prints a relative `--dir` relative still, without `.`
+components and repeated or trailing slashes.
+
+`list` and the pick from the directory count the session files the tool can
+open. The tool leaves out a file it cannot open, such as one
+[another version of the library wrote](SESSIONS.md#after-an-upgrade), and
+every file of a directory that is not yours with mode `0700`.
+`--session PATH` says what is wrong with one.

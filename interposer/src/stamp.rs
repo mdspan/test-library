@@ -41,7 +41,7 @@ use crate::wait::unsupported;
 use crate::{genuine, state};
 
 /// The `struct stat` version `__xstat` is asked for, as this architecture's glibc headers name it:
-/// glibc refuses every other one with `EINVAL`.
+/// glibc refuses one it does not take with `EINVAL`.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const STAT_VER: c_int = 1;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]

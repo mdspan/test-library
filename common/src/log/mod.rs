@@ -32,7 +32,8 @@ use line::Line;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Level {
-    /// The library could not set up what it was asked for, and the process runs on genuine time.
+    /// The library could not set up what it was asked for: the session, and the process runs on
+    /// genuine time, or the descriptor the log was to go to.
     Error = 1,
     /// Something the library repaired or worked around, such as a suspected writer death.
     Warn = 2,

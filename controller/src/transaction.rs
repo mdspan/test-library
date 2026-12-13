@@ -216,10 +216,10 @@ pub struct Transaction<'a> {
 }
 
 impl<'a> Transaction<'a> {
-    /// **W1** over a session the caller already holds mapped: takes the write lock, and nothing
-    /// else.
+    /// **W1** over a session the caller already holds mapped: takes the write lock, and closes
+    /// the section of a writer that died inside one.
     ///
-    /// The sequence counter stays even, so every reader in the session keeps reading the old
+    /// The sequence counter is even from then on, so every reader in the session keeps reading the old
     /// parameters until the commit and only other writers wait. The wait has no bound: a held lock
     /// means a live writer that will finish.
     ///

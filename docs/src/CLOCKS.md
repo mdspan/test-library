@@ -17,7 +17,7 @@ to a whole family at once.
 Every clock in a family shows the family's value. On Linux, for example,
 `CLOCK_MONOTONIC_RAW` shows the same time as a faked `CLOCK_MONOTONIC`.
 `CLOCK_TAI` is the one clock with an offset of its own: it shows the
-Realtime family plus the number of leap seconds TAI is ahead today. The
+Realtime family plus the whole seconds TAI is ahead of UTC today. The
 system knows that number only once a time daemon such as `ntpd` or `chrony`
 has set it, which many systems never do; a session started before then
 shows `CLOCK_TAI` equal to the Realtime family.
@@ -39,7 +39,8 @@ Some names mean different things on different systems:
   to count suspended time, hence the two columns. On FreeBSD 14 and earlier
   no clock counts suspended time, so Boottime pauses across suspend there.
 
-A few clocks are never faked, so they keep reporting real time:
+A few clocks are never faked by the settings, so they keep reporting real
+time unless a [hook](HOOKS.md) answers for them:
 
 - On Linux, clocks that belong to hardware devices, such as a PTP network
   card. Those exist to measure real time against the outside world.
@@ -50,8 +51,8 @@ A few clocks are never faked, so they keep reporting real time:
   that report CPU time; a clock made for one particular process or thread
   reports it as it is.
 
-A `clock_settime` of one of these goes to the system, which answers it as it
-would without the library; see [Setting the Time](COVERAGE.md#setting-the-time).
+A `clock_settime` of one of these goes to the system, once any hook has
+declined it, and the system answers it as it would without the library; see [Setting the Time](COVERAGE.md#setting-the-time).
 
 ## Timebases
 
@@ -66,14 +67,16 @@ timebase is this one:
 | Boottime | `CLOCK_BOOTTIME` | `CLOCK_MONOTONIC` | the first clock of the family's column above |
 
 The family starts at its default timebase's current reading, plus any
-shift, whichever timebase you pick.
+shift, whichever timebase you pick. With `LIBTIMEWARP_TIME`, Realtime
+starts at that date.
 
 `LIBTIMEWARP_<FAMILY>_TIMEBASE` picks another. Two reasons to:
 
 - **Keep the wall clock steady.** The real `CLOCK_REALTIME` jumps when NTP
   or an administrator sets the system time, and a faked wall clock that
   follows it jumps too, backwards included. A wall clock that follows
-  `CLOCK_BOOTTIME` leaves those jumps out:
+  `CLOCK_BOOTTIME`, or on macOS, which has no clock of that name,
+  `CLOCK_MONOTONIC_RAW`, leaves those jumps out:
 
   ```sh
   LIBTIMEWARP_REALTIME_TIMEBASE=CLOCK_BOOTTIME LIBTIMEWARP_TIME=2020-01-01T00:00:00Z ...
@@ -82,8 +85,8 @@ shift, whichever timebase you pick.
 - **Leave suspend out.** A wall clock that follows `CLOCK_MONOTONIC` on
   Linux stops while the machine is suspended.
 
-Any clock of the Monotonic or Boottime family can be a timebase for any
-family. `CLOCK_REALTIME` can be one for Realtime only, because its jumps
+Any clock of the Monotonic or Boottime family that has a `CLOCK_` name can
+be a timebase for any family. `CLOCK_REALTIME` can be one for Realtime only, because its jumps
 would break the monotonic families. Cpu has no timebase: each CPU clock is
 scaled on its own.
 

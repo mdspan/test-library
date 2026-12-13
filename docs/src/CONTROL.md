@@ -65,7 +65,7 @@ A refused change or read reports one of these codes, and
 | --- | --- |
 | `no_session` | There is no session file at that path. |
 | `bad_session_file` | The file is not a session this version can read. |
-| `bad_argument` | A value out of range: a rate that is negative, not a number, or 2^32 or more; a date outside the range; or an operation the family doesn't take. |
+| `bad_argument` | A value out of range: a rate that is negative, not a number, or 2^32 or more; a date, a duration, or a shift that lands outside the range; or an operation the family doesn't take. |
 | `would_go_backwards` | A backwards move on Monotonic or Boottime. |
 | `unsupported_for_keeper` | A change to a session on the `null` keeper. |
 | `not_ours` | The file or its directory belongs to another user or is the wrong kind of file, or the directory has a mode other than `0700`. |
