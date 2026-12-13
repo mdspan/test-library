@@ -1,14 +1,13 @@
 /* A caller built against the FreeBSD 11 ABI. A Rust program built with an older `libc` crate is
-   such a caller on every later release too.
+   such a caller on every later release.
 
    FreeBSD 12 widened `struct stat` and `struct kevent`, and libc keeps the functions of the
-   narrower structs under the versions programs built before it name: `stat@FBSD_1.0` and
-   `kevent@FBSD_1.0`. This calls both under those versions, each into a buffer the size of the
-   narrower struct, followed by guard bytes that any write past that struct changes.
+   narrower structs as `stat@FBSD_1.0` and `kevent@FBSD_1.0`. This calls both, each into a buffer
+   of guard bytes that a write past the narrower struct changes.
 
-   `older.stat.rc` and `older.kevent.rc` are what the calls answered: 0, and the one timer event
-   the queue was armed with. `older.stat.intact` and `older.kevent.intact` are 1 when nothing past
-   the narrower struct was written. */
+   `older.stat.rc` and `older.kevent.rc` are the return values: 0, and the one timer event the
+   queue was armed with. `older.stat.intact` and `older.kevent.intact` are 1 when nothing past the
+   narrower struct was written. */
 #include <sys/types.h>
 #include <sys/event.h>
 #include <sys/time.h>

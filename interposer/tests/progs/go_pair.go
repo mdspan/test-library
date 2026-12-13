@@ -1,14 +1,10 @@
-// Reads the clock the two ways one process can on FreeBSD, over and over: through the Go runtime,
-// which reads it through its own clock fallback routines, and through libc, which the library
-// interposes. With the timekeep auxiliary-vector entry withheld, both reach the library's one read
-// path, so a case that changes the session underneath can watch that the two readers move together.
+// Reads the clock the two ways one process can on FreeBSD, repeatedly: through the Go runtime's
+// clock fallback routines, and through libc (by cgo), which the library interposes. With the
+// timekeep auxiliary-vector entry withheld, both reach the library's one read path, so the two
+// readings move together when a case changes the session.
 //
-// The libc reading goes through cgo, because that is the only way a Go program calls libc at all:
-// every clock the runtime reads for itself skips it.
-//
-// argv[1] is how many pairs to print at most, argv[2] how many microseconds to pause between them.
-// The pause is faketime like everything else the runtime measures, which is what a case watching
-// for a genuine duration allows for.
+// argv[1] is the most pairs to print, argv[2] the microseconds to pause between them. The pause
+// is faketime.
 package main
 
 /*
@@ -36,9 +32,8 @@ import (
 )
 
 func main() {
-	// A profiling run turns on CPU profiling, so SIGPROF fires while the loop below reads the
-	// clock and a sample taken mid-read exercises the shim's reentrancy guard. The profile is
-	// discarded; running under it is the point.
+	// A profiling run turns on CPU profiling, so that SIGPROF lands during clock reads and
+	// exercises the shim's reentrancy guard. The profile is discarded.
 	if os.Getenv("TIMEWARP_TEST_GO_PROFILE") != "" {
 		if pprof.StartCPUProfile(io.Discard) == nil {
 			defer pprof.StopCPUProfile()
@@ -53,8 +48,7 @@ func main() {
 		fallback := time.Now().UnixNano()
 		libc := int64(C.libc_realtime())
 		fmt.Fprintf(out, "pair=%d %d\n", fallback, libc)
-		// Flushed as it goes, so a case watching from outside sees the readings while they are
-		// being taken rather than when the program ends.
+		// Flushed per pair, so a case watching from outside sees the readings as they are taken.
 		if out.Flush() != nil {
 			return
 		}

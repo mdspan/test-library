@@ -215,9 +215,8 @@ fn a_repair_leaves_the_thread_s_signal_mask_as_it_found_it() {
     let fixture = fixture().unwrap();
     fixture.abandon(true, &distinct(fixture.header().live.load()));
 
-    // The repair holds a section open just as a publish does, and blocks signals across it for the
-    // same reason, so what a caller can check from outside is that its own mask survives. A mask
-    // of one signal, so restoring means putting this back rather than unblocking everything.
+    // The repair blocks signals across its section, so the check is that the caller's own mask
+    // survives. That mask holds one signal, which tells a restore from unblocking everything.
     let restore = block_only(libc::SIGUSR2);
     let _lock = begin(fixture.header(), &fixture.lock_path()).unwrap();
 

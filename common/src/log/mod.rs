@@ -1,12 +1,11 @@
 //! The log: one line per event, written from anywhere a clock read can happen.
 //!
-//! We live inside somebody else's process, so nothing is written until a user names a destination.
-//! With neither [`ENV_LOG`] nor [`ENV_LOG_FD`] set, no descriptor is opened and no logger is
+//! With neither [`ENV_LOG`] nor [`ENV_LOG_FD`] set, no descriptor is opened, no logger is
 //! installed, and a [`log!`](crate::log!) call costs one atomic load and a branch.
 //!
-//! A line is assembled on the stack, capped at [`line::CAPACITY`], and leaves in one `write(2)`:
-//! no allocation, no locks, nothing that could recurse into a symbol we interpose. That is what
-//! lets the read path and a signal handler write one.
+//! A line is assembled on the stack, capped at [`line::CAPACITY`], and written in one `write(2)`:
+//! no allocation, no lock, and no call into an interposed symbol. So the read path and a signal
+//! handler can write one.
 
 pub mod line;
 
@@ -26,14 +25,12 @@ use line::Line;
 
 /// How much of the log a destination keeps: the named level and everything above it.
 ///
-/// The more severe the level, the smaller its representation, so a line is kept when its own
-/// representation is at or below the configured one. Zero is not a level: it is the word
-/// [`installed`] reads when no logger was installed.
+/// A more severe level has a smaller representation, so a line is kept when its representation
+/// is at or below the configured one. Zero is not a level: it means no logger is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Level {
-    /// The library could not set up what it was asked for: the session, and the process runs on
-    /// genuine time, or the descriptor the log was to go to.
+    /// The library could not set up the session or the log descriptor it was asked for.
     Error = 1,
     /// Something the library repaired or worked around, such as a suspected writer death.
     Warn = 2,
@@ -110,9 +107,8 @@ pub struct Sink {
 impl Sink {
     /// The destination the environment names, or `None` when it names none.
     ///
-    /// [`ENV_LOG_FD`] wins over [`ENV_LOG`], and a descriptor named there is duplicated to a
-    /// private number: a program that closes the number it passed us, and reuses it for a data
-    /// file, never finds our line inside its data.
+    /// [`ENV_LOG_FD`] wins over [`ENV_LOG`]. A descriptor named there is duplicated to a private
+    /// number, so the program may close the number it passed and reuse it.
     #[must_use]
     pub fn from_env(env: &impl EnvLookup) -> Option<Self> {
         let level = env
@@ -140,9 +136,7 @@ impl Sink {
 
     /// The program's own stderr, keeping `error` alone.
     ///
-    /// A process about to exit because it cannot set up what it was asked for is the one thing
-    /// that writes here. The rule that keeps us out of a program's own output protects a program
-    /// that is going to run, and that one is not.
+    /// Used only by a process about to exit because it cannot set up what it was asked for.
     #[must_use]
     pub const fn stderr() -> Self {
         Self {
@@ -176,8 +170,7 @@ impl Sink {
     }
 }
 
-/// No logger installed: what the level word holds until [`install`] runs, and what it keeps for a
-/// process that named no destination.
+/// No logger installed: what the level word holds until [`install`] runs.
 const OFF: u8 = 0;
 
 static LEVEL: AtomicU8 = AtomicU8::new(OFF);
@@ -185,8 +178,8 @@ static DESCRIPTOR: AtomicI32 = AtomicI32::new(-1);
 
 /// Reads the three logging variables and installs the destination they name, if any.
 ///
-/// Called once per process, at attach. The three are not setup variables: a process joining
-/// somebody else's session reads them just the same, and a process that execs reads them again.
+/// Called once per process, at attach. The three are not setup variables: an attacher reads
+/// them, and a process that execs reads them again.
 pub fn init(env: &impl EnvLookup) {
     if let Some(sink) = Sink::from_env(env) {
         install(sink);
@@ -240,13 +233,12 @@ macro_rules! log {
     }};
 }
 
-/// Picks the one caller that reports an incident, so a condition every clock read runs into writes
-/// one line rather than flooding the log.
+/// Picks the one caller that reports an incident, so a condition every clock read runs into
+/// writes one line.
 ///
-/// The record is per process, because a reader leaves shared memory untouched: a session with many
-/// processes logs one line each. An incident is named by a number that changes when the incident
-/// does, such as the seqlock counter a reader found stuck. Zero is not a name: it is the word this
-/// starts at, and so reads as already reported.
+/// The record is per process, because a reader writes no shared memory. An incident is named by a
+/// number that changes with the incident, such as the seqlock counter a reader found stuck. Zero
+/// is the initial word, so incident zero reads as already reported.
 #[derive(Debug)]
 pub struct OncePerIncident(AtomicU64);
 
@@ -287,8 +279,7 @@ impl Default for OncePerIncident {
 }
 
 /// The lowest number a private copy may take: out of the way of the descriptors a program hands
-/// out, and inside the process's own limit. Zero when the limit leaves no room up there, which
-/// gives the copy the lowest free number instead of no copy at all.
+/// out and inside the process's limit, or zero when the limit leaves no room there.
 fn private_fd_floor() -> c_int {
     const WANTED: c_int = 1023;
 
@@ -309,8 +300,7 @@ fn private_copy_of(value: &OsStr) -> Option<c_int> {
     (named >= 0).then(|| dup_high(named)).flatten()
 }
 
-/// Duplicates `named` to a private number at or above [`private_fd_floor`], falling back to the
-/// lowest free one for a process whose table is already crowded.
+/// Duplicates `named` to a private number, at or above [`private_fd_floor`] where one is free.
 fn dup_high(named: c_int) -> Option<c_int> {
     dup_from(named, private_fd_floor())
 }
@@ -328,11 +318,10 @@ fn dup_from(named: c_int, floor: c_int) -> Option<c_int> {
 
 /// Opens `path` for appending, creating it `0600`, or `None` when the system refuses.
 ///
-/// `O_NOFOLLOW` refuses a symlink planted where the log should be, and `O_APPEND` keeps concurrent
-/// lines whole across a session, since every line is one `write`. `O_NONBLOCK`, because the open
-/// happens before the program's `main`: a FIFO at the path with nobody reading it would otherwise
-/// hold the program there for good, and with it refused there is simply no log. A line a FIFO has
-/// no room for is lost rather than waited on, as a line is lost on a full disk.
+/// `O_NOFOLLOW` rejects a symlink at the path. `O_APPEND` keeps concurrent lines whole across a
+/// session, since every line is one `write`. `O_NONBLOCK` makes the open of a FIFO with no reader
+/// fail at once, because the open runs before the program's `main`. A line a FIFO has no room for
+/// is lost.
 fn open_appending(path: &OsStr) -> Option<c_int> {
     /// A log is for whoever set the variable, and no one else.
     const MODE: c_int = 0o600;
@@ -354,8 +343,7 @@ fn open_appending(path: &OsStr) -> Option<c_int> {
     if opened < 0 {
         return None;
     }
-    // `open` hands out a low number, which a program may later `dup2` a pipe of its own onto. Ours
-    // moves out of the way for the same reason an inherited descriptor does.
+    // `open` returns a low number, which a program may later `dup2` a pipe of its own onto.
     let Some(copy) = dup_high(opened) else {
         return Some(opened);
     };
@@ -366,14 +354,10 @@ fn open_appending(path: &OsStr) -> Option<c_int> {
 
 /// One `write(2)`, retried only when a signal cut it off before anything left.
 ///
-/// A short write loses the tail rather than sending it in a second call. The line's wholeness
-/// comes from being one write: a destination shared by a whole session interleaves at every call
-/// boundary, so a completed line here would be a torn line there. A destination that takes fewer
-/// bytes than it was given is out of room, and a truncated line is what a full disk looks like.
-///
-/// Through the platform seam, since a line can be written in the middle of a clock read: the
-/// write there is no cancellation point, writes no `errno`, and on Linux is the system call
-/// itself, for a thread libc did not make.
+/// A short write loses the tail: a second call could land after another process's line in a
+/// destination the session shares. The platform's write is no cancellation point, writes no
+/// `errno`, and on Linux is the system call itself, so a line can be written in the middle of a
+/// clock read and on a thread libc did not make.
 fn emit(descriptor: c_int, bytes: &[u8]) {
     platform::write_quietly(descriptor, bytes);
 }

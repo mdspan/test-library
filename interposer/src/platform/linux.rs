@@ -1,9 +1,8 @@
 //! Linux: `LD_PRELOAD` puts us ahead of libc, so defining the name is the whole mechanism.
 //!
-//! Eight of these names are glibc's own internal aliases, which a program reaches when libc was
-//! built to call them, two are the names its headers give `poll` and `ppoll` under
-//! `_FORTIFY_SOURCE`, and one is `syscall()`, which is Linux's way of asking for a call by number.
-//! A Go runtime that skips libc is caught by the synthetic vDSO in [`crate::vdso`].
+//! Eight of these names are glibc's internal aliases, two are the names its headers give `poll`
+//! and `ppoll` under `_FORTIFY_SOURCE`, and one is `syscall()`. A Go runtime that skips libc is
+//! caught by the synthetic vDSO in [`crate::vdso`].
 
 use std::ffi::c_char;
 
@@ -123,22 +122,17 @@ pub(super) unsafe extern "C" fn adjtime(
     unsafe { setter::adjtime(delta, olddelta) }
 }
 
-/// The number of `time(2)`, where the architecture has one. The generic system call table, which
-/// aarch64 uses, has none: there a program asks for the wall clock by another number.
+/// The number of `time(2)`, or `None` on the generic system call table, which aarch64 uses.
 #[cfg(target_arch = "x86_64")]
 const SYS_TIME: Option<libc::c_long> = Some(libc::SYS_time);
 #[cfg(not(target_arch = "x86_64"))]
 const SYS_TIME: Option<libc::c_long> = None;
 
-/// A call asked for by number. The three numbers that read a clock are the interposed reads, the
-/// two that sleep and a futex wait block in the system call itself for their time converted, and
-/// `statx` answers with the timestamps the session shows; every other number reaches the kernel
-/// exactly as it was given, and answers exactly what it answered.
+/// A call by number: fakes the numbers that read a clock, sleep, wait on a futex, or fill a
+/// `statx` buffer, and passes every other number to the kernel unchanged.
 ///
-/// libc declares this variadic, and this takes the six arguments a Linux system call can have
-/// instead, which is the same register layout a variadic call builds and the same one libc's own
-/// `syscall` reads. A call that passed fewer arguments leaves the rest holding whatever the
-/// registers held, which the kernel ignores for a number that does not use them.
+/// Takes the six arguments of a Linux system call, which is the register layout a variadic call
+/// builds and libc's own `syscall` reads. The kernel ignores the arguments a number does not use.
 ///
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -184,9 +178,7 @@ pub(super) unsafe extern "C" fn syscall(
     }
     if number == libc::SYS_gettimeofday {
         if arg1 != 0 {
-            // The timezone this number answers is the kernel's own, whatever libc's function of
-            // the same name makes of the argument, so the kernel writes it: with no `timeval` to
-            // fill, the call writes nothing else.
+            // The kernel writes its own timezone. With a null `timeval` it writes nothing else.
             // Safety: a null `timeval` is one the kernel skips, and the `timezone` is the
             // program's, passed on unchanged.
             let refused = unsafe { genuine_syscall(libc::SYS_gettimeofday, [0, arg1, 0, 0, 0, 0]) };
@@ -207,8 +199,7 @@ pub(super) unsafe extern "C" fn syscall(
         return unsafe { wait::nanosleep_by_number(as_ptr(arg0), as_ptr(arg1)) };
     }
     if number == libc::SYS_clock_nanosleep {
-        // The wait answers the `errno` itself, the way libc's function of that name does, and the
-        // program asked in the convention of `syscall`, -1 beside an `errno`.
+        // The wait returns an `errno` value; `syscall` reports it as -1 with `errno` set.
         // Safety: the program passes this number a clock id, flags, and two `timespec`s.
         let refused = unsafe {
             wait::clock_nanosleep_by_number(
@@ -238,8 +229,7 @@ fn as_arg<T>(value: &T) -> libc::c_long {
     libc::c_long::try_from(std::ptr::from_ref(value).expose_provenance().cast_signed()).unwrap_or(0)
 }
 
-/// The `int` a system call argument carries: the low half of the register, which is what the
-/// kernel reads it as.
+/// The `int` a system call argument carries: the register's low half, as the kernel reads it.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the kernel takes this argument as an int, so a wider value loses the same half here \
@@ -249,8 +239,7 @@ const fn as_int(arg: libc::c_long) -> libc::c_int {
     arg as libc::c_int
 }
 
-/// The clock id a system call argument carries: the low half of the register, which is what the
-/// kernel reads it as.
+/// The clock id a system call argument carries: the register's low half, as the kernel reads it.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the kernel takes this argument as an int, so a wider value loses the same half here \
@@ -263,8 +252,7 @@ const fn as_clock(arg: libc::c_long) -> libc::clockid_t {
 /// The six arguments above are the whole of what a system call takes, which the seam agrees with.
 const _: () = assert!(SYSCALL_ARGS == 6);
 
-// The sleeps and the timeouts. Each converts the duration or the deadline the program asked for
-// and blocks in the genuine function; `wait` has the rules.
+// The sleeps and the timeouts; `wait` has the rules.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -338,8 +326,7 @@ pub(super) unsafe extern "C" fn ppoll(
     unsafe { wait::ppoll(fds, nfds, timeout, sigmask) }
 }
 
-/// glibc's name for a `poll` compiled with `_FORTIFY_SOURCE`, which carries the length of the
-/// array for libc to check the count against.
+/// glibc's name for a `poll` compiled with `_FORTIFY_SOURCE`, which adds the array's length.
 ///
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -667,8 +654,7 @@ pub(super) unsafe extern "C" fn recvmmsg(
     unsafe { wait::recvmmsg(sockfd, msgvec, vlen, flags, timeout) }
 }
 
-/// C11's own timed condition wait. Its variable and mutex are types we only ever pass along, so
-/// they travel as the opaque pointers they are.
+/// C11's timed condition wait. Its variable and mutex are only passed along, as opaque pointers.
 ///
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -723,8 +709,7 @@ pub(super) unsafe extern "C" fn mq_timedreceive(
     unsafe { wait::mq_timedreceive(mqdes, msg, len, priority, abstime) }
 }
 
-// The timers. Each arm converts the duration or the expiry the program asked for, and each query
-// converts the genuine remaining back into the program's own units; `timer` has the rules.
+// The timers; `timer` has the rules.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -829,8 +814,7 @@ pub(super) unsafe extern "C" fn timerfd_gettime(
     unsafe { timer::timerfd_gettime(fd, curr_value) }
 }
 
-// The file timestamps. A read converts the buffer the genuine call filled, and a set converts a
-// copy of what the program asked for; `stamp` has the rules.
+// The file timestamps; `stamp` has the rules.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -995,9 +979,8 @@ pub(super) unsafe extern "C" fn futimens(
     unsafe { stamp::futimens(fd, times) }
 }
 
-// The `__xstat` family, the names glibc routed `stat` and its neighbors through until 2.33 and
-// has exported ever since: a program built against an older glibc reaches them through these names
-// alone, on whatever glibc it runs.
+// The `__xstat` family: glibc routed `stat` and its neighbors through these names until 2.33 and
+// still exports them, and a program built against an older glibc reaches them by these names alone.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.

@@ -1,27 +1,17 @@
-/* Every sleep and every timeout the library takes over, each asked to wait one fake duration and
-   each measured against the genuine clock it actually blocked in.
+/* Every sleep and timeout the library takes over. Each waits one fake duration and is measured
+   against the genuine clock. A wait the platform lacks is not reported.
 
-   The groups differ by platform: `epoll`, the two `clockwait` calls and the locks and the join
-   that name their clock are Linux's, `kevent` is
-   the BSDs' and its wider form macOS's, and a call by number is Linux's way of asking for one,
-   and its only way of asking for a futex wait.
-   macOS has none of the timed locks, timed semaphores, message queues or C11 threads calls, and no
-   way to build a condition variable on a clock other than the wall clock. A wait a platform does
-   not have is not reported at all, and the suite's own list for that platform does not name it.
+   Linked against the library, so the genuine clock comes from the library's own symbol.
 
-   Linked against the library rather than preloading it, so the genuine clock comes from the
-   library's own symbol and the measurement is not the one under test.
+   argv[1] is the fake duration in milliseconds. `sleep` takes whole seconds, so it waits one
+   second, or none when the duration is zero.
 
-   argv[1] is the fake duration, in milliseconds, every wait is asked for. `sleep` takes whole
-   seconds and so asks for one, or for none when the duration is zero.
+   Each wait reports `<key>.fake`, the nanoseconds of faketime requested, `<key>.genuine`, the
+   nanoseconds of genuine time blocked, and `<key>.rc`, the return value. A wait this system
+   lacks reports `<key>.available=0`.
 
-   Each wait reports three facts: `<key>.fake`, the nanoseconds of faketime it asked for,
-   `<key>.genuine`, the nanoseconds of genuine time it blocked, and `<key>.rc`, what it answered. A
-   wait this system does not have reports `<key>.available=0` instead.
-
-   Each line goes straight to the descriptor. libSystem's own calls reach the library's rows as the
-   program's do, and a buffered stream stats its descriptor before its first write, which the hook
-   case would count as a call of this target's. */
+   Lines are written straight to the descriptor: a buffered stream stats its descriptor before
+   its first write, which the hook case would count as a call of this target's. */
 #define _GNU_SOURCE
 #include <aio.h>
 #include <errno.h>
@@ -43,15 +33,14 @@
 #include <sys/syscall.h>
 #endif
 #ifdef __FreeBSD__
-/* `pthread_timedjoin_np` is a non-portable extension here, and lives in a header of its own. */
+/* For `pthread_timedjoin_np`. */
 #include <pthread_np.h>
 #endif
 #if defined(__FreeBSD__) || defined(__APPLE__)
 #include <sys/event.h>
 #endif
 #ifndef __APPLE__
-/* The timed semaphores, the message queues and the C11 threads calls, none of which this platform
-   has. */
+/* macOS has none of these. */
 #include <mqueue.h>
 #include <semaphore.h>
 #include <threads.h>
@@ -66,12 +55,11 @@ extern int libtimewarp_genuine_clock_gettime(clockid_t clock, struct timespec *t
 /* The fake duration every wait is asked for, from argv[1]. */
 static long long base_ns;
 
-/* How much genuine time the interrupter lets a sleep have before it cuts it short, and then again
-   between signals until the sleep has returned, since a signal can land before the sleep began. */
+/* Genuine time before the interrupter's first signal and between repeats. It repeats because a
+   signal can land before the sleep begins. */
 #define INTERRUPT_EVERY_NS 20000000LL
 
-/* The faketime the sleep that is cut short asks for: long beside any delay a loaded machine can put
-   between the sleep starting and the signal landing. */
+/* The faketime the interrupted sleep asks for: far longer than any scheduling delay. */
 #define INTERRUPTED_FAKE_NS (10 * NS_PER_S)
 
 /* The whole seconds the `sleep` that is cut short asks for. */
@@ -81,7 +69,7 @@ static long long nanos(const struct timespec *ts) {
     return (long long)ts->tv_sec * NS_PER_S + ts->tv_nsec;
 }
 
-/* The genuine monotonic clock, which is what every measurement here is made against. */
+/* The genuine monotonic clock. */
 static long long genuine_mono(void) {
     struct timespec ts;
     if (libtimewarp_genuine_clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -90,7 +78,7 @@ static long long genuine_mono(void) {
     return nanos(&ts);
 }
 
-/* A clock as the program sees it, which is where an absolute deadline is measured from. */
+/* A clock as the program sees it. */
 static long long faked(clockid_t id) {
     struct timespec ts;
     if (clock_gettime(id, &ts) != 0) {
@@ -148,8 +136,7 @@ static void done(const char *key, long long fake, long long rc) {
 
 static void skipped(const char *key) { say("%s.available=0\n", key); }
 
-/* Burns `ns` of genuine time, for a helper that must pace itself against the clock the faking
-   never reaches. */
+/* Burns `ns` of genuine time, to pace a helper against the genuine clock. */
 static void burn(long long ns) {
     long long until = genuine_mono() + ns;
     while (genuine_mono() < until) {
@@ -198,8 +185,7 @@ static void sleeps(void) {
          (long long)syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0, &request, NULL));
 #endif
 
-    /* Whole seconds is all this one takes, so it asks for one however short the base is, unless
-       the base is nothing. */
+    /* `sleep` takes whole seconds: one, or none when the base is zero. */
     seconds = base_ns > 0 ? 1 : 0;
     begin();
     done("sleep", seconds * NS_PER_S, sleep(seconds));
@@ -217,8 +203,7 @@ static void sleeps(void) {
 #ifdef __linux__
 /* ---- the futex waits, which libc has no function for, so a program asks for each by number ---- */
 
-/* The numbers and the shape that arrived after the call itself, defined here for the headers that
-   predate them. */
+/* Defined here for the headers that predate them. */
 #ifndef SYS_futex_waitv
 #define SYS_futex_waitv 449
 #endif
@@ -337,8 +322,7 @@ static void interrupted_sleep(void) {
     say("nanosleep_interrupted.remaining=%lld\n", nanos(&remaining));
     say("nanosleep_interrupted.errno=%d\n", failure);
 
-    /* `sleep` answers the whole seconds it still owes, which is what a loop that sleeps them out
-       again goes by. */
+    /* `sleep` returns the whole seconds remaining. */
     if (!interrupting(&helper)) {
         skipped("sleep_interrupted");
         return;
@@ -354,9 +338,8 @@ static void interrupted_sleep(void) {
 /* ---- the timeouts that name a relative duration ---- */
 
 #if defined(__linux__) && defined(__GLIBC__)
-/* The names glibc's headers give `poll` and `ppoll` in a program compiled with _FORTIFY_SOURCE,
-   where the size of the array is a compile-time constant. Called by those names, so the case
-   covers them under every compiler and every optimization level. */
+/* The names glibc's headers give `poll` and `ppoll` under _FORTIFY_SOURCE when the array size is a
+   compile-time constant. Called by name, so the case covers them at every optimization level. */
 extern int __poll_chk(struct pollfd *fds, nfds_t nfds, int timeout, size_t fdslen);
 extern int __ppoll_chk(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout,
                        const sigset_t *sigmask, size_t fdslen);
@@ -447,8 +430,7 @@ static void relative_timeouts(void) {
     }
 #endif
 #if defined(__FreeBSD__) || defined(__APPLE__)
-    /* The platform's own wait on a set of events, which nothing ever posts to here, so it runs its
-       timeout out. */
+    /* Nothing posts to this queue, so the wait runs its timeout out. */
     {
         struct kevent event;
         int kq = kqueue();
@@ -463,8 +445,7 @@ static void relative_timeouts(void) {
     }
 #endif
 #ifdef __APPLE__
-    /* The wider event macOS carries beside it, which is a function of its own. It gets a queue of
-       its own too: the kernel refuses with EINVAL a queue the plain call has already used. */
+    /* A queue of its own: the kernel fails `kevent64` with EINVAL on a queue `kevent` has used. */
     {
         struct kevent64_s wide;
         int kq = kqueue();
@@ -523,8 +504,7 @@ static void aio_timeout(void) {
     done("aio_suspend64", base_ns,
          aio_suspend64((const struct aiocb64 *const *)list, 1, &timeout));
 #endif
-    /* The read is left where it is: closing the write end would complete it, and the process is
-       about to leave anyway. */
+    /* The read stays pending until exit: closing the write end would complete it. */
 }
 
 /* ---- a timeout over a socket nothing useful arrives on ---- */
@@ -576,8 +556,8 @@ static void recvmmsg_timeout(void) {
         messages[index].msg_hdr.msg_iov = &vectors[index];
         messages[index].msg_hdr.msg_iovlen = 1;
     }
-    /* The kernel checks this timeout after each datagram, so the stream above is what lets it
-       expire at all; the man page calls that out as a bug of the call itself. */
+    /* The kernel checks this timeout after each datagram, which the man page lists as a bug, so
+       the pacer's stream is what lets it expire. */
     timeout = spec_of(base_ns);
     begin();
     done("recvmmsg", base_ns, recvmmsg(pair[0], messages, SLOTS, 0, &timeout));
@@ -586,8 +566,7 @@ static void recvmmsg_timeout(void) {
     close(pair[0]);
     close(pair[1]);
 #else
-    /* Here the call waits its timeout out before the first message, so an idle socket is the whole
-       of the setup and one slot is enough. */
+    /* Here the call waits its timeout out before the first message, so an idle socket suffices. */
     struct mmsghdr message;
     struct iovec vector;
     char buffer;
@@ -714,8 +693,7 @@ static void timed_locks(void) {
     done("pthread_timedjoin_np", base_ns, pthread_timedjoin_np(thread, NULL, &deadline));
 
 #ifdef __linux__
-    /* The same four waits with the clock the deadline is read on named in the call, each on the
-       monotonic clock, which the four above have no way to name. */
+    /* Four of the waits above in the form that names its clock, each on the monotonic clock. */
     clocked("pthread_mutex_clocklock",
             pthread_mutex_clocklock(&held_mutex, CLOCK_MONOTONIC, monotonic_deadline()));
     clocked("pthread_rwlock_clockrdlock",
@@ -725,9 +703,9 @@ static void timed_locks(void) {
     clocked("pthread_clockjoin_np",
             pthread_clockjoin_np(thread, NULL, CLOCK_MONOTONIC, monotonic_deadline()));
 
-    /* A priority-inheritance futex the holder owns: the word names its thread, which is all the
-       kernel asks of an owner. The older lock reads its deadline on the wall clock always, and the
-       newer one on the monotonic clock unless FUTEX_CLOCK_REALTIME is set. */
+    /* A priority-inheritance futex the holder owns: the word holds its thread id. FUTEX_LOCK_PI
+       always reads its deadline on the wall clock, and FUTEX_LOCK_PI2 on the monotonic clock unless
+       FUTEX_CLOCK_REALTIME is set. */
     {
         static uint32_t owned;
 
@@ -794,8 +772,7 @@ static void condition_variables(void) {
     mtx_t c11_mutex;
 #endif
 
-    /* Built with the default clock, so its deadline is read on the wall clock. This is the whole
-       of the group on a platform with no attribute to name another one. */
+    /* Built with the default clock, so its deadline is read on the wall clock. */
     pthread_mutex_lock(&mutex);
     deadline = deadline_on(CLOCK_REALTIME);
     begin();
@@ -829,10 +806,9 @@ static void condition_variables(void) {
 #endif
     pthread_mutex_unlock(&mutex);
 
-    /* Destroying the variable makes the library forget the clock it was built with. Its memory is
-       then reused by one built the way a static initialiser builds it, which never reaches
-       `pthread_cond_init` at all, so its deadline is read on the wall clock. A library still
-       holding the old clock would measure this against the wrong family. */
+    /* Destroying the variable drops the clock the library recorded for it. Its memory is then
+       reused by one built as a static initialiser builds it, which never reaches
+       `pthread_cond_init`, so its deadline is read on the wall clock. */
     pthread_cond_destroy(&steady);
     {
         pthread_cond_t reused = PTHREAD_COND_INITIALIZER;

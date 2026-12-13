@@ -1,15 +1,8 @@
-//! The ELF a vDSO is written in: what the interposer writes its synthetic one in, and the reader
-//! that finds a function in the kernel's.
+//! ELF as a vDSO uses it: the structures the interposer writes its synthetic vDSO in, and the
+//! reader that finds a function in the kernel's vDSO.
 //!
-//! A vDSO is a shared object the kernel maps into every process, and a target that skips libc
-//! parses it by hand: the program headers for the load segment and the dynamic array, the dynamic
-//! array for the symbol table, the strings, and the hash table, then the symbol by name and
-//! version. What is below is what such a parse walks, on both architectures we support, which are
-//! 64-bit and little-endian alike, and [`MainImage`], which finds the main program's own segments
-//! through the auxiliary vector.
-//!
-//! On Linux the genuine clock reads through the kernel's vDSO as well, which is why this lives here
-//! rather than beside the synthetic object alone.
+//! [`MainImage`] finds the main program's own segments through the auxiliary vector. Both
+//! supported architectures are 64-bit and little-endian.
 
 /// The first four bytes of every ELF file.
 pub const MAGIC: [u8; 4] = [0x7f, b'E', b'L', b'F'];
@@ -39,8 +32,7 @@ pub const PT_LOAD: u32 = 1;
 /// The segment holding the dynamic array.
 pub const PT_DYNAMIC: u32 = 2;
 
-/// The segment that points at the program header array itself, which carries the address the array
-/// was linked for and so the load bias.
+/// The segment for the program header array itself, whose linked address gives the load bias.
 pub const PT_PHDR: u32 = 6;
 
 /// A segment the program may read.
@@ -52,9 +44,7 @@ pub const PF_X: u32 = 1;
 /// A segment the program may write, which is where its own data sits.
 pub const PF_W: u32 = 2;
 
-// The auxiliary-vector tags that name the program's own headers: where the array is in memory, how
-// long one entry is, and how many there are. A target that reads the clock without libc carries
-// that code in its own executable segments, which these locate.
+// The auxiliary-vector tags that locate the program's own headers.
 
 /// Where the program header array is in memory.
 pub const AT_PHDR: libc::c_ulong = 3;
@@ -63,8 +53,7 @@ pub const AT_PHENT: libc::c_ulong = 4;
 /// How many program headers there are.
 pub const AT_PHNUM: libc::c_ulong = 5;
 
-// The dynamic tags we write and read. The three above `DT_LOOS` are the versioning ones, which
-// carry the version a symbol is defined under.
+// The dynamic tags. The three above `DT_LOOS` carry the version a symbol is defined under.
 
 /// The entry that ends the dynamic array.
 pub const DT_NULL: i64 = 0;
@@ -94,12 +83,10 @@ pub const GLOBAL_FUNC: u8 = 0x12;
 
 /// The section index of a symbol that is defined here.
 ///
-/// Any index but `SHN_UNDEF` says the symbol has a definition; the sections themselves are never
-/// looked at, because a vDSO carries no section headers a reader could reach.
+/// Any index but `SHN_UNDEF` marks a definition. A vDSO carries no reachable section headers.
 pub const SHN_DEFINED: u16 = 1;
 
-/// The flag on the version definition that names the object itself rather than one of its
-/// versions.
+/// The flag on the version definition that names the object itself.
 pub const VER_FLG_BASE: u16 = 1;
 
 /// The ELF header, at the address the auxiliary vector carries.
@@ -216,8 +203,7 @@ pub struct Verdaux {
     pub next: u32,
 }
 
-/// The hash ELF has had since the beginning, which is the one a version definition carries and the
-/// one a lookup through `DT_HASH` buckets by.
+/// The original ELF hash, which a version definition carries and a `DT_HASH` lookup buckets by.
 #[must_use]
 pub fn hash(name: &[u8]) -> u32 {
     let mut value: u32 = 0;
@@ -243,8 +229,8 @@ const unsafe fn read<T>(at: usize) -> T {
 
 /// The genuine vDSO, parsed far enough to find a function in it.
 ///
-/// The same walk a target that skips libc makes, which is what makes it the right one: a function
-/// this finds is a function such a target would have called.
+/// The parse is the walk a target that skips libc makes, so a function found here is the one
+/// such a target would call.
 #[derive(Debug)]
 pub struct Genuine {
     /// What a symbol's value is counted from.
@@ -304,8 +290,7 @@ impl Genuine {
                 DT_NULL => break,
                 DT_SYMTAB => symbols = Some(value),
                 DT_STRTAB => strings = Some(value),
-                // The hash table's second word is how many symbols the table it indexes holds,
-                // which is the only count a dynamic array carries.
+                // The hash table's second word is the only symbol count a dynamic array carries.
                 DT_HASH => {
                     // Safety: the dynamic array says the hash table sits here.
                     count =
@@ -315,9 +300,8 @@ impl Genuine {
                 _ => {}
             }
         }
-        // An object carries one hash table or both, as its linker was told or defaults to. The
-        // kernel links the `x86_64` vDSO with both and the `aarch64` one, from 6.11, with the
-        // linker's default, which on some distributions is the GNU table alone.
+        // An object carries either hash table or both. The kernel links the `aarch64` vDSO, from
+        // 6.11, with the linker's default, which on some distributions is the GNU table alone.
         let count = match (count, gnu_hash) {
             (Some(count), _) => count,
             // Safety: the dynamic array says the GNU hash table sits here.
@@ -359,9 +343,8 @@ impl Genuine {
 
     /// The address of the function `name` names, when the function is this object's own code.
     ///
-    /// The kernel's vDSO carries its functions inside its own load segment. A synthetic one, ours
-    /// among them, points its symbols at code in a library outside it, so this refuses such an
-    /// object's functions and keeps the kernel's.
+    /// The kernel's vDSO carries its functions inside its own load segment. A synthetic vDSO
+    /// points its symbols at code in a library outside it, so its functions yield `None`.
     #[must_use]
     pub fn own_address_of(&self, name: &[u8]) -> Option<usize> {
         self.address_of(name)
@@ -369,8 +352,7 @@ impl Genuine {
     }
 }
 
-/// How far a dynamic array is walked before it is taken for something other than one. Longer than
-/// any vDSO's, which runs to a couple of dozen entries.
+/// The most dynamic entries walked. A vDSO's array runs to a couple of dozen entries.
 const MAX_DYNAMIC: usize = 128;
 
 /// How many buckets, filter words or chained symbols a GNU hash table is walked through before it
@@ -380,12 +362,11 @@ const MAX_HASHED: usize = 4096;
 /// How many symbols the table a GNU hash table indexes holds, or `None` when what is at `table`
 /// does not walk as one.
 ///
-/// The table carries no count. After four words, how many buckets it has, the first symbol it
-/// indexes, and the length and shift of its Bloom filter, come the filter, the buckets, and one
-/// chain word for each symbol indexed. A bucket names the first symbol of its chain, the chains
-/// lie in symbol order, and the last word of each has its low bit set. So the symbol the chain of
-/// the highest bucket ends on is the last in the table, and with every bucket empty the table
-/// holds the symbols it skips and no more.
+/// The table carries no count. Its layout: four words (bucket count, first indexed symbol, Bloom
+/// filter length and shift), the filter, the buckets, and one chain word per indexed symbol. A
+/// bucket names the first symbol of its chain, the chains lie in symbol order, and the last word
+/// of each has its low bit set. So the chain of the highest bucket ends on the last symbol, and
+/// with every bucket empty the table holds only the symbols it skips.
 ///
 /// # Safety
 /// `table` must be the address a [`DT_GNU_HASH`] entry carries, in an object that is mapped.
@@ -445,8 +426,7 @@ unsafe fn named(at: usize, name: &[u8]) -> bool {
         .is_some_and(|end| unsafe { read::<u8>(end) } == 0)
 }
 
-/// How many load segments of one kind [`MainImage`] keeps. A program links one or two of each; the
-/// bound is well above any real count and is what a malformed header cannot grow the walk past.
+/// How many load segments of one kind [`MainImage`] keeps. A program links one or two of each.
 const MAX_SEGMENTS: usize = 8;
 
 /// Up to [`MAX_SEGMENTS`] ranges of memory, in the order the program headers list them.
@@ -459,7 +439,6 @@ struct Spans {
 }
 
 impl Spans {
-    /// No ranges.
     const EMPTY: Self = Self {
         spans: [(0, 0); MAX_SEGMENTS],
         count: 0,
@@ -473,7 +452,6 @@ impl Spans {
         }
     }
 
-    /// The ranges.
     fn iter(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         self.spans
             .iter()
@@ -482,22 +460,18 @@ impl Spans {
     }
 }
 
-/// The main program's own image, found through the auxiliary vector rather than through a shared
-/// object.
+/// The main program's own image, found through the auxiliary vector.
 ///
-/// A target that reads the clock without libc, the Go runtime among them, carries that code in its
-/// own executable load segments. This derives the load bias every address in the program is
-/// counted from and the ranges that code sits in, so a scan can recognise a routine by its bytes,
-/// and the ranges the program's initialised data sits in, where the Go linker records the release
-/// that built the program.
+/// Holds the load bias, the executable ranges, where a target that reads the clock without libc
+/// (the Go runtime among them) carries that code, and the initialized-data ranges, where the Go
+/// linker records the release that built the program.
 #[derive(Debug)]
 pub struct MainImage {
     /// What a linked address has added to it to reach where the segment landed.
     bias: usize,
     /// The executable load ranges.
     executable: Spans,
-    /// The part of each writable, non-executable load segment that the file supplies, which leaves
-    /// out the zeroed tail no initialised data sits in.
+    /// The part of each writable, non-executable load segment that the file supplies.
     writable: Spans,
 }
 
@@ -568,9 +542,8 @@ impl MainImage {
 /// The load bias of the main program: where a segment landed less where it was linked to land.
 ///
 /// From [`PT_PHDR`] where there is one, which every position-independent executable carries.
-/// Otherwise from the ELF header, which a linker places at the image base with the program header
-/// array just past it, so the header sits one header-length below the array; its base is where the
-/// load segment that maps file offset zero landed, and the bias follows from that segment's vaddr.
+/// Otherwise from the ELF header, which a linker places one header-length below the program
+/// header array: that address is where the load segment mapping file offset zero landed.
 ///
 /// # Safety
 /// As [`MainImage::locate`].
@@ -607,8 +580,7 @@ unsafe fn load_bias(phdr: usize, phnum: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// The hashes the Go runtime carries for the versions it looks a vDSO entry up under. They are
-    /// constants there, so ours has to agree with them byte for byte.
+    /// The Go runtime carries these hashes as constants, so `hash` must reproduce them exactly.
     #[test]
     fn the_version_hashes_are_the_ones_a_reader_looks_for() {
         assert_eq!(hash(b"LINUX_2.6"), 0x03ae_75f6);
@@ -637,9 +609,8 @@ mod tests {
         assert_eq!(found, kernel.address_of(name));
     }
 
-    /// A GNU hash table over symbols `first_indexed..`, as the words it is made of: the header,
-    /// one filter word, the buckets, and the chain word of each symbol, the last of every chain
-    /// with its low bit set.
+    /// A GNU hash table over symbols `first_indexed..`, as its words: the header, one filter
+    /// word, the buckets, and the chain words.
     fn gnu_hash_table(first_indexed: u32, buckets: &[u32], chains: &[u32]) -> Vec<u32> {
         let mut words = vec![u32::try_from(buckets.len()).unwrap(), first_indexed, 1, 6];
         // The filter is one 64-bit word, which no count reads.
@@ -683,8 +654,7 @@ mod tests {
         assert_eq!(unsafe { gnu_hash_count(table.as_ptr().addr()) }, None);
     }
 
-    /// An object mapped at the address its first word lands at, with one function, `tick`, and the
-    /// hash tables asked for: the shape a vDSO has, cut down to what a reader of one walks.
+    /// A vDSO-shaped object in memory with one function, `tick`, and the hash tables asked for.
     struct Object {
         /// The image, in words so that it is aligned for everything written into it.
         image: Vec<u64>,
@@ -866,9 +836,7 @@ mod tests {
         found
     }
 
-    /// The count each table gives has to be the one count there is. Checked wherever the kernel
-    /// links its vDSO with both tables, which is the only place the two can be held against each
-    /// other.
+    /// Both tables give the same count. Checked only where the kernel links its vDSO with both.
     #[test]
     #[cfg(target_os = "linux")]
     fn both_hash_tables_of_the_kernel_vdso_count_the_same_symbols() {
@@ -891,9 +859,8 @@ mod tests {
         assert_eq!(size_of::<Verdaux>(), 8);
     }
 
-    /// The bias and the ranges this process computes for itself from its own `AT_PHDR` family land
-    /// this function's own address inside an executable range. A test binary is built
-    /// position-independent, so it carries a `PT_PHDR` and the bias is non-trivial.
+    /// This function's address sits in an executable range of the located image. A test binary
+    /// is position-independent, so it carries a `PT_PHDR` and the bias is non-trivial.
     #[test]
     #[cfg(target_os = "linux")]
     #[expect(
@@ -917,8 +884,7 @@ mod tests {
         assert!(phdr > image.bias());
     }
 
-    /// A static this program initialised to something other than zero sits in the part of a
-    /// writable segment the file supplies, which is where the image says its data is.
+    /// A static initialized to a nonzero value sits in a writable range of the located image.
     #[test]
     #[cfg(target_os = "linux")]
     fn the_main_image_covers_this_programs_own_data() {

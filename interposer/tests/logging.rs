@@ -14,8 +14,7 @@ use std::path::Path;
 
 use harness::Run;
 
-/// A bad value, so the constructor has an `error` to report. Any of the Configuration chapter's
-/// would do; this one is the shortest to write.
+/// A bad value, so the constructor has an `error` to report.
 const A_BAD_VALUE: (&str, &str) = ("LIBTIMEWARP_RATE", "-1");
 
 fn log_of(path: &Path) -> String {
@@ -100,9 +99,8 @@ fn a_line_for_a_pipe_whose_reader_has_gone_does_not_end_the_program() {
 /// Runs what follows it with a file-size limit of nothing, and then says how it ended.
 const WITH_NO_ROOM_FOR_A_FILE: &str = r#"ulimit -f 0; "$@"; echo "status=$?""#;
 
-// The session file has no room either, which is a line the library has to write. Its log has no
-// room for the line, and the write raises `SIGXFSZ`: for the thread on Linux, and for the process
-// on FreeBSD and macOS, where `probe` having one thread keeps it from the program all the same.
+// Logging the session file's failure raises `SIGXFSZ`, the log having no room: for the thread on
+// Linux, for the process elsewhere, where `probe` having one thread keeps it from the program.
 #[test]
 fn a_line_for_a_file_at_the_size_limit_does_not_end_the_program() {
     let dir = tempfile::tempdir().unwrap();
@@ -189,10 +187,8 @@ fn assert_two_lines(written: &str, report: &harness::Report) {
 #[test]
 fn a_level_names_how_much_of_the_log_is_kept() {
     let dir = tempfile::tempdir().unwrap();
-    // `error` is the most severe level, so every setting keeps it, and one nobody can read falls
-    // back to the default, which keeps it too. A level that keeps detail keeps the detail lines
-    // beside it, such as the `debug` line the library writes on FreeBSD for a target Go did not
-    // build.
+    // Every level keeps `error`, including the default an unrecognized level falls back to. A level
+    // that keeps detail adds lines, such as FreeBSD's `debug` line for a target Go did not build.
     for level in ["error", "trace", "chatty"] {
         let log = dir.path().join(format!("{level}.log"));
         Run::prog("probe")

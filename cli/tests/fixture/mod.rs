@@ -150,9 +150,8 @@ fn target_dir() -> PathBuf {
     dir
 }
 
-/// Compiles `tests/c/<name>.c` into a program of the suite's own, with `extra` on the command line
-/// beyond the source and the output. Each test binary builds to a name of its own and renames the
-/// result into place, so two binaries compiling at once do not write one file.
+/// Compiles `tests/c/<name>.c`, passing `extra` to the compiler. The output is built under a
+/// per-process name and renamed into place, so concurrent test binaries do not write one file.
 pub(crate) fn compile(name: &str, extra: &[String]) -> PathBuf {
     let out = target_dir().join("timewarp-cli-tests");
     std::fs::create_dir_all(&out).expect("a directory for the programs under test");

@@ -1,26 +1,24 @@
 /* Every way a program can set the wall clock, and what each one answered.
 
-   argv[1] is the instant to ask for, in nanoseconds. argv[2] is `nulls` to make the calls that
-   pass a null pointer as well, and anything else to leave them out; `nulls.available` says which.
-   Those calls are the library's to answer: it refuses them the way the kernel would, and a run
-   that reaches the platform's own calls instead gets whatever that platform makes of a null, which
-   on macOS is libc reading the pointer before the kernel ever sees it.
+   argv[1] is the instant to ask for, in nanoseconds. argv[2] is `nulls` to also make the calls
+   that pass a null pointer; `nulls.available` says whether they were made. The library fails those
+   calls the way the kernel fails them. A run that reaches the platform's own calls gets that
+   platform's treatment of a null: on macOS, libc reads the pointer before the kernel sees it.
 
-   `tai.available` says whether this platform has a TAI clock to name at all; FreeBSD grew one at
-   15.0 and has none below that. `coarse.available` says the same for the cheap wall clock, which
-   macOS does not have.
+   `tai.available` says whether this platform names a TAI clock (FreeBSD from 15.0), and
+   `coarse.available` whether it has the coarse wall clock (macOS has none).
 
    `past_bound.available` says whether the kernel stops a set of the wall clock short of the range
-   a signed 64-bit count of nanoseconds holds, which Linux does, and `both.available` whether libc
-   refuses a time and a timezone handed to `settimeofday` together, which glibc has since 2.31.
-   Neither call is made where the platform would take it, since it would then move the clock.
+   a signed 64-bit count of nanoseconds holds (Linux), and `both.available` whether libc fails a
+   time and a timezone handed to `settimeofday` together (glibc since 2.31). Neither call is made
+   where the platform would accept it, since it would then move the clock.
 
-   A set of a clock no family holds goes to the kernel. Each such set is made twice: once through
-   `clock_settime`, and once through `syscall()`, under a tag ending in `.kernel`, which reaches
-   the kernel past libc and past the library alike. `kernel.available` says whether this platform
-   has the second way; macOS builds `clock_settime` in libc and has no such call. None of these ids
-   names a clock any kernel lets a set move: one no kernel has heard of, another process's CPU
-   clock, and on Linux a dynamic clock on a descriptor that is no clock. */
+   A set of a clock no family holds goes to the kernel. Each such set is made twice: through
+   `clock_settime`, and through `syscall()` under a tag ending in `.kernel`, which reaches the
+   kernel past libc and past the library. `kernel.available` says whether this platform has the
+   second way; macOS builds `clock_settime` in libc and has no such call. None of these ids names a
+   clock any kernel lets a set move: an id no kernel defines, another process's CPU clock, and on
+   Linux a dynamic clock on a descriptor that is no clock. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
@@ -205,9 +203,9 @@ int main(int argc, char **argv) {
     printf("both.available=0\n");
 #endif
 
-    /* Pointers the call cannot read, and the question a null delta asks. A clock that cannot be
-       set is found before the pointer is. The null goes through a variable so the compiler leaves a
-       call it has been told takes no null alone. */
+    /* Pointers the call cannot read, and the query a null delta makes. The check for a clock that
+       cannot be set comes before the check of the pointer. The null goes through a variable, so the
+       compiler keeps a call whose pointer is declared nonnull. */
     printf("nulls.available=%d\n", nulls);
     if (nulls) {
         errno = 0;

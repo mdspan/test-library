@@ -1,13 +1,8 @@
-//! Timers: every timer the library takes over, measured against the genuine time it took to fire,
-//! the family each one follows, what a query reports while a timer is armed, a timer armed for
-//! less than its struct can carry once converted, and what a change landing after the arm
-//! reaches, which is nothing.
+//! Timers: every timer the library takes over, measured against the genuine time it took to
+//! fire, the family it follows, and what a query reports while a timer is armed.
 //!
-//! The lists below are this platform's own, and a timer the platform does not have is named on
-//! none of them rather than skipped quietly.
-//!
-//! The target is linked against the library rather than preloading it, which is how it reaches the
-//! genuine-clock symbol and measures itself without the clock under test.
+//! The target links against the library, which gives it the genuine-clock symbol to measure
+//! with.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -35,11 +30,8 @@ use harness::{Reaped, Report, Run, Seen, calls_seen, only_session};
 
 const MILLI: i64 = 1_000_000;
 
-/// Every timer measured against an elapsed-time family: the ones created on a monotonic clock, and
-/// the absolute expiries read on one.
-///
-/// One family covers both, because `CLOCK_MONOTONIC` belongs to Monotonic through FreeBSD 14.x and
-/// to Boottime from 15.0, so the cases below move the two together.
+/// Every timer measured against an elapsed-time family. One list covers Monotonic and Boottime,
+/// because `CLOCK_MONOTONIC` belongs to Monotonic through FreeBSD 14.x and to Boottime from 15.0.
 #[cfg(target_os = "linux")]
 const MONOTONIC_TIMERS: &[&str] = &[
     "timer_settime",
@@ -50,17 +42,13 @@ const MONOTONIC_TIMERS: &[&str] = &[
     "timerfd_interval",
 ];
 
-/// The same for FreeBSD, which has no timerfd.
 #[cfg(target_os = "freebsd")]
 const MONOTONIC_TIMERS: &[&str] = &["timer_settime", "timer_absolute"];
 
-/// The same for macOS, which has neither a timerfd nor a POSIX timer, so nothing there is armed
-/// against an elapsed clock at all: the three interval timers are the whole group.
 #[cfg(target_os = "macos")]
 const MONOTONIC_TIMERS: &[&str] = &[];
 
-/// Every timer measured against the Realtime family: `ITIMER_REAL`, `alarm`, and the ones created
-/// on the wall clock.
+/// Every timer measured against the Realtime family.
 #[cfg(target_os = "linux")]
 const REALTIME_TIMERS: &[&str] = &[
     "setitimer_real",
@@ -69,24 +57,19 @@ const REALTIME_TIMERS: &[&str] = &[
     "timerfd_realtime",
 ];
 
-/// The same for FreeBSD, without the timerfd.
 #[cfg(target_os = "freebsd")]
 const REALTIME_TIMERS: &[&str] = &["setitimer_real", "alarm", "timer_realtime"];
 
-/// The same for macOS, whose two are the interval timer and the alarm it is armed through.
 #[cfg(target_os = "macos")]
 const REALTIME_TIMERS: &[&str] = &["setitimer_real", "alarm"];
 
 /// Every timer measured against the Cpu family, which counts consumption rather than elapsed time.
 const CPU_TIMERS: &[&str] = &["itimer_virtual"];
 
-/// How much consumption a timer that counts it may be charged at once, and so how much sooner than
-/// its share it may fire.
+/// How much sooner than its share a timer that counts consumption may fire.
 ///
 /// FreeBSD charges `ITIMER_VIRTUAL` and `ITIMER_PROF` a whole hardclock tick each time a tick finds
-/// the thread running (`hardclock_itimer`), whatever the thread really consumed, and a FreeBSD guest
-/// ticks at 100 Hz. A timer armed for two ticks of consumption can then fire just past the first,
-/// half its share. Linux and macOS charge what was consumed.
+/// the thread running (`hardclock_itimer`), and a FreeBSD guest ticks at 100 Hz.
 const CPU_TICK: i64 = if cfg!(target_os = "freebsd") {
     10 * MILLI
 } else {
@@ -97,19 +80,16 @@ const CPU_TICK: i64 = if cfg!(target_os = "freebsd") {
 #[cfg(target_os = "linux")]
 const MONOTONIC_QUERIES: &[&str] = &["timer_gettime", "timerfd_gettime"];
 
-/// The same for FreeBSD, without the timerfd.
 #[cfg(target_os = "freebsd")]
 const MONOTONIC_QUERIES: &[&str] = &["timer_gettime"];
 
-/// The same for macOS, which has no timer to query on an elapsed clock.
 #[cfg(target_os = "macos")]
 const MONOTONIC_QUERIES: &[&str] = &[];
 
 /// Every query answered in the units of the Realtime family, the old value an arm reports included.
 const REALTIME_QUERIES: &[&str] = &["setitimer_old", "getitimer_real", "alarm_remaining"];
 
-/// The library a system that has not folded the POSIX timers into libc keeps them in. macOS has
-/// no such timers and no such library.
+/// The libraries the target links beyond libc.
 #[cfg(target_os = "macos")]
 const EXTRA_LIBRARIES: &[&str] = &[];
 #[cfg(not(target_os = "macos"))]
@@ -121,10 +101,8 @@ fn timers_program() -> PathBuf {
     harness::program_linked_with("timers", EXTRA_LIBRARIES)
 }
 
-/// The two elapsed families set together, which is what the cases below move rather than Monotonic
-/// alone: `CLOCK_MONOTONIC` belongs to one of them through FreeBSD 14.x and to the other from 15.0,
-/// and a timer created on it follows whichever one it is in. The wall clock is untouched either
-/// way, which is what those cases are about.
+/// The environment that gives both elapsed families `rate`, because `CLOCK_MONOTONIC` belongs to
+/// Monotonic through FreeBSD 14.x and to Boottime from 15.0.
 fn elapsed_rate(rate: &str) -> Vec<(&str, &str)> {
     vec![
         ("LIBTIMEWARP_MONOTONIC_RATE", rate),
@@ -132,9 +110,8 @@ fn elapsed_rate(rate: &str) -> Vec<(&str, &str)> {
     ]
 }
 
-/// The families the one timer `timer_arm` arms follows: the two elapsed ones where it creates a
-/// timer on the monotonic clock, and Realtime on a platform whose only timer is the wall-clock
-/// interval timer.
+/// The families the one timer `timer_arm` arms follows: Realtime where the platform's only timer
+/// is the wall-clock interval timer, and the two elapsed families elsewhere.
 #[cfg(target_os = "macos")]
 const ARMED_FAMILIES: &[Family] = &[Family::Realtime];
 #[cfg(not(target_os = "macos"))]
@@ -155,10 +132,8 @@ fn armed_rate(rate: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// One run of it, arming every timer for `base_millis` of faketime.
-///
-/// The CPU timer is left out unless the case asks for it, because it fires only once the run has
-/// burned the consumption it was armed for, and only the cases that measure that are worth it.
+/// One run of the `timers` program, arming every timer for `base_millis` of faketime, without the
+/// CPU timer, which fires only once the run has burned the consumption it was armed for.
 fn timers(dir: &Path, base_millis: i64, env: &[(&str, &str)]) -> Report {
     run_timers(dir, base_millis, false, env)
 }
@@ -181,16 +156,13 @@ fn run_timers(dir: &Path, base_millis: i64, cpu: bool, env: &[(&str, &str)]) -> 
     run.run()
 }
 
-/// Asserts that the timer under `key` took about `expected` genuine nanoseconds to fire, and says
-/// whether it ran at all: a timer this system does not have reports nothing to measure.
+/// Asserts that the timer under `key` took about `expected` genuine nanoseconds to fire, and
+/// returns whether the timer ran at all.
 ///
-/// The window is wide below and wider above, because a slow machine can only ever make a timer
-/// later, and so can `leeway`, the most the kernel may defer the timer by. It still has to exclude
-/// the duration the timer was armed for, which is what the cases below choose their rates and
-/// durations to keep clear of.
-///
-/// `early` is how much sooner than the window's floor the kernel may fire the timer, which is
-/// nothing but for a timer counting consumption on FreeBSD; see [`CPU_TICK`].
+/// The window is wider above, because load and `leeway`, the most the kernel may defer the timer
+/// by, only make a timer later. It must still exclude the duration the timer was armed for.
+/// `early` is how much sooner than the window's floor the kernel may fire the timer; see
+/// [`CPU_TICK`].
 #[track_caller]
 fn assert_fired(report: &Report, key: &str, expected: i64, leeway: i64, early: i64) -> bool {
     if report.nanos(&format!("{key}.available")) == 0 {
@@ -212,9 +184,8 @@ fn assert_fired(report: &Report, key: &str, expected: i64, leeway: i64, early: i
 
 /// Asserts that the query under `key` reported about the fake duration the timer was armed for.
 ///
-/// A query converts the genuine remaining back the way the arm converted, so the answer is the
-/// duration the program asked for, less the little of it that has already run out. The window
-/// excludes the genuine remaining itself, which is what a query that never converted would report.
+/// A query converts the genuine remaining back to the program's units. The window excludes the
+/// genuine remaining itself.
 #[track_caller]
 fn assert_reported(report: &Report, key: &str) -> bool {
     if report.nanos(&format!("{key}.available")) == 0 {
@@ -240,9 +211,8 @@ fn owed(report: &Report, key: &str, numerator: i64, denominator: i64) -> i64 {
     report.nanos(&format!("{key}.fake")) * denominator / numerator
 }
 
-/// Asserts every timer of the run fired after what its own fake duration comes to at the rate the
-/// family it follows is running, that every query answered in the program's own units, and that
-/// every one of them was there to measure.
+/// Asserts every timer of the run fired after what its fake duration comes to at the rate of the
+/// family it follows, that every query answered in the program's own units, and that all ran.
 #[track_caller]
 fn assert_every_timer(
     report: &Report,
@@ -251,8 +221,7 @@ fn assert_every_timer(
     cpu: Option<(i64, i64)>,
 ) {
     // A timer on elapsed time may fire as late as the kernel's leeway allows. One that counts
-    // consumption is measured in the consumption itself, which no leeway reaches, and which some
-    // kernels charge a tick at a time.
+    // consumption is measured in consumption, which some kernels charge a tick at a time.
     let mut groups = vec![
         (MONOTONIC_TIMERS, monotonic, harness::TIMER_LEEWAY, 0),
         (REALTIME_TIMERS, realtime, harness::TIMER_LEEWAY, 0),
@@ -292,8 +261,7 @@ fn assert_every_timer(
 #[test]
 fn every_timer_fires_when_a_ten_times_clock_has_advanced_as_far_as_it_was_armed_for() {
     let dir = tempfile::tempdir().unwrap();
-    // A bare rate covers Realtime, Monotonic and Boottime and leaves Cpu at real speed, so the CPU
-    // timer of this run is the other half of the same rule.
+    // A bare rate covers Realtime, Monotonic and Boottime and leaves Cpu at real speed.
     let report = timers_with_cpu(dir.path(), 500, &[("LIBTIMEWARP_RATE", "10")]);
     assert_every_timer(&report, (10, 1), (10, 1), Some((1, 1)));
 }
@@ -425,8 +393,7 @@ fn fired_after(child: &mut Child, printing: &mut BufReader<std::process::ChildSt
 #[test]
 fn a_rate_change_landing_after_the_arm_does_not_reach_the_timer() {
     let dir = tempfile::tempdir().unwrap();
-    // One genuine second, at the rate the arm converted with. The rate below lands on the two
-    // elapsed families alone.
+    // One genuine second, at the rate the arm converted with.
     let (mut child, mut printing, _) = arming(dir.path(), 1_000, harness::separate_family_rates());
     let controller = attach_to_session(dir.path());
 
@@ -449,18 +416,15 @@ fn a_frozen_clock_holds_a_timer_and_thawing_does_not_release_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mut child, _printing, disarmed) = arming(dir.path(), 50, &armed_rate("0"));
 
-    // A disarm is a disarm under a freeze too: the timer with nothing left reports nothing left
-    // rather than the longest duration there is.
+    // Under a freeze too, a disarmed timer reports nothing left.
     assert_eq!(disarmed, 0);
 
-    // A frozen clock never advances, so the timer is owed the longest genuine duration there is.
-    // Fifty milliseconds of faketime is what it was armed for, and this is many times that.
+    // Many times the fifty milliseconds of faketime the timer was armed for.
     let controller = attach_to_session(dir.path());
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(child.0.try_wait().unwrap(), None, "the frozen timer fired");
 
-    // And thawing does not reach it either: nothing re-plans a timer already armed. This is the
-    // documented behaviour, so the case pins it rather than working around it.
+    // Thawing does not reach it: nothing re-plans a timer already armed.
     let mut transaction = controller.begin().unwrap();
     for &family in ARMED_FAMILIES {
         transaction.set_rate(family, 1.0).unwrap();
@@ -473,15 +437,13 @@ fn a_frozen_clock_holds_a_timer_and_thawing_does_not_release_it() {
         "thawing released a timer the freeze had caught"
     );
 
-    // Killing the process is the only exit, which is what the design says to expect, and the
-    // guard does it once the case ends.
+    // Killing the process is the only exit, and the guard does it once the case ends.
 }
 
-/// The interval timers `holds` arms: the wall-clock one under both of its names, and one of the two
-/// that count consumption. The kernels of macOS and FreeBSD refuse a field past a limit of their
-/// own, far short of the longest duration a frozen family converts to. Linux takes any field, and
-/// a consumption timer armed within a tick of the end of a count of nanoseconds reads back as
-/// having nothing left, so the library arms one a second short of it.
+/// The interval timers `holds` arms. The kernels of macOS and FreeBSD reject a field past a limit
+/// far short of the longest duration a frozen family converts to. Linux accepts any field, but a
+/// consumption timer armed within a tick of the end of a count of nanoseconds reads back as having
+/// nothing left, so the library arms one a second short of it.
 const HELD_TIMERS: &[&str] = &["setitimer", "alarm", "setitimer_virtual"];
 
 #[test]
@@ -537,8 +499,7 @@ fn a_frozen_clock_fires_a_timer_armed_for_a_deadline_already_past() {
     }
     let report = run.run();
 
-    // The expiry is behind what the clock shows, so no advance is left to wait for and the timer
-    // fires at once, frozen clock or not.
+    // The expiry is behind what the clock shows, so the timer fires at once even on a frozen clock.
     let genuine = report.nanos("genuine");
     assert!(
         genuine < 500 * MILLI,
@@ -556,11 +517,9 @@ const SHORT_TIMERS: &[&str] = &[
     "timerfd_settime",
 ];
 
-/// The same for FreeBSD, without the timerfd.
 #[cfg(target_os = "freebsd")]
 const SHORT_TIMERS: &[&str] = &["setitimer_real", "itimer_prof", "timer_settime"];
 
-/// The same for macOS, whose timers are the interval timers alone.
 #[cfg(target_os = "macos")]
 const SHORT_TIMERS: &[&str] = &["setitimer_real", "itimer_prof"];
 
@@ -573,11 +532,9 @@ const SHORT_INTERVALS: &[&str] = &[
     "timerfd_gettime",
 ];
 
-/// The same for FreeBSD, without the timerfd.
 #[cfg(target_os = "freebsd")]
 const SHORT_INTERVALS: &[&str] = &["getitimer", "setitimer_old", "timer_gettime"];
 
-/// The same for macOS, without the POSIX timer either.
 #[cfg(target_os = "macos")]
 const SHORT_INTERVALS: &[&str] = &["getitimer", "setitimer_old"];
 
@@ -675,11 +632,9 @@ fn an_alarm_of_a_second_still_fires_on_a_clock_millions_of_times_as_fast() {
 #[cfg(target_os = "linux")]
 const NANOSECOND_INTERVALS: &[&str] = &["timer_gettime", "timerfd_gettime"];
 
-/// The same for FreeBSD, without the timerfd.
 #[cfg(target_os = "freebsd")]
 const NANOSECOND_INTERVALS: &[&str] = &["timer_gettime"];
 
-/// macOS has no timer that answers in a `timespec`.
 #[cfg(target_os = "macos")]
 const NANOSECOND_INTERVALS: &[&str] = &[];
 
@@ -687,9 +642,8 @@ const NANOSECOND_INTERVALS: &[&str] = &[];
 fn an_interval_reads_back_as_the_program_set_it_on_a_slow_clock() {
     let dir = tempfile::tempdir().unwrap();
     // Fifty fake milliseconds and a nanosecond at 0.3 are no whole number of genuine nanoseconds,
-    // so the arm rounds them, and the kernel's count of what it was handed converts back to what
-    // the program set. Long enough that FreeBSD, which raises an interval shorter than a tick of
-    // its clock to one, keeps the interval it is handed.
+    // so the arm rounds them. Long enough that FreeBSD, which raises an interval shorter than a
+    // tick of its clock to one, keeps the interval it is handed.
     let asked = 50_000_001;
     let report = short_spec_timers(dir.path(), asked, &every_rate("0.3"));
     for key in NANOSECOND_INTERVALS {
@@ -704,9 +658,8 @@ fn an_interval_reads_back_as_the_program_set_it_on_a_slow_clock() {
 #[test]
 fn a_short_interval_still_reads_as_one_on_a_slow_clock() {
     let dir = tempfile::tempdir().unwrap();
-    // A fake microsecond of interval is a few genuine ones, and what the kernel reads back of
-    // those converts to fake nanoseconds that are no whole number of microseconds, and may be
-    // fewer than one.
+    // A fake microsecond of interval is a few genuine ones, which read back as fake nanoseconds
+    // that are no whole number of microseconds and may be fewer than one.
     let report = short_timers(dir.path(), 1, false, &every_rate("0.3"));
     assert_still_armed(&report, &[]);
 }
@@ -875,10 +828,9 @@ fn every_timer_reaches_the_hook_as_an_arm_or_a_query_with_its_familys_clock() {
         );
     }
 
-    // And nothing reached it in any other shape, or under any other name. The clock reads beside
-    // the arms are the absolute expiries asking what the timer's clock shows now, and the sleep is
-    // the one a timer is armed beside. `timer_create` and `timerfd_create` read no time, so the
-    // ABI gives them no number and they can never arrive here at all.
+    // Nothing reached it in any other shape or under any other name. The clock reads are the
+    // absolute expiries reading the timer's clock, and the sleep is the one a timer is armed
+    // beside. `timer_create` and `timerfd_create` read no time, so the ABI gives them no number.
     let known: Vec<i64> = (1..=8)
         .chain([100])
         .chain(arm_calls().iter().map(|&(_, func, _)| func))
@@ -896,9 +848,8 @@ fn every_timer_reaches_the_hook_as_an_arm_or_a_query_with_its_familys_clock() {
     }
 }
 
-// Timers whose clock the library learns when they are made, made in the numbers and the ways that
-// test whether it still knows it when they are armed. Each is armed for an absolute expiry on its
-// own clock, which a clock of the wrong family reads decades off or at once.
+// Timers whose clock the library records when they are made, made in the numbers and the ways
+// that test the record at the arm. Each is armed for an absolute expiry on its own clock.
 
 /// One run of the program that sets deadlines either side of the epoch, its first ones
 /// `ahead_millis` past the wall clock, under the library with `env` or with no library at all.
@@ -929,10 +880,9 @@ const ABSOLUTE_TIMERS: &[&str] = &["timer"];
 /// How far past the distance to its deadline a timer armed for an absolute expiry may say it has
 /// left, when asked at once.
 ///
-/// Linux counts what is left on the clock the program read its deadline from, so nothing. FreeBSD
-/// through 14.x counts it from the time of the kernel's last tick (`getnanotime`), which lags that
-/// clock by up to a tick, a hundredth of a second where the kernel runs as a guest; 15.0 reads the
-/// clock itself. Two ticks, for a guest that takes one late.
+/// FreeBSD through 14.x counts what is left from the time of the kernel's last tick
+/// (`getnanotime`), which lags the clock by up to a tick, a hundredth of a second where the kernel
+/// runs as a guest. Two ticks, for a guest that takes one late.
 #[cfg(target_os = "linux")]
 const ABSOLUTE_QUERY_SLACK: i64 = 0;
 #[cfg(target_os = "freebsd")]

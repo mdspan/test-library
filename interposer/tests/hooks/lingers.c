@@ -1,10 +1,8 @@
 /*
- * A hook that is slow to answer: it answers every wall clock read with one fixed instant, after
- * staying inside the call for a couple of milliseconds.
+ * A slow hook: answers every wall clock read with one fixed instant after sleeping 2 ms inside the
+ * call, so a program with many threads has many of them inside the hook at once.
  *
- * A hook that steps its callers with a simulator holds each of them inside the call the same way,
- * so a program with many threads has many of them inside the hook at once. The sleep is a call of
- * the hook's own, so it skips this hook and reaches the timekeeper.
+ * The sleep is the hook's own call, so it skips this hook and reaches the timekeeper.
  */
 #include <stdint.h>
 #include <time.h>

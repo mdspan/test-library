@@ -1,7 +1,6 @@
-//! The read path takes no lock and allocates nothing, and a log line follows the same rules, since
-//! one can be written from wherever a clock read can happen.
+//! The read path and a log line allocate nothing: either can run wherever a clock read can happen.
 //!
-//! A counting allocator is a whole-binary thing, so this check lives in a test binary of its own.
+//! A counting allocator is global to a binary, so this check has a test binary of its own.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -15,26 +14,21 @@ use common::session::layout::WriterState;
 use common::session::{self, Setup, clock_now, timestamp_shown, timestamp_stored};
 use common::time::{Family, Nanos};
 
-/// The clock a family tracks by default here. FreeBSD picks between two columns of the family
-/// table by the running kernel's version, so a case that names a family's clock asks for it rather
-/// than spelling it.
+/// The clock a family tracks by default here, which on FreeBSD depends on the kernel's version.
 fn timebase_of(family: Family) -> libc::clockid_t {
     default_timebase(family).unwrap_or(clock::REALTIME)
 }
 
 static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 
-// Whether the calling thread is the one measuring. A global counter would also catch the test
-// harness's own threads reporting a result beside us, which is one stray allocation charged to
-// whichever measurement happened to be open. `Cell<bool>` has no destructor, so reading this
-// registers nothing and allocates nothing on the way.
+// Whether the calling thread is the one measuring, so allocations by the test harness's own
+// threads are not counted. `Cell<bool>` has no destructor, so reading this allocates nothing.
 thread_local! {
     static COUNTING_HERE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The counter is one word for the whole binary, so two tests measuring at once would each see the
-/// other's allocations. Taken for the length of a test, poison and all: a test that already failed
-/// should not turn the next one into a second failure.
+/// Serializes the tests, because the counter is one word for the whole binary. Taken even when
+/// poisoned, so a test that failed does not fail the next one.
 static MEASURING: Mutex<()> = Mutex::new(());
 
 fn measuring() -> std::sync::MutexGuard<'static, ()> {

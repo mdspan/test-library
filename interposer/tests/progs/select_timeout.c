@@ -1,16 +1,14 @@
-/* What `select` leaves in the timeout it was handed.
+/* What `select` leaves in the timeout it was handed. Preloaded, so the same program runs without
+   the library.
 
    glibc writes the time not waited back into the caller's struct, and musl, FreeBSD and macOS
-   leave the struct as they found it. Each case reports `<key>.rc`, what the call answered, and
-   `<key>.left`, the nanoseconds the struct holds afterwards:
+   leave the struct unchanged. Each case reports `<key>.rc` and `<key>.left`, the nanoseconds the
+   struct holds afterwards:
 
    - `ready`: a second, with a descriptor ready before the call, so the call returns at once;
    - `ran_out`: argv[1] milliseconds, with nothing to wake it;
-   - `kept`, made only when argv[2] is `kept`: a zero timeout in memory nothing can write, which
-     is where a program on a platform that leaves the struct alone may keep one. glibc's own
-     `select` writes even that one, so a run without the library leaves the case out.
-
-   Preloaded rather than linked against the library, so the same program runs without it. */
+   - `kept`, made only when argv[2] is `kept`: a zero timeout in read-only memory. glibc's own
+     `select` writes even that one, so a run without the library leaves the case out. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

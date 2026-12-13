@@ -1,7 +1,5 @@
 /*
- * Records every call it is handed and declines it, so a suite case can read back which function
- * reached the hook, in which shape, naming which clock, while the program's own readings stay the
- * keeper's.
+ * Records every call and declines it, so the program's own readings stay the keeper's.
  *
  * The arena is the log: the first word counts the triples that follow, and each triple is the
  * function, the kind, and the clock id.

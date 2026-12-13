@@ -38,9 +38,7 @@ pub fn session_dir_from_env(env: &impl EnvLookup) -> io::Result<PathBuf> {
 
 /// The temporary directory: `TMPDIR` where it names one, and the platform's own otherwise.
 ///
-/// An empty `TMPDIR` names none, the way libc's own readers of the variable take it, where the
-/// standard library's answer would be the empty path, which [`absolute`] turns into the working
-/// directory.
+/// An empty `TMPDIR` names none, as libc's own readers of the variable treat it, and gives `/tmp`.
 fn temp_dir(env: &impl EnvLookup) -> PathBuf {
     match env.get(ENV_TMPDIR) {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
@@ -49,7 +47,6 @@ fn temp_dir(env: &impl EnvLookup) -> PathBuf {
     }
 }
 
-/// The variable naming the temporary directory.
 const ENV_TMPDIR: &str = "TMPDIR";
 
 /// The temporary directory a process with an empty `TMPDIR` uses.
@@ -86,8 +83,7 @@ pub fn session_paths(dir: &Path, name: &str) -> (PathBuf, PathBuf) {
 /// The write lock's file, beside the session file it guards: the session's name with
 /// [`LOCK_SUFFIX`] in place of [`SESSION_SUFFIX`].
 ///
-/// A path that is not named like a session file, which is what an inherited path may be, keeps its
-/// whole name and gains the suffix, so two such paths still get two different lock files.
+/// An inherited path that lacks the session suffix keeps its whole name and gains the lock suffix.
 #[must_use]
 pub fn lock_path(session: &Path) -> PathBuf {
     beside(session, LOCK_SUFFIX)
@@ -113,7 +109,7 @@ fn uuid_v4(mut bytes: [u8; 16]) -> String {
         if matches!(i, 4 | 6 | 8 | 10) {
             out.push('-');
         }
-        // Writing into the string keeps the per-byte `String` a `format!` would allocate away.
+        // `write!` appends to `out` without allocating per byte.
         let _ = write!(out, "{byte:02x}");
     }
     out
@@ -171,7 +167,6 @@ mod tests {
             temp_dir(&env(&[(ENV_TMPDIR, "/scratch")])),
             Path::new("/scratch")
         );
-        // Not the empty path, which made absolute is whatever directory the process is in.
         assert_eq!(temp_dir(&env(&[(ENV_TMPDIR, "")])), Path::new("/tmp"));
         let dir = session_dir_from_env(&env(&[(ENV_TMPDIR, "")])).unwrap();
         // Safety: `geteuid` reads process state and cannot fail.
@@ -240,8 +235,6 @@ mod tests {
     fn the_lock_file_sits_beside_the_session_file_under_the_same_name() {
         let (path, _) = session_paths(Path::new("/d"), "pid-1-x");
         assert_eq!(lock_path(&path), Path::new("/d/pid-1-x.lock"));
-        // Two sessions never share a lock file, and a path that is not named like a session file
-        // still gets one of its own.
         assert_ne!(
             lock_path(&path),
             lock_path(&session_paths(Path::new("/d"), "pid-2-x").0)

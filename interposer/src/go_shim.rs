@@ -1,22 +1,18 @@
 //! The entry shims a patched Go fallback clock routine lands on, and the scratch stacks they run
 //! the read path from.
 //!
-//! A Go runtime that reads the clock without a timekeep page calls `runtime.fallback_nanotime` and
-//! `runtime.fallback_walltime`. Those run on a goroutine stack with only the few words they reserve
-//! for themselves, far too little for the read path. So the entry of each is rewritten to jump
-//! here, into a shim written in assembly that switches to a scratch stack of ours before it calls
-//! any Rust: no Rust runs on the goroutine stack, and the whole entry takes no lock and calls no
-//! library function, so it is safe wherever Go makes a clock read, a signal handler included.
+//! `runtime.fallback_nanotime` and `runtime.fallback_walltime` run on a goroutine stack with only
+//! the few words they reserve for themselves, so each shim switches to a scratch stack before it
+//! calls any Rust. The entry takes no lock and calls no library function, so it is safe wherever
+//! Go reads the clock, a signal handler included.
 //!
-//! A read holds a scratch stack from its entry to its return. The stacks are a fixed arena mapped
-//! at install, each with a try-lock word claimed by an atomic exchange. A read walks the arena from
-//! the slot its thread pointer hashes to and runs on the first stack it claims. With every slot
-//! held it claims a spare stack instead, and maps a new spare when no spare is free, so a read
-//! never goes without a stack because other threads are reading. A thread-local word is set while
-//! the thread has a read in flight: a nested read, which a `SIGPROF` sample taken inside an
-//! in-flight read is, finds it set and takes a bounded genuine `clock_gettime` in the assembly
-//! instead, the one place a faked Go program here observes genuine time. A kernel that refuses a
-//! spare's memory sends that read there as well.
+//! The stacks are a fixed arena mapped at install, each with a try-lock word claimed by an atomic
+//! exchange and held until the read returns. A read walks the arena from the slot its thread
+//! pointer hashes to and runs on the first stack it claims. With every slot held it claims a spare
+//! stack, and maps a new spare when no spare is free. A thread-local word is set while the thread
+//! has a read in flight: a nested read (a `SIGPROF` sample taken inside a read) finds it set and
+//! takes a bounded genuine `clock_gettime` in the assembly, the one place a faked Go program
+//! observes genuine time. A read whose spare the kernel fails to map takes that path too.
 //!
 //! The `interleavings` tests model the protocol and check it under `loom`; the assembly mirrors
 //! that model.
@@ -29,9 +25,8 @@ use common::time::Nanos;
 
 use crate::interpose;
 
-/// How many scratch stacks the arena holds, which is how many reads can be in flight at once
-/// before one runs on a spare. A power of two, so the thread key picks a slot with a shift and the
-/// walk wraps with a mask.
+/// How many scratch stacks the arena holds. A power of two, so the thread key picks a slot with a
+/// shift and the walk wraps with a mask.
 const SLOTS: usize = 256;
 
 /// How long one scratch stack is, the guard page at its low end included. Ample for the read path,
@@ -44,8 +39,7 @@ const STACK_SHIFT: u32 = 16;
 /// `64 - log2(SLOTS)`: what the shim shifts the mixed thread key right by to land in `0..SLOTS`.
 const SLOT_SHIFT: u32 = 56;
 
-/// The multiplier the shim mixes the thread key with, Fibonacci hashing, the same constant the
-/// hook gate keys its table with.
+/// The Fibonacci hashing multiplier the shim mixes the thread key with.
 const PHI: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Where a spare stack's header starts, from the base of its mapping: the stack's try-lock word,
@@ -59,9 +53,8 @@ const PAGE_LOW: u64 = 4095;
 const _: () = assert!(1 << STACK_SHIFT == STACK_SIZE);
 const _: () = assert!(1usize << (64 - SLOT_SHIFT) == SLOTS);
 
-/// The system calls the assembly makes itself, numbered by platform and, on Linux, by
-/// architecture: `clock_gettime` on the genuine path, and `mmap`, `mprotect` and `munmap` to map a
-/// spare stack.
+/// The numbers of the system calls the assembly makes: `clock_gettime` on the genuine path, and
+/// `mmap`, `mprotect` and `munmap` to map a spare stack.
 #[cfg(target_os = "freebsd")]
 mod sys {
     pub(super) const CLOCK_GETTIME: i32 = 232;
@@ -106,22 +99,19 @@ const READ_WRITE: libc::c_int = libc::PROT_READ | libc::PROT_WRITE;
 /// reads zero here goes straight to the spares.
 static ARENA_BASE: AtomicUsize = AtomicUsize::new(0);
 
-/// One try-lock word per arena slot. A shim swaps a one in with an atomic exchange; seeing a zero
-/// means the stack was free and is now the read's, and seeing a one sends the walk on to the next
-/// slot. The read stores a zero back on its way out.
+/// One try-lock word per arena slot. A shim exchanges a one in: a zero back means the stack is now
+/// the read's, and a one sends the walk on to the next slot. The read stores a zero on its way out.
 static BUSY: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
 /// The header of the spare stack mapped last, or zero before any read has found the arena full.
-/// Spares are pushed here and never taken off: one is mapped only when every stack already on the
-/// list was held as the walk passed it.
+/// Spares are pushed here and never taken off.
 static SPARES: AtomicUsize = AtomicUsize::new(0);
 
 /// The faked monotonic reading written where a patched `runtime.fallback_nanotime` would have
 /// written its own: the `int64` result slot the shim passes in `out`.
 ///
-/// Always writes, so a result slot is never left as the caller found it: the read path answers a
-/// faked reading where the session fakes Monotonic and a genuine one otherwise, and on the reading
-/// no clock will answer, which the kernel refusing `CLOCK_MONOTONIC` would be, zero stands in.
+/// Always writes, so a result slot is never left as the caller found it: a faked reading where the
+/// session fakes Monotonic, a genuine one otherwise, and zero when the kernel rejects the clock.
 ///
 /// # Safety
 /// `out` must be valid for a write of an `i64`: the Go caller's nanotime result slot.
@@ -135,8 +125,7 @@ unsafe extern "C" fn tw_go_fallback_nanotime(out: *mut i64) {
 /// `runtime.fallback_walltime` would have filled. Always writes both, for the reason
 /// [`tw_go_fallback_nanotime`] always writes.
 ///
-/// The routine it stands in for makes the `clock_gettime` system call, as the nanotime one does,
-/// so that is the function a hook hears of for both.
+/// Both routines make the `clock_gettime` system call, so a hook is given that function for both.
 ///
 /// # Safety
 /// `seconds` and `nanos` must be valid for writes of an `i64` and an `i32`: the Go caller's
@@ -180,9 +169,9 @@ pub(crate) fn walltime_handler() -> usize {
 
 /// Maps the scratch-stack arena this process's shims switch onto and publishes its base.
 ///
-/// [`SLOTS`] stacks of [`STACK_SIZE`] each, a guard page at the low end of every one so an overflow
-/// faults rather than reaching a neighbour. `false` when the kernel gave no memory. Idempotent and
-/// safe to race: the first mapping to publish wins and any other is given back to the kernel.
+/// [`SLOTS`] stacks of [`STACK_SIZE`] each, with a guard page at the low end of every one. `false`
+/// when the kernel gave no memory. Idempotent and safe to race: the first mapping to publish wins
+/// and any other is unmapped.
 pub(crate) fn install_arena() -> bool {
     if ARENA_BASE.load(Ordering::Acquire) != 0 {
         return true;

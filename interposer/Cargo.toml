@@ -32,8 +32,7 @@ common = { path = "../common" }
 libc = { workspace = true }
 tempfile = "3.24.0"
 
-# The protocol by which the Go shims claim a scratch stack in assembly is modelled in Rust and
-# checked under loom, which drives the interleavings the atomic exchanges hide. Pulled in only for a
+# Model-checks the protocol by which the Go shims claim a scratch stack. Used only by a
 # `--cfg loom` run.
 [target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"

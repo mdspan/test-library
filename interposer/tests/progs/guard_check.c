@@ -1,12 +1,11 @@
-/* What a wrapper hands the process it runs, asked without the library: whether the kernel would
-   let this process set the clock (`privileged`), and whether something in front of the kernel
-   refuses every set before the kernel looks at it (`guarded`). Each call here is one the kernel
-   would refuse or answer without moving any clock, so `guarded` holds only where each of them is
-   refused with EPERM where a privileged process would have heard something else.
+/* Reports, without the library, whether the kernel would let this process set the clock
+   (`privileged`), and whether something in front of the kernel fails every set before the kernel
+   sees it (`guarded`). No call here can move a clock, and `guarded` holds only where each fails
+   with EPERM, which is not the kernel's answer to a privileged process.
 
-   Linux asks the privilege question the way the library does, with a settimeofday that names
-   neither a time nor a timezone. macOS has the library ask for effective uid 0, and checks for a
-   sandbox that refuses settimeofday and adjtime with nothing to set. FreeBSD has no guard. */
+   Linux probes privilege with the library's own probe, a settimeofday that names neither a time
+   nor a timezone. macOS checks for effective uid 0, the library's own test there, and for a
+   sandbox that fails settimeofday and adjtime with nothing to set. FreeBSD has no guard. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>

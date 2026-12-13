@@ -1,27 +1,22 @@
 //! Posing as whatever a target reads the clock from when it will not call libc.
 //!
-//! Two platforms hand such a target the clock without libc, each its own way. Linux maps a small
-//! shared object, the vDSO, and names it in the auxiliary vector; a runtime that skips the system
-//! call reads the clock from there, so we build a vDSO of our own and point the target's entry at
-//! it. FreeBSD's Go runtime reads a page of kernel parameters the auxiliary vector names, and when
-//! that page is absent falls back to two leaf routines in its own text that make the system call
-//! directly; so we withhold the page entry and interpose those routines, which steers the runtime
-//! through the library's own read path. The Go runtime is the one this library exists for, and
-//! interposing a libc symbol never sees either read.
+//! On Linux the auxiliary vector names the vDSO a runtime reads the clock from, so we build a
+//! vDSO of our own and point the target's entry at it. FreeBSD's Go runtime reads a page of kernel
+//! parameters the auxiliary vector names, and when that page is absent falls back to two leaf
+//! routines in its own text that make the system call directly, so we withhold the page entry and
+//! interpose those routines.
 //!
-//! The session decides whether this happens: `LIBTIMEWARP_EMULATE_VDSO` is read when the session is
-//! created and recorded in its header, and every process that attaches follows what it says. The
-//! `vdso` build feature decides whether the machinery is here at all; a build without it says so
-//! and leaves every other way of faking the clock alone.
+//! `LIBTIMEWARP_EMULATE_VDSO` is read when the session is created and recorded in its header, and
+//! every process that attaches follows the header. A build without the `vdso` feature logs that
+//! the request is ignored.
 
 #[cfg(not(feature = "vdso"))]
 use common::config::ENV_EMULATE_VDSO;
 use common::log::Level;
 use common::session::layout::Header;
 
-// The auxiliary vector is the one piece both mechanisms share: the entry each platform names the
-// clock's source in, which the constructor found before anything could move the environment the
-// vector sits behind.
+// Both mechanisms share the auxiliary vector, which the constructor found before anything could
+// move the environment the vector sits behind.
 #[cfg(feature = "vdso")]
 use crate::auxv;
 
@@ -30,11 +25,8 @@ mod entries;
 #[cfg(all(feature = "vdso", target_os = "linux"))]
 mod image;
 
-/// Puts something of ours where a target that skips libc reads the clock, when the session says
-/// to.
-///
-/// Called once the session is installed, so a target that reads the clock without libc reads the
-/// session rather than genuine time.
+/// Poses as the clock source of a target that skips libc, when the session header requests it.
+/// Called once the session is installed.
 #[cfg(feature = "vdso")]
 pub(crate) fn install(header: &Header) {
     if header.emulate_vdso != 1 {
@@ -91,13 +83,12 @@ fn pose(_header: &Header) -> Result<(), Miss> {
 }
 
 /// Interposes the Go runtime's clock fallback routines and withholds the timekeep entry, so a Go
-/// target reaches the session's read path through the routines rather than the kernel's page.
+/// target reaches the session's read path through the routines.
 ///
-/// All-or-nothing: the scratch-stack arena is mapped, both routines are recognised by their bytes
-/// and their entries remapped to our shims, and only on that full success is `AT_TIMEKEEP` zeroed.
-/// An error when any step does not hold, in which case
-/// [`crate::go_locate::freebsd::interpose`] has already put back whatever bytes it wrote and the
-/// target reads genuine time.
+/// All-or-nothing: `AT_TIMEKEEP` is zeroed only after the scratch-stack arena is mapped and both
+/// routines are recognised by their bytes and pointed at our shims. On an error,
+/// [`crate::go_locate::freebsd::interpose`] has put back the bytes it wrote and the target reads
+/// genuine time.
 #[cfg(all(feature = "vdso", target_os = "freebsd"))]
 fn pose(_header: &Header) -> Result<(), Miss> {
     use common::elf::MainImage;
@@ -121,8 +112,7 @@ fn pose(_header: &Header) -> Result<(), Miss> {
     };
     match interposed {
         Ok(()) => {}
-        // Routines in no encoding the library matches may still be Go's, built by a release that
-        // encodes them some other way, which the build information tells apart.
+        // Unmatched routines may still be Go's; the build information tells the two cases apart.
         Err(Refusal::Unrecognised) => {
             // Safety: the writable ranges are this process's own data, read from the constructor
             // before the program has run a line that could write them.
@@ -131,8 +121,7 @@ fn pose(_header: &Header) -> Result<(), Miss> {
         }
         Err(Refusal::Rewrite) => return Err(Miss::Nothing),
     }
-    // Last, and only now the routines jump to our shims: a Go runtime that finds no page falls back
-    // to them, so withholding the entry is what sends it there.
+    // Last: without the page a Go runtime falls back to the routines, which now jump to our shims.
     if auxv::withhold_timekeep() {
         Ok(())
     } else {
@@ -140,10 +129,7 @@ fn pose(_header: &Header) -> Result<(), Miss> {
     }
 }
 
-/// Says that the variable the session recorded asks for something this build cannot do.
-///
-/// One line, and only where the session asked: everything else about the session works as it
-/// always does, and a target that reads the clock through libc is faked as usual.
+/// Logs that the session requests vDSO emulation, which this build was made without.
 #[cfg(not(feature = "vdso"))]
 pub(crate) fn install(header: &Header) {
     if header.emulate_vdso == 1 {

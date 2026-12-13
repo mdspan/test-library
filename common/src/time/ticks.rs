@@ -1,9 +1,8 @@
 //! Clock ticks, the units `times` and `clock` count in.
 //!
-//! The C libraries count ticks in 64 bits and convert the count to `clock_t` last. That conversion
-//! keeps the low bits, so where `clock_t` is narrower than the count, as FreeBSD's 32 bits are, a
-//! count past its range wraps. Counts here stay 64 bits wide until [`narrow`] makes the same
-//! conversion.
+//! The C libraries count ticks in 64 bits and convert to `clock_t` last, keeping the low bits, so
+//! a count past the range of a narrower `clock_t`, such as FreeBSD's 32 bits, wraps. Counts here
+//! stay 64 bits wide until [`narrow`] makes the same conversion.
 
 use super::Nanos;
 

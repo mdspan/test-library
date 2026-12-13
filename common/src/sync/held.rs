@@ -1,22 +1,15 @@
-//! The descriptors of the write locks this process holds, so a child forked while it holds one can
-//! close its copy.
+//! The descriptors of the write locks this process holds, for a forked child to close.
 //!
-//! Written once over whichever atomics the module above brings: the standard ones for the registry
-//! the process keeps, and loom's where a test drives every interleaving of them.
+//! Uses the atomics its parent module imports: the standard ones, or loom's in a model test.
 //!
 //! A fork copies every descriptor, and each copy keeps the open file description that owns a lock
-//! alive, so a child that keeps running would hold the lock past its parent's release for as long
-//! as it lives. The child's fork handler cannot reach the locks of threads that do not exist in
-//! the child, so every lock's descriptor is entered here, and the handler closes each one it finds.
+//! alive, so every lock's descriptor is entered here and the child's fork handler closes each one.
+//! A fork between a descriptor's `open` and its entry gives the child a copy no slot names, so
+//! forks are counted, and an acquire that sees a fork started or under way between the read before
+//! its `open` and the read after its entry closes that descriptor and opens another.
 //!
-//! A descriptor exists from its `open` and is entered only after, and a fork between the two would
-//! hand the child a copy nothing here names. So forks are counted, as they start and while they
-//! are under way, and an acquire that sees a fork start or under way between the read before its
-//! `open` and the read after its entry closes that descriptor and opens another: it never locks
-//! one a child might hold.
-//!
-//! The child's walk is loads, exchanges and the `close` it is handed, which is what a fork handler
-//! may do, even for a fork made from a signal handler.
+//! The child's walk is only loads, exchanges, and `close`, so it is valid in a fork handler, even
+//! for a fork made from a signal handler.
 
 use std::os::raw::c_int;
 use std::ptr;
@@ -34,8 +27,7 @@ const STARTING: u64 = (1 << 32) | 1;
 
 /// The slots, and the count of forks a descriptor is entered against.
 pub(super) struct Registry {
-    /// Slots, newest first, pushed and never unlinked or freed, so a fork handler walks them with
-    /// no lock.
+    /// Slots, newest first, never unlinked or freed, so a fork handler walks them with no lock.
     pub(super) slots: AtomicPtr<Slot>,
     /// Forks started, in the high half, and forks under way, in the low half. A started count
     /// that moved, or any fork under way, means a fork may have copied the descriptors since.
@@ -45,8 +37,7 @@ pub(super) struct Registry {
 /// A place for one lock's descriptor.
 #[derive(Debug)]
 pub(super) struct Slot {
-    /// [`FREE`], or the generation the descriptor was entered under in the high half and the
-    /// descriptor in the low half.
+    /// [`FREE`], or the entry's generation in the high half and its descriptor in the low half.
     pub(super) word: AtomicU64,
     /// The slot pushed before this one, or null. Set before this slot is published.
     pub(super) next: *const Self,
@@ -74,9 +65,8 @@ impl Entry {
         self.slot.word.load(Ordering::Relaxed) == self.word
     }
 
-    /// Takes this entry out of its slot, and says whether its descriptor is still the caller's to
-    /// close. In a forked child it is not: the child's handler closed it, and the number may name
-    /// something else by now.
+    /// Takes this entry out of its slot, and returns whether its descriptor is still the caller's
+    /// to close. False in a forked child, whose handler closed it.
     pub(super) fn leave(self) -> bool {
         self.slot
             .word
@@ -145,9 +135,8 @@ impl Registry {
         self.forks.load(Ordering::Relaxed) == u64::from(generation) << 32
     }
 
-    /// The parent's handler before a fork: one fork more started, and under way. The fork's own
-    /// syscall is a full barrier as well; the fence states the one [`Registry::unforked_since`]
-    /// pairs with.
+    /// The parent's handler before a fork: one fork more started, and under way. The fence pairs
+    /// with the one in [`Registry::unforked_since`]; the fork's own syscall is a full barrier too.
     pub(super) fn forking(&self) {
         self.forks.fetch_add(STARTING, Ordering::Relaxed);
         fence(Ordering::SeqCst);

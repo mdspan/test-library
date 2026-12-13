@@ -1,10 +1,9 @@
 /* A thread with a cancellation pending makes each call the library takes over by number, through
-   `syscall()`, which is no cancellation point whatever number it is handed. So the thread runs
-   past every one of them, and is cancelled at the `pthread_testcancel` after them.
+   `syscall()`, which is no cancellation point whatever number it is handed. The thread runs past
+   every call and is cancelled at the `pthread_testcancel` after them.
 
-   `cancel.stage` counts the calls the thread came back from, in the order below, so a thread
-   cancelled inside one says which. `cancel.reached=1` says it came back from all of them, and
-   `cancel.canceled=1` that the cancellation then landed. */
+   `cancel.stage` counts the calls the thread returned from, in the order below. `cancel.reached=1`
+   says it returned from all of them, and `cancel.canceled=1` that the cancellation then landed. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <linux/futex.h>

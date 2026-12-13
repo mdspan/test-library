@@ -56,8 +56,7 @@ pub mod clock {
         ("CLOCK_THREAD_CPUTIME_ID", THREAD_CPUTIME),
     ];
 
-    /// The clocks a user may name as a timebase. One list, because no clock here moves between the
-    /// families with the kernel's version.
+    /// The clocks a user may name as a timebase.
     #[must_use]
     pub const fn named() -> &'static [(&'static str, clockid_t)] {
         NAMED
@@ -65,9 +64,7 @@ pub mod clock {
 
     /// The family a clock id belongs to, or `None` when the id is left on genuine time.
     ///
-    /// Everything Linux encodes below zero falls through: a dynamic clock names a hardware device
-    /// that exists to measure true time, and an id from `clock_getcpuclockid` or
-    /// `pthread_getcpuclockid`, this process's own included, is a measurement of one particular
+    /// Negative ids are left on genuine time: dynamic clocks, and the CPU-time clocks of one
     /// process or thread.
     #[must_use]
     pub const fn family_of(clock: clockid_t) -> Option<Family> {
@@ -87,10 +84,8 @@ pub mod clock {
     }
 }
 
-/// The first clock in the family's column of the family table.
-///
-/// A family's zero always comes from it, and with no override it is the timebase too. Cpu has
-/// none, because each of its clocks tracks passage through its own reading.
+/// The first clock in the family's column of the family table: the source of the family's zero
+/// and, with no override, its timebase. Cpu has none.
 #[must_use]
 pub const fn default_timebase(family: Family) -> Option<libc::clockid_t> {
     match family {
@@ -107,22 +102,19 @@ pub const SYSCALL_ARGS: usize = 6;
 /// The highest negative return the kernel uses for an error. Anything below it is a value.
 const ERRNO_CEILING: libc::c_long = -4095;
 
-/// A pointer as a system call argument. `*mut` coerces, so one spelling serves both directions.
+/// A pointer as a system call argument.
 fn as_arg<T>(ptr: *const T) -> libc::c_long {
     libc::c_long::try_from(ptr.addr().cast_signed()).unwrap_or(0)
 }
 
-/// Makes a system call, returning exactly what the kernel returned: a value, or the negative of
-/// what it refused with.
+/// Makes a system call and returns the kernel's raw result: a value, or a negated errno.
 ///
-/// The instruction rather than libc's `syscall`, because the interposer exports that symbol too: a
-/// call to it from inside the interposer would come back to its own definition. It takes no lock,
-/// allocates nothing, and touches no shared state, so it is async-signal-safe wherever the program
-/// is.
+/// Uses the instruction directly, because the interposer exports `syscall`. Async-signal-safe:
+/// no lock, no allocation, no shared state.
 ///
 /// # Safety
-/// The number and the arguments must be a call the kernel will accept, with every pointer among
-/// them valid for what that call does with it.
+/// The number and arguments must form a call the kernel accepts, with every pointer valid for
+/// the call's use of it.
 #[inline]
 unsafe fn raw_syscall(number: libc::c_long, args: [libc::c_long; SYSCALL_ARGS]) -> libc::c_long {
     let [a0, a1, a2, a3, a4, a5] = args;
@@ -169,12 +161,12 @@ unsafe fn raw_syscall(number: libc::c_long, args: [libc::c_long; SYSCALL_ARGS]) 
     result
 }
 
-/// Makes a system call the way libc's own `syscall` does: the kernel's answer, or -1 with `errno`
-/// set to what it refused with.
+/// Makes a system call with the convention of libc's `syscall`: the kernel's result, or -1 with
+/// `errno` set.
 ///
 /// # Safety
-/// The number and the arguments must be a call the kernel will accept, with every pointer among
-/// them valid for what that call does with it.
+/// The number and arguments must form a call the kernel accepts, with every pointer valid for
+/// the call's use of it.
 #[must_use]
 #[inline]
 pub unsafe fn genuine_syscall(
@@ -185,8 +177,8 @@ pub unsafe fn genuine_syscall(
     in_libc_convention(unsafe { raw_syscall(number, args) })
 }
 
-/// The kernel's answer in libc's convention: a value as it stands, and a refusal as -1 with `errno`
-/// set to it.
+/// The kernel's raw result in libc's convention: a value unchanged, an error as -1 with `errno`
+/// set.
 fn in_libc_convention(answered: libc::c_long) -> libc::c_long {
     if (ERRNO_CEILING..0).contains(&answered) {
         set_errno(libc::c_int::try_from(-answered).unwrap_or(libc::EINVAL));
@@ -195,16 +187,12 @@ fn in_libc_convention(answered: libc::c_long) -> libc::c_long {
     answered
 }
 
-/// A number naming the calling thread among the live threads of this process, never zero.
+/// A nonzero number naming the calling thread among the live threads of this process.
 ///
-/// Read without thread-local storage: a runtime that makes its own threads without libc points the
-/// thread pointer at something of its own, so what it points at is not libc's. Once
-/// [`prime_thread_id`] has found `rdfsbase` allowed, a thread is named by the pointer itself, its FS
-/// base: each libc thread keeps its own control block there, and the Go runtime clones each of its
-/// threads with a TLS block of its own. A thread cloned without one keeps its creator's base, so
-/// while either of the two is inside the hook, the other's calls run the keeper alone. A thread
-/// with a zero base, and every thread in a process where the instruction is not allowed, is named
-/// by the kernel's thread id with bit 63 set, which no FS base carries.
+/// Read without thread-local storage, since a runtime that creates threads without libc owns the
+/// thread pointer. The name is the FS base once [`prime_thread_id`] has found `rdfsbase`
+/// allowed. Otherwise, or for a zero base, it is the kernel thread id with bit 63 set, which no
+/// FS base carries. A thread cloned without its own TLS block shares its creator's name.
 #[cfg(target_arch = "x86_64")]
 #[must_use]
 #[inline]
@@ -218,11 +206,8 @@ pub fn thread_id() -> u64 {
     named_by(base)
 }
 
-/// A number naming the calling thread among the live threads of this process, never zero: the id
-/// the kernel gives it.
-///
-/// Read without thread-local storage, because a runtime that makes its own threads without libc
-/// leaves the thread pointer holding something of its own.
+/// A nonzero number naming the calling thread among the live threads of this process: its kernel
+/// thread id, read without thread-local storage.
 #[cfg(not(target_arch = "x86_64"))]
 #[must_use]
 #[inline]
@@ -230,11 +215,11 @@ pub fn thread_id() -> u64 {
     kernel_thread_id()
 }
 
-/// Settles how [`thread_id`] names a thread, from the code that loads a hook, before any call can
+/// Settles how [`thread_id`] names a thread. Called when a hook is loaded, before any call can
 /// reach it. Only `x86_64` has anything to settle: whether user code may read the FS base.
 ///
-/// `getauxval` writes `errno` for a tag it does not find, and a thread a runtime made without libc
-/// may have no `errno` to write, so [`thread_id`] reads only the answer kept here.
+/// [`thread_id`] reads the stored result, because `getauxval` writes `errno`, which a thread
+/// created without libc may lack.
 #[cfg_attr(
     not(target_arch = "x86_64"),
     expect(
@@ -251,8 +236,7 @@ pub fn prime_thread_id() {
     }
 }
 
-/// Whether [`thread_id`] names a thread by its FS base: set by [`prime_thread_id`] where the
-/// kernel lets user code run `rdfsbase`, and false until then.
+/// Whether [`thread_id`] names a thread by its FS base. Set by [`prime_thread_id`].
 #[cfg(target_arch = "x86_64")]
 static FS_BASE_READABLE: AtomicBool = AtomicBool::new(false);
 
@@ -296,10 +280,8 @@ unsafe fn fs_base() -> u64 {
     base
 }
 
-/// The id the kernel gives this thread.
-///
-/// The raw system call, because libc's wrapper reports a failure in `errno`, which is the storage
-/// [`thread_id`] reads without. `gettid` cannot fail.
+/// The id the kernel gives this thread, by raw system call: libc's wrapper reports a failure in
+/// `errno`, which is thread-local. `gettid` cannot fail.
 fn kernel_thread_id() -> u64 {
     // Safety: `gettid` takes nothing, writes nothing, and answers this thread's own id.
     let id = unsafe { raw_syscall(libc::SYS_gettid, [0; SYSCALL_ARGS]) };
@@ -309,19 +291,13 @@ fn kernel_thread_id() -> u64 {
 /// The size of the signal set the kernel's `rt_sigprocmask` takes, which is not libc's `sigset_t`.
 const KERNEL_SIGSET: libc::c_long = 8;
 
-/// Runs `cold` with every signal this thread can block held back, and lets them through once it
-/// has returned.
+/// Runs `cold` with every signal this thread can block held back, and restores the mask after.
 ///
-/// A Go runtime built without cgo keeps its goroutine pointer in x28 and its signal handler takes
-/// the pointer from there, so a signal handled on a Go thread while x28 holds anything else starts
-/// the handler on garbage. A synthetic vDSO entry runs on such a thread, and this is how it runs
-/// code that may use x28: a hook, which is somebody else's code, and anything that calls into libc
-/// or formats a log line. A signal held back is handled once the old mask is back, by which point
-/// `cold` has put the register back as the calling convention requires.
-///
-/// `cold` runs as a function of its own, so the prologue that saves x28 before reusing it is held
-/// too. Two raw system calls, for the reason [`thread_id`] makes one, with the kernel's own signal
-/// set.
+/// A Go runtime built without cgo keeps its goroutine pointer in x28, where its signal handler
+/// reads it. A synthetic vDSO entry runs on such a thread and calls code that may use x28: a
+/// hook, libc, log formatting. A signal held back is handled after `cold` has restored x28, as
+/// the calling convention requires. `cold` runs as a function of its own, so the prologue that
+/// saves x28 is covered too. Uses raw system calls with the kernel's own signal set.
 #[cfg(target_arch = "aarch64")]
 #[inline]
 pub fn hold_signals<R>(cold: impl FnOnce() -> R) -> R {
@@ -362,10 +338,8 @@ pub fn hold_signals<R>(cold: impl FnOnce() -> R) -> R {
     answer
 }
 
-/// Runs `cold` as it stands.
-///
-/// The Go runtime's signal handler on `x86_64` takes its goroutine pointer from thread-local
-/// storage, which no code under an entry moves.
+/// Runs `cold` as it stands: the Go runtime's signal handler on `x86_64` takes its goroutine
+/// pointer from thread-local storage, which no code under an entry moves.
 #[cfg(not(target_arch = "aarch64"))]
 #[inline]
 pub fn hold_signals<R>(cold: impl FnOnce() -> R) -> R {
@@ -412,35 +386,26 @@ const ABSENT: usize = 1;
 /// half of the return register the callee's to leave as it likes.
 type VdsoClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
 
-/// Nothing to do: the genuine clock of a program that is not the library reaches past it.
-///
-/// Such a program finds the kernel's vDSO at its first read, and a lookup made after a library
-/// loaded beside it has put its own object in the auxiliary vector refuses that object's entries
-/// and settles on the system call.
+/// Nothing to do: a program that is not the library reads the genuine clock through the kernel's
+/// vDSO, or through the system call once the auxiliary vector names a synthetic vDSO.
 pub const fn read_past_library() {}
 
-/// Finds the kernel's vDSO clock now, while the auxiliary vector still names the kernel's object,
-/// and has libc find its own.
+/// Finds the kernel's vDSO clock while the auxiliary vector still names the kernel's object, and
+/// has libc find its own.
 ///
-/// The interposer points that entry at a synthetic vDSO of its own once a session is installed. A
-/// lookup made after that refuses the synthetic object's entries, which call back into us, and
-/// settles on the system call for good, so the constructor looks first.
+/// Runs in the constructor: once a session is installed, that entry names a synthetic vDSO, whose
+/// entries a lookup rejects, settling on the system call for good.
 pub fn prime_genuine() {
     let _found = vdso_clock_gettime();
     bind_libc_clock();
 }
 
-/// Has libc read its own clock once, which ties a libc that looks the vDSO up at its first read to
-/// the kernel's object.
+/// Has libc read its own clock once.
 ///
-/// musl walks the auxiliary vector the first time its `clock_gettime` runs and keeps the entry it
-/// finds for good. Its timed waits read that clock to turn a deadline into a timeout, and the
-/// deadlines the interposer hands them are genuine ones, so a libc bound to the synthetic object
-/// would measure each of them against the faked clock. glibc binds while the loader starts, and the
-/// read costs it nothing.
-///
-/// The definition past ours, because the interposer exports the name. A lookup takes the loader's
-/// lock, which is why this belongs to the constructor.
+/// musl looks the vDSO up at its first `clock_gettime` and keeps the entry for good, so this ties
+/// it to the kernel's object. Its timed waits read that clock to turn the genuine deadlines the
+/// interposer passes into timeouts. Calls the definition past ours, because the interposer
+/// exports the name. Runs in the constructor, because a lookup takes the loader's lock.
 fn bind_libc_clock() {
     // Safety: the name is NUL-terminated.
     let Some(found) = (unsafe { super::genuine_symbol(b"clock_gettime\0") }) else {
@@ -457,14 +422,12 @@ fn bind_libc_clock() {
     let _read = unsafe { read(clock::REALTIME, &raw mut ts) };
 }
 
-/// What libc's `clock_gettime` is called through.
 type LibcClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
 
 /// The kernel's vDSO `clock_gettime`, or `None` when this process has none to call.
 ///
-/// Relaxed both ways, for the reason a genuine function's slot is: the vDSO was mapped before this
-/// process ran a line, and two threads racing here find the same answer and store it twice. The
-/// lookup reads memory alone, so it is async-signal-safe like the call it stands in front of.
+/// `Relaxed` suffices: the vDSO was mapped before this process ran, and racing threads find and
+/// store the same address. The lookup reads memory alone, so it is async-signal-safe.
 fn vdso_clock_gettime() -> Option<VdsoClockGettime> {
     let mut address = VDSO_CLOCK.load(Ordering::Relaxed);
     if address == UNSOUGHT {
@@ -497,10 +460,8 @@ fn find_vdso_clock_gettime() -> Option<usize> {
 
 /// Reads a genuine clock, libc's convention.
 ///
-/// Through the kernel's vDSO, which answers without entering the kernel for every clock it keeps
-/// and makes the system call itself for the rest. Never through libc: the interposer exports
-/// `clock_gettime`, so calling it under `LD_PRELOAD` would come back to the interposer's own
-/// definition.
+/// Reads through the kernel's vDSO, which makes the system call itself for any clock it lacks.
+/// Never through libc, because the interposer exports `clock_gettime`.
 ///
 /// # Safety
 /// `ts` must be valid for writes of a `timespec`.
@@ -515,16 +476,12 @@ pub unsafe fn genuine_clock_gettime(
     libc::c_int::try_from(answered).unwrap_or(-1)
 }
 
-/// Reads a genuine clock the way the kernel's own vDSO answers: zero, or the negative of what it
-/// refused with, with `errno` left alone.
+/// Reads a genuine clock in the convention of the kernel's vDSO: zero, or a negated errno, with
+/// `errno` left alone.
 ///
-/// The convention a vDSO entry owes its caller, which is not libc's. `errno` lives in thread-local
-/// storage, and a runtime that calls the vDSO from a thread of its own making may have none set up
-/// the way libc expects, so an entry that can be reached from there reports the refusal in its
-/// answer instead of writing anywhere.
-///
-/// The vDSO where there is one. A null `ts` goes to the system call, which refuses it with
-/// `EFAULT` where the vDSO would write through it.
+/// A vDSO entry uses this convention, because a runtime that calls the vDSO from a thread it
+/// created without libc may have no `errno` set up. Reads through the vDSO where there is one. A
+/// null `ts` goes to the system call, which fails it with `EFAULT`.
 ///
 /// # Safety
 /// `ts` must be null or valid for writes of a `timespec`.
@@ -565,8 +522,7 @@ pub unsafe fn kernel_gettimeofday(tv: *mut libc::timeval, tz: *mut libc::c_void)
 /// Reads the genuine process times `times(2)` reports, or `None` with `errno` set when the kernel
 /// refuses. The kernel's `clock_t` is 64 bits here, as wide as the counts.
 ///
-/// Through the raw syscall, avoiding libc for the reason [`genuine_clock_gettime`] does: the
-/// interposer exports `times`.
+/// Through the raw system call, because the interposer exports `times`.
 #[must_use]
 #[inline]
 pub fn genuine_times() -> Option<Times> {
@@ -590,8 +546,7 @@ pub fn genuine_times() -> Option<Times> {
 
 /// Reads the genuine resource usage of `who` into `usage`. libc's convention.
 ///
-/// Through the raw syscall, avoiding libc for the reason [`genuine_clock_gettime`] does: the
-/// interposer exports `getrusage`.
+/// Through the raw system call, because the interposer exports `getrusage`.
 ///
 /// # Safety
 /// `usage` must be valid for writes of a `rusage`.
@@ -609,11 +564,10 @@ pub unsafe fn genuine_getrusage(who: libc::c_int, usage: *mut libc::rusage) -> l
 
 /// Sets the genuine wall clock, libc's convention, for a process this library is not faking.
 ///
-/// The kernel's own call rather than libc's, which the library exports itself. A null `tv` leaves
-/// the clock where it is and a null `tz` leaves the obsolete timezone alone, which is what the
-/// kernel makes of each, so both pass through as the program wrote them. musl's own call is
-/// built otherwise, and this builds it the same way: no time is a success at once, and a time is
-/// a `clock_settime` of the wall clock that leaves the timezone alone.
+/// Through the raw system call, because the interposer exports `settimeofday`. A null `tv` or
+/// `tz` passes through: the kernel leaves the clock or the timezone unchanged. On musl this
+/// follows musl's construction: a null `tv` returns 0 at once, and a time becomes a
+/// `clock_settime` of the wall clock that leaves the timezone alone.
 ///
 /// # Safety
 /// `tv` must be null or valid for reads of a `timeval`, and `tz` null or valid for reads of a
@@ -655,10 +609,9 @@ pub unsafe fn genuine_settimeofday(
 
 /// Sets a genuine clock, libc's convention, for a process this library is not faking.
 ///
-/// Through the raw syscall, avoiding libc for the reason [`genuine_clock_gettime`] does: the
-/// interposer exports `clock_settime`. glibc refuses a nanosecond count outside a second with
-/// `EINVAL` before the kernel sees the call, which matters for the clocks the kernel refuses
-/// without reading the value, the CPU clocks among them, so this does the same there.
+/// Through the raw system call, because the interposer exports `clock_settime`. On glibc, a
+/// nanosecond count outside a second fails with `EINVAL` before the call is made, matching glibc:
+/// the kernel rejects some clocks, the CPU clocks among them, without reading the value.
 ///
 /// # Safety
 /// `tp` must be null or valid for reads of a `timespec`.
@@ -688,12 +641,10 @@ pub unsafe fn genuine_clock_settime(
 /// Makes the genuine one-shot offset adjustment, libc's convention, for a process this library is
 /// not faking.
 ///
-/// Linux has no `adjtime` system call, so this is libc's construction of it: one `adjtimex` with
-/// `ADJ_OFFSET_SINGLESHOT` for a delta [`adjtime_micros`] takes. For none, glibc asks
-/// `ADJ_OFFSET_SS_READ`, which reads the one-shot adjustment without privilege and sets nothing,
-/// and musl asks no mode at all, which reads the clock's state as freely. Either way the answer
-/// carries an offset in microseconds, which musl hands back with the microseconds made
-/// non-negative.
+/// Linux has no `adjtime` system call, so this follows libc's construction: one `adjtimex` with
+/// `ADJ_OFFSET_SINGLESHOT` for a delta [`adjtime_micros`] accepts. For a null delta, glibc
+/// requests `ADJ_OFFSET_SS_READ` and musl no mode. Both read without privilege and set nothing.
+/// musl returns the offset with the microseconds made non-negative.
 ///
 /// # Safety
 /// `delta` must be null or valid for reads of a `timeval`, and `olddelta` null or valid for writes
@@ -711,8 +662,7 @@ pub unsafe fn genuine_adjtime(
     if !delta.is_null() {
         // Safety: `delta` is non-null, so the caller's guarantee makes it valid for this read.
         let Some(micros) = adjtime_micros(unsafe { &*delta }) else {
-            // libc refuses this before it makes the call, so it is not the kernel's to call a
-            // question of privilege instead.
+            // libc rejects this before making the call, so no privilege check runs.
             set_errno(libc::EINVAL);
             return -1;
         };
@@ -726,8 +676,7 @@ pub unsafe fn genuine_adjtime(
             [as_arg(&raw mut request), 0, 0, 0, 0, 0],
         )
     };
-    // Unlike every other call here, a successful `adjtimex` answers the clock's state rather than
-    // zero, so only a negative answer is a failure.
+    // A successful `adjtimex` returns the clock's state, so only a negative result is a failure.
     if state < 0 {
         return -1;
     }
@@ -752,11 +701,10 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 /// The microseconds libc's own `adjtime` moves the clock by for `delta`, or `None` when it refuses
 /// the delta with `EINVAL` before it asks the kernel anything.
 ///
-/// Linux has no `adjtime` system call, so libc folds the delta into the microseconds field of a
-/// `timex`. glibc first carries whole seconds out of the microseconds, then refuses seconds past
-/// the room an `int` of microseconds has, less two seconds of margin, either way. musl measures
-/// the two fields as written, refusing more than 1000 seconds or a billion microseconds and
-/// nothing below, and adds them up as C does.
+/// glibc first carries whole seconds out of the microseconds, then rejects seconds beyond the
+/// room in an `int` of microseconds, less two seconds of margin, in either direction. musl checks
+/// the two fields as written, rejects more than 1000 seconds or a billion microseconds with no
+/// lower bound, and adds them with wrapping arithmetic.
 #[must_use]
 pub const fn adjtime_micros(delta: &libc::timeval) -> Option<i64> {
     if cfg!(target_env = "musl") {
@@ -786,9 +734,8 @@ pub const SETTIMEOFDAY_NULL_ANSWERS: bool = cfg!(target_env = "musl");
 
 /// The first whole second a set of the wall clock may not name.
 ///
-/// The kernel refuses it with `EINVAL`: its `TIME_SETTOD_SEC_MAX`, thirty years short of the last
-/// second its own count of nanoseconds holds, so that no uptime it plans for carries the clock
-/// past that count.
+/// The kernel's `TIME_SETTOD_SEC_MAX`, thirty years short of the last second its count of
+/// nanoseconds holds. A set that names it fails with `EINVAL`.
 pub const SET_SECONDS_CEILING: i64 = i64::MAX / 1_000_000_000 - 30 * 365 * 24 * 3600;
 
 /// Whether libc's `settimeofday` refuses a time and a timezone handed to it together.
@@ -831,10 +778,8 @@ fn glibc_is_at_least(version: &[u8], least: [u32; 2]) -> bool {
     [major, minor] >= least
 }
 
-/// The order the kernel checks a set of the clock in.
-///
-/// The clock id, then the pointer, then the value, and only then the capability. A malformed set is
-/// `EINVAL` here whatever the caller holds.
+/// The order the kernel checks a set of the clock in. A malformed set fails with `EINVAL`
+/// whatever privilege the caller holds.
 pub const SET_ORDER: [super::SetCheck; 4] = [
     super::SetCheck::Clock,
     super::SetCheck::Pointer,
@@ -849,13 +794,12 @@ pub const ADJTIME_NULL_ASKS: bool = true;
 /// The units `clock` answers in: the million `CLOCKS_PER_SEC` names on an XSI system.
 pub const CLOCKS_PER_SEC: i64 = 1_000_000;
 
-/// Whether the kernel would let this process set the clock, which only the kernel can answer.
+/// Whether the kernel would let this process set the clock.
 ///
-/// `settimeofday` with neither a time nor a timezone runs the privilege check a set of the wall
-/// clock runs, `CAP_SYS_TIME` in the initial user namespace and every security module's settime
-/// hook, and with nothing to set it stops there. So a capability held in a user namespace of the
-/// process's own is no privilege, as it is none to the kernel, and a seccomp filter that refuses
-/// the call refuses the set. Nothing is written to `errno`.
+/// Probes with a `settimeofday` with both pointers null, which runs the privilege check of a set
+/// of the wall clock, `CAP_SYS_TIME` in the initial user namespace and every security module's
+/// settime hook, and sets nothing. A seccomp filter that fails the call counts as no privilege.
+/// Nothing is written to `errno`.
 #[must_use]
 pub fn may_set_the_clock() -> bool {
     // Safety: with both pointers null the kernel reads nothing and writes nothing.
@@ -889,10 +833,9 @@ pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
 
 /// Asks the kernel whether the write lock on `fd` is held, taking nothing.
 ///
-/// Fills `request`, which the caller has zeroed and filled with the question, and answers zero, or
-/// the negative of what refused it, with `errno` left alone. The system call rather than libc's
-/// `fcntl`, for the reason [`open_quietly`] gives: the probe is
-/// part of a read, and a read can run on a thread libc did not make.
+/// Fills `request`, which the caller has zeroed and filled with the question. Returns zero, or a
+/// negated errno, with `errno` left alone. Uses the raw system call, because the probe is part
+/// of a read, and a read can run on a thread libc did not create.
 ///
 /// # Safety
 /// `fd` must be an open descriptor on the lock file and `request` a live `flock`.
@@ -915,12 +858,11 @@ pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> li
     libc::c_int::try_from(answered).unwrap_or(-libc::EINVAL)
 }
 
-/// Opens `path` for a reader: the descriptor, or the negative of what refused it, with `errno` left
-/// alone.
+/// Opens `path` for a reader: the descriptor, or a negated errno, with `errno` left alone.
 ///
-/// The system call rather than libc's `open`. A read can run on a Go thread inside a synthetic vDSO
-/// entry, and the Go runtime points such a thread's thread pointer at storage of its own, where
-/// glibc's wrapper looks for its cancellation state and writes `errno`.
+/// Uses the raw system call, because a read can run on a Go thread inside a synthetic vDSO entry.
+/// The Go runtime points that thread's thread pointer at storage of its own, where glibc's
+/// wrapper looks for its cancellation state and writes `errno`.
 ///
 /// # Safety
 /// `path` must be NUL-terminated.
@@ -951,8 +893,7 @@ pub fn close_quietly(fd: libc::c_int) {
 
 /// What the kernel says of the file `fd` is open on, in the shape `fstat(2)` fills.
 ///
-/// Asked of the kernel by number, so the answer is the file's own and passes through no session
-/// and no hook: by name, `fstat` inside the interposer is the interposer's own export.
+/// Through the raw system call, because the interposer exports `fstat`.
 ///
 /// # Errors
 /// What the kernel refused the call with.
@@ -975,11 +916,9 @@ pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
 }
 
 /// Reads from `fd` into `buf` in one call, retried only when a signal cut it off before anything
-/// came: how many bytes the kernel wrote there, or `None` when it refused the read.
+/// came: the number of bytes read, or `None` when the kernel failed the read.
 ///
-/// The system call itself, so `errno` stays as the caller found it and the read is no cancellation
-/// point. An interposed call that reads a file of the library's own on the way to its answer keeps
-/// both as they are in the call the program made.
+/// Uses the raw system call, so `errno` is left alone and the read is no cancellation point.
 #[must_use]
 pub fn read_quietly(fd: libc::c_int, buf: &mut [u8]) -> Option<usize> {
     loop {
@@ -1005,15 +944,11 @@ pub fn read_quietly(fd: libc::c_int, buf: &mut [u8]) -> Option<usize> {
 
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 ///
-/// With `errno` left alone, for the reason [`open_quietly`] gives: a log line can be written in the
-/// middle of a read.
+/// Leaves `errno` alone, because a log line can be written in the middle of a read.
 ///
-/// With `SIGPIPE` and `SIGXFSZ` held back across the call as well. A write to a pipe or a socket
-/// whose reader has gone raises the first in the writing thread, and one to a file already at the
-/// process's file-size limit raises the second there, and the default action of either ends the
-/// process, which would be the program dying of a line the library wrote. The signal this write
-/// raised is taken back before the thread's mask is put back, so the program sees none of it. One
-/// that was pending before the write is the program's own, and stays.
+/// Holds `SIGPIPE` and `SIGXFSZ` back across the call, because the default action of either ends
+/// the process, and takes back the signal this write raised before restoring the mask. A signal
+/// that was pending before the write stays pending. The kernel raises both in the writing thread.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     let pipe: u64 = 1 << (libc::SIGPIPE - 1);
     let size: u64 = 1 << (libc::SIGXFSZ - 1);

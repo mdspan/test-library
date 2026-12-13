@@ -1,12 +1,8 @@
 //! Sleeps and timeouts: every wait the library takes over, measured against the genuine time it
-//! actually blocked, the family each one follows, what a wait cut short still owes, and what a
-//! change landing mid-wait reaches, which is nothing.
+//! blocked, the family it follows, and the remainder a wait cut short reports.
 //!
-//! The lists below are this platform's own, and a wait the platform does not have is named on
-//! neither of them rather than skipped quietly.
-//!
-//! The target is linked against the library rather than preloading it, which is how it reaches the
-//! genuine-clock symbol and measures itself without the clock under test.
+//! The target links against the library, which gives it the genuine-clock symbol to measure
+//! with.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -35,11 +31,8 @@ use harness::{Reaped, Report, Run, Seen, calls_seen, only_session};
 
 const MILLI: i64 = 1_000_000;
 
-/// Every wait measured against an elapsed-time family: the relative timeouts the kernel counts on
-/// the monotonic clock, and the calls that were handed a monotonic clock of their own.
-///
-/// One family covers both, because `CLOCK_MONOTONIC` belongs to Monotonic through FreeBSD 14.x and
-/// to Boottime from 15.0, so the cases below move the two together.
+/// Every wait measured against an elapsed-time family. One list covers Monotonic and Boottime,
+/// because `CLOCK_MONOTONIC` belongs to Monotonic through FreeBSD 14.x and to Boottime from 15.0.
 #[cfg(target_os = "linux")]
 const MONOTONIC_WAITS: &[&str] = &[
     "nanosleep",
@@ -77,8 +70,6 @@ const MONOTONIC_WAITS: &[&str] = &[
     "pthread_clockjoin_np",
 ];
 
-/// The same for FreeBSD, which has no `epoll`, no `clockwait` pair, no lock or join that names its
-/// clock and no call by number, and answers a set of events with `kevent` instead.
 #[cfg(target_os = "freebsd")]
 const MONOTONIC_WAITS: &[&str] = &[
     "nanosleep",
@@ -98,8 +89,6 @@ const MONOTONIC_WAITS: &[&str] = &[
     "pthread_cond_timedwait_monotonic",
 ];
 
-/// The same for macOS, which has none of `clock_nanosleep`, `ppoll`, `thrd_sleep`, `sigtimedwait`
-/// or `recvmmsg` either, and carries a wider form of `kevent` beside the plain one.
 #[cfg(target_os = "macos")]
 const MONOTONIC_WAITS: &[&str] = &[
     "nanosleep",
@@ -113,8 +102,7 @@ const MONOTONIC_WAITS: &[&str] = &[
     "aio_suspend",
 ];
 
-/// Every wait measured against the Realtime family: an absolute deadline on the wall clock,
-/// whether the call names that clock itself or takes it as the only one it has.
+/// Every wait with an absolute deadline on the wall clock, which follows the Realtime family.
 #[cfg(target_os = "linux")]
 const REALTIME_WAITS: &[&str] = &[
     "clock_nanosleep_wall",
@@ -133,7 +121,6 @@ const REALTIME_WAITS: &[&str] = &[
     "sys_futex_lock_pi",
 ];
 
-/// The same for FreeBSD, which has no futex to wait on.
 #[cfg(target_os = "freebsd")]
 const REALTIME_WAITS: &[&str] = &[
     "clock_nanosleep_wall",
@@ -150,19 +137,14 @@ const REALTIME_WAITS: &[&str] = &[
     "mq_timedsend",
 ];
 
-/// The same for macOS, whose one wait with a wall-clock deadline is the condition variable: it has
-/// no timed lock, no timed semaphore, no message queue and no `clock_nanosleep`.
 #[cfg(target_os = "macos")]
 const REALTIME_WAITS: &[&str] = &["pthread_cond_timedwait"];
 
-/// The libraries the target needs beyond libc: the timed message queues and the asynchronous reads
-/// live in `librt` on a system that has not folded them into libc, and FreeBSD keeps the C11
-/// threads calls in a library of their own.
+/// The libraries the target links beyond libc.
 #[cfg(target_os = "linux")]
 const EXTRA_LIBRARIES: &[&str] = &["-pthread", "-lrt"];
 #[cfg(target_os = "freebsd")]
 const EXTRA_LIBRARIES: &[&str] = &["-pthread", "-lrt", "-lstdthreads"];
-/// macOS has neither `librt` nor a C11 threads library, and its threads are in libSystem.
 #[cfg(target_os = "macos")]
 const EXTRA_LIBRARIES: &[&str] = &["-pthread"];
 
@@ -173,9 +155,6 @@ fn waits_program() -> PathBuf {
 }
 
 /// One run of it, asking every wait for `base_millis` of faketime.
-///
-/// The run is given a bound to end within, so a wait that outlasts what it was asked for by far
-/// fails its test.
 fn waits(dir: &Path, base_millis: i64, env: &[(&str, &str)]) -> Report {
     let mut run = Run::new(waits_program())
         .without_library()
@@ -190,9 +169,8 @@ fn waits(dir: &Path, base_millis: i64, env: &[(&str, &str)]) -> Report {
 
 /// Asserts that the wait under `key` blocked for about `expected` genuine nanoseconds.
 ///
-/// The window is wide below and wider above, because a slow machine can only ever make a wait
-/// longer, and so can the kernel's leeway. It still has to exclude the duration the wait asked
-/// for, which is what the cases below choose their rates and durations to keep clear of.
+/// The window is wider above, because load and kernel leeway only lengthen a wait. It must still
+/// exclude the duration the wait asked for.
 #[track_caller]
 fn assert_blocked(report: &Report, key: &str, expected: i64) {
     let genuine = report.nanos(&format!("{key}.genuine"));
@@ -208,14 +186,8 @@ fn assert_blocked(report: &Report, key: &str, expected: i64) {
     );
 }
 
-/// How many of the waits above a run may find missing.
-///
-/// On Linux `epoll_pwait2`, `sem_clockwait`, `pthread_cond_clockwait`, the three locks and the
-/// join that name their clock, `futex_waitv` and the two priority-inheritance futex locks, each on
-/// a kernel or a libc older than the suite runs on, and the fortified `poll` and `ppoll`, which
-/// are glibc's alone. On FreeBSD the two timed message queues, which need the `mqueuefs` module
-/// loaded, and the asynchronous read, which a kernel may have turned off. On macOS the
-/// asynchronous read alone, for the same reason.
+/// How many of the waits above a run may find missing: those that require a newer kernel or
+/// libc, a glibc-only fortified name, a loadable module, or a kernel option.
 #[cfg(target_os = "linux")]
 const MAY_BE_MISSING: usize = 12;
 #[cfg(target_os = "freebsd")]
@@ -291,10 +263,8 @@ fn a_wait_on_a_word_asked_for_by_name_follows_the_clock_it_names() {
 #[test]
 fn a_monotonic_rate_reaches_the_monotonic_waits_alone() {
     let dir = tempfile::tempdir().unwrap();
-    // The rate goes on both elapsed families, because `CLOCK_MONOTONIC` belongs to one of them
-    // through FreeBSD 14.x and to the other from 15.0, and the waits the kernel measures against
-    // its own elapsed clock follow whichever one it left. The wall clock is untouched either way,
-    // which is what this case is about.
+    // The rate goes on both elapsed families, because `CLOCK_MONOTONIC` belongs to Monotonic
+    // through FreeBSD 14.x and to Boottime from 15.0.
     let report = waits(
         dir.path(),
         200,
@@ -332,9 +302,8 @@ fn a_sleep_cut_short_reports_the_faketime_it_still_owes() {
     );
 
     // Ten fake seconds at ten times speed are one genuine second, and the first signal lands about
-    // 20 ms into it. Whatever the delay, a genuine remainder of this sleep is at most that second,
-    // and the fake one the program is owed is ten times its genuine remainder: more than a second
-    // as long as the signal landed in the first nine tenths of the sleep.
+    // 20 ms into it. The fake remainder is ten times the genuine one: more than a second as long
+    // as the signal landed in the first nine tenths of the sleep.
     let remaining = report.nanos("nanosleep_interrupted.remaining");
     assert!(
         (Nanos::SECOND + 1..=10 * Nanos::SECOND).contains(&remaining),
@@ -343,10 +312,8 @@ fn a_sleep_cut_short_reports_the_faketime_it_still_owes() {
     );
 }
 
-/// What `sleep` answers when a signal cuts it short is the whole seconds it still owes, counted
-/// the way the platform's libc counts them: glibc and musl drop the fraction of a second left,
-/// FreeBSD and macOS count it as a second. A loop that sleeps that answer again ends only where
-/// the count reaches zero.
+/// A `sleep` cut short returns the whole seconds left as the platform's libc counts them: glibc
+/// and musl drop the fraction of a second left, FreeBSD and macOS count it as a second.
 #[test]
 fn a_sleep_of_whole_seconds_cut_short_answers_them_as_libc_counts() {
     let dir = tempfile::tempdir().unwrap();
@@ -359,10 +326,8 @@ fn a_sleep_of_whole_seconds_cut_short_answers_them_as_libc_counts() {
     assert_eq!(report.nanos("sleep_interrupted.left"), owed);
 }
 
-/// A hook that answers the wall clock and declines every duration, over the null keeper, has said
-/// the wall clock moves at the genuine clock's pace from wherever it reads. A deadline on that
-/// clock is a duration from that reading, owed on the genuine clock, rather than an instant the
-/// kernel could take as it stands.
+/// A hook answers the wall clock and declines every duration, over the null keeper. A deadline on
+/// the wall clock is then a duration from the hook's reading, at the genuine clock's pace.
 #[test]
 fn a_hooks_wall_clock_over_the_null_keeper_times_its_deadlines() {
     let dir = tempfile::tempdir().unwrap();
@@ -433,9 +398,8 @@ fn slept_for(child: &mut Child, printing: &mut BufReader<std::process::ChildStdo
 
 /// Blocks until the sleeper's `nanosleep` has reached the hook as a duration to convert.
 ///
-/// `sleeping=1` goes out before the call, so it says nothing about whether the conversion has
-/// happened yet; the hook sees the conversion itself. Without this wait a change can land on a
-/// sleep that has not converted, which measures the new rate rather than the question being asked.
+/// `sleeping=1` is printed before the call, so only the hook's log shows that the sleep has
+/// converted and that a change made afterwards lands mid-sleep.
 fn wait_for_the_conversion(dir: &Path) {
     let session = only_session(dir);
     for _ in 0..2_000 {
@@ -481,8 +445,7 @@ fn a_frozen_clock_holds_a_sleeper_and_thawing_does_not_release_it() {
     let (mut child, _printing) = sleeping(dir.path(), 50, &[("LIBTIMEWARP_MONOTONIC_RATE", "0")]);
     let controller = attach_to_session(dir.path());
 
-    // A frozen clock never advances, so the sleep is owed the longest genuine duration there is.
-    // Fifty milliseconds of faketime is what it asked for, and this is many times that.
+    // Many times the fifty milliseconds of faketime the sleep asked for.
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
         child.0.try_wait().unwrap(),
@@ -490,8 +453,7 @@ fn a_frozen_clock_holds_a_sleeper_and_thawing_does_not_release_it() {
         "the frozen sleeper woke up"
     );
 
-    // And thawing does not reach it either: nothing re-plans a wait already under way. This is the
-    // documented behaviour, so the case pins it rather than working around it.
+    // Thawing does not reach it: nothing re-plans a wait already under way.
     let mut transaction = controller.begin().unwrap();
     transaction.set_rate(Family::Monotonic, 1.0).unwrap();
     transaction.commit().unwrap();
@@ -502,14 +464,11 @@ fn a_frozen_clock_holds_a_sleeper_and_thawing_does_not_release_it() {
         "thawing released a sleeper the freeze had caught"
     );
 
-    // Killing the process is the only exit, which is what the design says to expect, and the
-    // guard does it once the case ends.
+    // Killing the process is the only exit, and the guard does it once the case ends.
 }
 
-/// A Go runtime pauses its own threads through `usleep` on macOS, to yield in its locks and its
-/// scheduler, where Linux and FreeBSD see it make the same calls without libc. A frozen clock holds
-/// none of those pauses on any of them: many goroutines contending for one channel finish as they
-/// do on genuine time.
+/// The Go runtime pauses its own threads through `usleep` on macOS, and without libc on Linux and
+/// FreeBSD. A frozen clock holds none of those pauses.
 #[test]
 fn a_frozen_clock_leaves_the_go_runtime_s_own_pauses_alone() {
     let Some(program) = harness::go_program("go_contend") else {
@@ -525,9 +484,8 @@ fn a_frozen_clock_leaves_the_go_runtime_s_own_pauses_alone() {
     assert_eq!(report.nanos("go.total"), 64 * 20_000);
 }
 
-/// The rule that keeps those pauses genuine on macOS covers every `usleep` of a Go program, C code
-/// in it included, since the call cannot tell the runtime's from the C code's. Elsewhere the C
-/// code's sleep converts like any other.
+/// On macOS every `usleep` of a Go program stays genuine, C code in it included, because the
+/// runtime's pauses are the same call. Elsewhere the C code's sleep converts.
 #[test]
 fn a_go_program_s_usleep_stays_genuine_on_macos_alone() {
     let Some(program) = harness::go_program_with_cgo("go_usleep") else {
@@ -540,12 +498,10 @@ fn a_go_program_s_usleep_stays_genuine_on_macos_alone() {
         .env("LIBTIMEWARP_RATE", "10")
         .run();
 
-    // Two hundred milliseconds asked for, with every clock ten times as fast as the genuine one:
-    // two hundred genuine milliseconds when the sleep is genuine, and twenty when it converts. Every
-    // family at one rate, because FreeBSD 15 keeps `CLOCK_MONOTONIC`, which Go measures with, in
-    // Boottime, and a sleep follows Monotonic. The program measures on its own clock, so the
-    // genuine time is a tenth of what it reports, held to the window `assert_blocked` holds every
-    // other wait to, which keeps the two outcomes apart.
+    // Two hundred milliseconds at ten times speed: two hundred genuine ones when the sleep is
+    // genuine, twenty when it converts. Every family has one rate, because FreeBSD 15 keeps
+    // `CLOCK_MONOTONIC`, which Go measures with, in Boottime, and a sleep follows Monotonic. The
+    // program measures on its own clock, so the genuine time is a tenth of what it reports.
     let genuine = report.nanos("go.slept") / 10;
     let expected = if cfg!(target_os = "macos") {
         200 * MILLI
@@ -564,9 +520,8 @@ fn a_go_program_s_usleep_stays_genuine_on_macos_alone() {
     );
 }
 
-/// The waits `holds` makes here: the relative timeouts, and on macOS each spelling of `select`
-/// and `pselect` that has a row. macOS refuses a `select`, `pselect`, `kevent` or `kevent64`
-/// timeout past a limit of its own, far short of the longest duration a frozen family converts to.
+/// The relative timeouts `holds` makes. macOS rejects a `select`, `pselect`, `kevent` or
+/// `kevent64` timeout past a limit far short of the longest duration a frozen family converts to.
 #[cfg(target_os = "linux")]
 const HELD_WAITS: &[&str] = &["nanosleep", "poll", "select", "pselect"];
 #[cfg(target_os = "freebsd")]
@@ -602,15 +557,13 @@ fn a_frozen_clock_holds_every_timeout_however_little_its_kernel_takes() {
         .map(|call| harness::hold(call, 50, &[("LIBTIMEWARP_RATE", "0")]))
         .collect();
 
-    // Fifty milliseconds of faketime is what each asked for, and this is many times that. A
-    // timeout the kernel refused would have returned at once.
+    // Many times the 50 ms of faketime each asked for. A rejected timeout returns at once.
     std::thread::sleep(std::time::Duration::from_millis(400));
     for call in &mut held {
         call.assert_holding("on a frozen clock");
     }
 
-    // The longest a kernel takes is still years, so thawing reaches none of them, as it reaches no
-    // other wait.
+    // The longest a kernel takes is still years, so thawing reaches none of them.
     for call in &held {
         let controller = attach_to_session(call.dir.path());
         let mut transaction = controller.begin().unwrap();
@@ -628,9 +581,9 @@ fn a_frozen_clock_holds_every_timeout_however_little_its_kernel_takes() {
 /// Every function of the sleeps and timeouts rows Linux and FreeBSD both have, the number the ABI
 /// gives it, and the clock of the family it follows.
 ///
-/// A wait the kernel measures against its own elapsed clock carries the clock the Monotonic family
-/// tracks here; a wait handed a clock of its own carries the one the program named. The two are
-/// `CLOCK_MONOTONIC` alike on Linux, and part on FreeBSD from 15.0.
+/// A wait the kernel measures against its own elapsed clock carries the Monotonic family's
+/// timebase; a wait handed a clock of its own carries the one the program named. The two differ
+/// on FreeBSD from 15.0.
 #[cfg(not(target_os = "macos"))]
 fn shared_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let elapsed = i64::from(common::platform::monotonic_timebase());
@@ -657,8 +610,6 @@ fn shared_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     ]
 }
 
-/// The few of that set macOS has. It has no `clock_nanosleep`, no timed lock, no timed semaphore
-/// and no message queue, and its condition variable reads every deadline on the wall clock.
 #[cfg(target_os = "macos")]
 fn shared_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let elapsed = i64::from(common::platform::monotonic_timebase());
@@ -674,10 +625,9 @@ fn shared_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     ]
 }
 
-/// The ones only Linux has, plus the four this platform reaches under their own names: glibc keeps
-/// `thrd_sleep`, `cnd_timedwait`, `mtx_timedlock` and `recvmmsg` inside libc, over names no loader
-/// can reach, so each arrives at the hook as itself. A futex wait has no name in libc at all and
-/// arrives under a number of its own.
+/// The functions only this platform has. glibc keeps `thrd_sleep`, `cnd_timedwait`,
+/// `mtx_timedlock` and `recvmmsg` inside libc, over names no loader can reach, so each arrives at
+/// the hook as itself. A futex wait has no name in libc and arrives under a number of its own.
 #[cfg(target_os = "linux")]
 fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let monotonic = i64::from(libc::CLOCK_MONOTONIC);
@@ -697,9 +647,8 @@ fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     ]
 }
 
-/// The one only FreeBSD has. Its `thrd_sleep`, `cnd_timedwait`, `mtx_timedlock` and `recvmmsg` are
-/// wrappers over waits already on the shared list, so each arrives at the hook under the name it
-/// delegates to and none of them is here.
+/// FreeBSD's `thrd_sleep`, `cnd_timedwait`, `mtx_timedlock` and `recvmmsg` are wrappers over waits
+/// on the shared list, so each arrives at the hook under the name it delegates to.
 #[cfg(target_os = "freebsd")]
 fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     vec![(
@@ -709,8 +658,7 @@ fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     )]
 }
 
-/// The two only macOS has: the same wait on a set of events, and the wider form beside it. Its
-/// `kevent_qos` names no deadline, so nothing of it ever reaches the hook.
+/// `kevent_qos` names no deadline, so nothing of it reaches the hook.
 #[cfg(target_os = "macos")]
 fn own_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let elapsed = i64::from(common::platform::monotonic_timebase());
@@ -724,8 +672,7 @@ fn wait_funcs() -> Vec<(&'static str, i64, i64)> {
     funcs
 }
 
-/// The ones a run may find missing. Each is named by the key `waits` reports it under, so a run
-/// that skipped one is not held to it.
+/// The functions a run may find missing, each named by the key `waits` reports it under.
 #[cfg(target_os = "linux")]
 fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let monotonic = i64::from(libc::CLOCK_MONOTONIC);
@@ -744,8 +691,6 @@ fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     ]
 }
 
-/// The same here: the asynchronous read a kernel may have turned off, and the timed message queues,
-/// which need the `mqueuefs` module loaded.
 #[cfg(target_os = "freebsd")]
 fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     let realtime = i64::from(libc::CLOCK_REALTIME);
@@ -760,8 +705,6 @@ fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     ]
 }
 
-/// The asynchronous read alone here, which this kernel may refuse on the descriptor the target
-/// opens.
 #[cfg(target_os = "macos")]
 fn optional_wait_funcs() -> Vec<(&'static str, i64, i64)> {
     vec![(
@@ -786,8 +729,7 @@ fn every_wait_reaches_the_hook_as_a_fake_duration_with_its_familys_clock() {
     let seen = calls_seen(&session);
     assert!(!seen.is_empty(), "the hook was never reached");
 
-    // The conversion is the same one for every wait: a fake duration becoming a genuine one, on
-    // the clock of the family the wait follows.
+    // Every wait converts a fake duration to a genuine one, on the clock of the family it follows.
     let optional = optional_wait_funcs();
     let asked = optional
         .iter()
@@ -803,10 +745,9 @@ fn every_wait_reaches_the_hook_as_a_fake_duration_with_its_familys_clock() {
         );
     }
 
-    // And nothing reached it in any other shape, or under any other name. The clock reads beside
-    // the waits are the deadline conversions asking what the clock shows now. `pthread_cond_init`
-    // and `pthread_cond_destroy` read no time, so the ABI gives them no number and they can never
-    // arrive here at all.
+    // Nothing reached it in any other shape or under any other name. The clock reads are the
+    // deadline conversions reading the clock. `pthread_cond_init` and `pthread_cond_destroy` read
+    // no time, so the ABI gives them no number.
     let known: Vec<i64> = (1..=8)
         .chain(wait_funcs().iter().map(|&(_, func, _)| func))
         .chain(optional.iter().map(|&(_, func, _)| func))
@@ -826,9 +767,8 @@ fn every_wait_reaches_the_hook_as_a_fake_duration_with_its_familys_clock() {
 #[test]
 fn a_wait_the_family_table_leaves_alone_blocks_for_what_it_asked() {
     let dir = tempfile::tempdir().unwrap();
-    // Every family twenty times faster, so a wait that followed any of them would be a twentieth
-    // as long. `nanosleep` follows Monotonic, and this checks the other side of the same rule: the
-    // run above with no session at all leaves every wait exactly as the program wrote it.
+    // Every family twenty times faster: `nanosleep` follows Monotonic and blocks a twentieth as
+    // long, and under the null keeper it blocks for what the program wrote.
     let faked = waits(dir.path(), 200, &[("LIBTIMEWARP_RATE", "20")]);
     assert_blocked(&faked, "nanosleep", 10 * MILLI);
 
@@ -891,8 +831,7 @@ fn a_hook_that_answers_a_wait_with_less_than_nothing_ends_the_wait_at_once() {
         .run();
 
     assert_answered_at_once(&report);
-    // And it answers what a wait of nothing answers, where a duration handed on as it came would
-    // have been refused.
+    // And it answers what a wait of nothing answers.
     for key in MONOTONIC_WAITS.iter().chain(REALTIME_WAITS) {
         if report.nanos(&format!("{key}.available")) == 0 {
             continue;
@@ -923,8 +862,7 @@ fn a_condition_variable_among_more_live_ones_than_the_library_keeps_times_out_on
 #[test]
 fn a_condition_variable_given_its_clock_again_and_then_the_default_times_out_on_the_wall_clock() {
     // Most of the table, so the last variables made sit past slots that others gave up when they
-    // went back to the wall clock, ahead of their own on their walks. Where the families run
-    // apart, a wall-clock deadline read on the monotonic clock comes due at once.
+    // went back to the wall clock, ahead of their own on their walks.
     for (_, env) in harness::object_settings() {
         let report = harness::clock_objects("cond_reinit", 3_000, &env);
         let waits = report.nanos("cond_reinit.waits");

@@ -1,25 +1,22 @@
 /* Every way a program can read a file's timestamps and every way it can set them.
 
    argv[1] is a directory to work in, and argv[2] the whole second, in the faked wall clock, that
-   every setter here asks for.
+   every setter asks for.
 
-   The file is written first, so what every reader reports is the modification time of a file
-   written just now. `now.before` and `now.after` bracket those reads on the faked wall clock, so a
-   case can ask whether the timestamps agree with the clock without knowing what the clock was set
-   to. Each reader reports `<key>.atime`, `<key>.mtime` and `<key>.ctime` in nanoseconds. The birth
-   time comes from `statx` where that is the only buffer with room for it, and from every `stat`
-   buffer where the platform keeps one there; `birth.in_stat` says which. `sys_statx` is `statx`
-   asked for by number. The `64` spellings are
-   reported only where the libc has them, and on x86_64 macOS every reader here is compiled to the
-   `$INODE64` spelling of its own name, which fills the buffer this file declares. On glibc the
-   readers are reported a second time under the `__xstat` names, which is how a program built
-   against a glibc older than 2.33 calls every one of them.
+   The file is written first, so every reader reports the modification time of a file written just
+   now. `now.before` and `now.after` bracket those reads on the faked wall clock. Each reader
+   reports `<key>.atime`, `<key>.mtime` and `<key>.ctime` in nanoseconds. The birth time comes from
+   every `stat` buffer where the platform keeps one there, and from `statx` elsewhere;
+   `birth.in_stat` says which. `sys_statx` is `statx` called by number. The `64` spellings are
+   reported only where the libc has them. On x86_64 macOS every reader is compiled to the
+   `$INODE64` spelling of its name. On glibc the readers are reported a second time under the
+   `__xstat` names, which a program built against a glibc older than 2.33 calls.
 
-   Each setter then asks for `argv[2]` plus `FRACTION`, as far as the call can spell it, on both the
-   access and the modification time, and the file is read back with `stat`. `<key>.asked` is the
-   instant the setter named, `<key>.mtime` the round trip through both conversions, and `<key>.rc`
-   what the setter itself answered. `lutimes_link` is `lutimes` on a link to the file, which sets
-   the link itself, read back with `lstat`.
+   Each setter then asks for `argv[2]` plus `FRACTION`, as far as the call can spell it, on both
+   the access and the modification time, and the file is read back with `stat`. `<key>.asked` is
+   the instant the setter named, `<key>.mtime` the round trip through both conversions, and
+   `<key>.rc` the setter's return value. `lutimes_link` is `lutimes` on a link to the file, which
+   sets the link itself, read back with `lstat`.
 
    Then come the two `utimensat` flags that name no instant: `UTIME_OMIT` on the modification time,
    which must leave the round trip where it was, and `UTIME_NOW` on the access time, which must
@@ -51,13 +48,11 @@
 
 #define NS_PER_S 1000000000LL
 
-/* What every setter asks for past the whole second: a nanosecond count no microsecond holds, so a
-   setter that spells microseconds asks for 123456 of them and one that spells nanoseconds for all
-   of it. */
+/* What every setter asks for past the whole second, in nanoseconds. A setter that spells
+   microseconds asks for 123456 of them. */
 #define FRACTION 123456789LL
 
-/* Whether a `stat` buffer here has room for the birth time, which the BSDs' has and Linux's does
-   not: there it takes `statx` to read one. */
+/* Whether `struct stat` here carries the birth time. On Linux only `statx` reads one. */
 #if defined(__FreeBSD__) || defined(__APPLE__)
 #define BIRTH_IN_STAT 1
 #else
@@ -336,9 +331,8 @@ static const struct {
     {"modified", 0, 1000001L},
 };
 
-/* Every setter that takes a fraction, handed one out of its range. Where a platform refuses it
-   the call fails, and how is the platform's own business: a case compares against a run without
-   the library. */
+/* Every setter that takes a fraction, handed one out of its range. A case compares each answer
+   against a run without the library. */
 static void set_out_of_range(void) {
     char key[64];
     size_t i;

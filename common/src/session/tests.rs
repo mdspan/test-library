@@ -14,9 +14,7 @@ fn setup_in(dir: &Path) -> Setup {
     Setup::plain(dir.join("libtimewarp"))
 }
 
-/// The clock a family tracks by default here. FreeBSD picks between two columns of the family
-/// table by the running kernel's version, so a case that names a family's clock asks for it rather
-/// than spelling it.
+/// The clock a family tracks by default here, which on FreeBSD depends on the kernel's version.
 fn timebase_of(family: Family) -> libc::clockid_t {
     platform::default_timebase(family).unwrap_or(clock::REALTIME)
 }
@@ -33,8 +31,7 @@ fn boottime() -> libc::clockid_t {
 const STRANGER: libc::clockid_t = 0x7fff_ffff;
 
 /// Every id the family table leaves alone that this platform can spell. Linux encodes dynamic
-/// clocks and the ids `clock_getcpuclockid` hands out below zero; macOS spells a `clockid_t`
-/// unsigned, so there are no such numbers to ask about there.
+/// clocks and the ids `clock_getcpuclockid` returns below zero; macOS has an unsigned `clockid_t`.
 #[cfg(target_os = "macos")]
 const STRANGERS: &[libc::clockid_t] = &[STRANGER];
 /// The same, with the ids a signed `clockid_t` can carry.
@@ -135,7 +132,6 @@ fn creation_leaves_one_whole_session_file_and_its_lock_and_no_temporary() {
         stem.starts_with(&format!("pid-{}-", std::process::id())),
         "{names:?}"
     );
-    // The lock file sits beside the session file under the same name, and nothing else is left.
     assert_eq!(names, vec![format!("{stem}.lock"), name.into_owned()]);
 }
 
@@ -144,8 +140,7 @@ fn a_lock_file_is_private_to_us() {
     let tmp = tempfile::tempdir().unwrap();
     let session = create(&setup_in(tmp.path())).unwrap();
 
-    // A wider mode would let another user take a shared lock on it and block every writer for
-    // good, and every reader that probes it is its owner by the security checks.
+    // Mode `0600` keeps another user from holding a shared lock on it and blocking every writer.
     let lock = naming::lock_path(session.path());
     let mode = fs::metadata(&lock).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "{}", lock.display());
@@ -203,9 +198,8 @@ fn every_family_starts_on_its_own_default_timebase() {
         assert!(line.load().timebase_anchor > Nanos::ZERO);
     }
     assert_eq!(params.cpu_rate.load(Ordering::Relaxed), Rate::UNITY.0);
-    // Whole seconds, so exact; a container whose host never set the offset reports 0. A kernel
-    // that refuses the clock leaves 0 as well: FreeBSD before 15.0 has none, and 15.0 refuses it
-    // until a time daemon has told the kernel the offset.
+    // Whole seconds, so exact. 0 where the host never set the offset or the read fails: FreeBSD
+    // before 15.0 has no TAI clock, and 15.0 fails the read until a time daemon sets the offset.
     let realtime = platform::genuine_nanos(clock::REALTIME).unwrap();
     let offset = params.tai_offset.load(Ordering::Relaxed);
     assert!((0..=60).contains(&offset), "{offset}");
@@ -427,8 +421,7 @@ fn a_file_from_another_platform_is_refused() {
     let path = session.path().to_path_buf();
     drop(session);
 
-    // The tag another supported OS would have written on this architecture. It says which OS's
-    // clock ids the parameters carry, so the same numbers name different clocks under it.
+    // The tag another supported OS would have written on this architecture.
     let elsewhere = if platform::OS_TAG == 1 { 2 } else { 1 };
     let mut bytes = fs::read(&path).unwrap();
     bytes[12..16].copy_from_slice(&((elsewhere << 16) | platform::ARCH_TAG).to_ne_bytes());
@@ -523,8 +516,7 @@ fn a_planted_fifo_returns_instead_of_blocking_the_attach() {
     // Safety: `c_path` is a live NUL-terminated path in a directory of ours.
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
 
-    // A FIFO with nobody on the other end would block a reader or a writer forever; this call
-    // returns because it does neither, and the type check refuses what it opened.
+    // The open returns, and the type check rejects what it opened.
     let err = attach(&path).unwrap_err();
     assert!(matches!(err, SessionError::NotOurs(_)), "{err:?}");
     assert!(path.exists());
@@ -549,11 +541,8 @@ fn a_file_owned_by_another_user_is_refused_and_left_in_place() {
     assert!(path.exists());
 }
 
-/// Chowns `path` to a uid other than ours and leaves it world-writable, the way an adversary's own
-/// planted file already is: open enough that the owner check, not the mode, is what refuses it.
-/// Needs whatever privilege this process can reach. `None` when it can reach none: a uid mismatch
-/// needs a second uid to create, and proving we catch one takes a privilege the check itself does
-/// not.
+/// Chowns `path` to another uid with `sudo -n` and leaves it world-writable, so that the owner
+/// check alone rejects it. `None` when this process has no such privilege.
 fn chown_to_someone_else(path: &Path) -> Option<u32> {
     let target = u32::from(euid() == 0);
     let sudo = |cmd: &str, arg: &str| {
@@ -819,8 +808,7 @@ fn a_creation_shift_below_zero_is_refused_for_the_nondecreasing_families() {
         setup_of(&mut setup).shift = Nanos(-600 * Nanos::SECOND);
         assert!(setup.plan(&readings).is_ok(), "{family}");
 
-        // And one past the range an instant holds is refused, rather than pinning the family at
-        // the end of that range.
+        // One past the range an instant holds is rejected.
         setup_of(&mut setup).shift = Nanos(i64::MAX);
         assert_eq!(
             setup.plan(&readings).unwrap_err(),
@@ -985,8 +973,7 @@ fn an_amount_of_consumed_cpu_scales_by_the_cpu_rate() {
         assert_eq!(cpu_scaled(header, id, Nanos(250)), Some(Nanos(2_000)));
         assert_eq!(cpu_scaled(header, id, Nanos::ZERO), Some(Nanos::ZERO));
     }
-    // A clock of any other family has no such amount to convert, and neither has one we leave
-    // alone: the reading of those comes from the clock itself.
+    // A clock of any other family, or of none, has no such amount to convert.
     for id in [clock::REALTIME, monotonic(), boottime(), STRANGER] {
         assert_eq!(cpu_scaled(header, id, Nanos(250)), None, "{id}");
     }
@@ -1014,8 +1001,7 @@ fn a_timer_query_converts_the_genuine_remaining_into_the_familys_own_units() {
     let session = create(&setup).unwrap();
     let header = session.header();
 
-    // A tenth of a genuine second left on a ten-times clock is a whole second in the program's own
-    // units, which is what it armed the timer for.
+    // A tenth of a genuine second left on a ten-times clock is a whole fake second.
     let tenth = Nanos(Nanos::SECOND / 10);
     assert_eq!(
         timer_remaining(header, monotonic(), tenth),
@@ -1041,22 +1027,19 @@ fn a_disarmed_timer_has_nothing_left_and_an_armed_one_never_has_nothing() {
     let session = create(&setup).unwrap();
     let header = session.header();
 
-    // Zero is what a disarmed timer reports, on any rate at all, so it converts to itself rather
-    // than to the duration a frozen family owes.
+    // Zero is what a disarmed timer reports, so it converts to itself at any rate.
     for clock in [monotonic(), clock::REALTIME] {
         assert_eq!(
             timer_remaining(header, clock, Nanos::ZERO),
             Some(Nanos::ZERO)
         );
     }
-    // A frozen family's clock never advances, so a timer still armed under it is owed every
-    // nanosecond we can name.
+    // A frozen family's clock never advances, so an armed timer has the longest duration left.
     assert_eq!(
         timer_remaining(header, monotonic(), Nanos(1)),
         Some(Nanos(i64::MAX))
     );
-    // And the slowest rate there is leaves a timer with the nanosecond that says it is armed,
-    // rather than the nothing that would say it is not.
+    // The slowest rate leaves an armed timer one nanosecond, because zero reports a disarmed timer.
     assert_eq!(
         timer_remaining(header, clock::REALTIME, Nanos(1)),
         Some(Nanos(1))
@@ -1071,8 +1054,7 @@ fn a_frozen_family_holds_a_wait_for_good_unless_it_asked_for_nothing() {
     let session = create(&setup).unwrap();
     let header = session.header();
 
-    // A zero timeout, or a deadline already reached, waits for no advance at all, so it blocks for
-    // nothing even on a clock that never advances.
+    // A zero timeout, or a deadline already reached, blocks for zero even on a frozen clock.
     assert_eq!(
         wait_duration(header, monotonic(), Nanos::ZERO),
         Some(Nanos::ZERO)
@@ -1130,8 +1112,7 @@ fn a_timestamp_from_after_the_epoch_never_reads_before_it() {
     let session = create(&setup).unwrap();
     let header = session.header();
 
-    // The wall clock is a second past the epoch, so a file older than that second is older than
-    // the epoch in the clock's own terms. It reads at zero and not below it.
+    // The wall clock is a second past the epoch, so a file older than that second clamps to zero.
     let genuine = platform::genuine_nanos(clock::REALTIME).unwrap();
     for age in [2, 3_600, 86_400] {
         let older = genuine.saturating_sub(Nanos(age * Nanos::SECOND));
@@ -1214,8 +1195,7 @@ fn a_frozen_clock_stores_the_genuine_now() {
     let session = create(&setup).unwrap();
     let header = session.header();
 
-    // A clock that never advances puts every instant the program could name infinitely far away,
-    // so there is no distance to measure and the genuine now is what lands on the file.
+    // A frozen clock has no finite distance to any instant, so the genuine now is stored.
     let genuine = platform::genuine_nanos(clock::REALTIME).unwrap();
     for asked in [Nanos::ZERO, genuine, Nanos(i64::MAX)] {
         let stored = timestamp_stored(header, asked).unwrap();
@@ -1233,8 +1213,7 @@ fn only_the_realtime_family_reaches_a_file_timestamp() {
     let session = create(&setup).unwrap();
     let header = session.header();
 
-    // Every other family is moved and the wall clock is not, so a timestamp is left where the
-    // filesystem wrote it.
+    // Every family but Realtime is moved, so a timestamp stays as the filesystem wrote it.
     let genuine = platform::genuine_nanos(clock::REALTIME).unwrap();
     for asked in [Nanos::ZERO, genuine.saturating_sub(Nanos(Nanos::SECOND))] {
         let shown = timestamp_shown(header, asked).unwrap();
@@ -1290,8 +1269,7 @@ fn the_null_keeper_hands_every_clock_back_to_the_genuine_call() {
     for id in [clock::REALTIME, monotonic(), clock::PROCESS_CPUTIME] {
         assert_eq!(clock_now(header, id), None, "{id}");
     }
-    // No seqlock read and no write section: the words the write flow uses are as the creator left
-    // them.
+    // No seqlock read and no write section: the seqlock words are as the creator left them.
     assert_eq!(header.seqlock.sequence.load(Ordering::Relaxed), 0);
     assert_eq!(header.seqlock.writer_state.load(Ordering::Relaxed), 0);
 }
@@ -1335,8 +1313,7 @@ fn a_genuine_plan_refuses_no_reading() {
     assert_eq!(plan.creation_time, readings(clock::REALTIME).unwrap());
     assert_eq!(plan.tai_offset, PLANNED_TAI_OFFSET);
 
-    // A clock the kernel will not give up lands as zero rather than as a bad value, so a creator
-    // recording a fault still gets its session onto disk.
+    // An unreadable clock is recorded as zero, so a creator recording a fault still gets a session.
     let refused = |_: libc::clockid_t| None;
     assert_eq!(genuine_plan(&refused).creation_time, Nanos::ZERO);
     assert_eq!(genuine_plan(&refused).tai_offset, 0);
@@ -1387,8 +1364,7 @@ fn a_creator_that_fell_back_publishes_a_null_session_carrying_the_fault() {
     // The flags the session owns are still the environment's to say.
     assert_eq!(header.fail_closed, 1);
     assert_eq!(header.emulate_vdso, 0);
-    // And the file is whole, beside its lock file alone, so a child attaches to it as it would to
-    // any other.
+    // The directory holds the session file and its lock file alone, and a child can attach.
     assert_eq!(fs::read_dir(&setup.dir).unwrap().count(), 2);
     assert_eq!(
         attach(session.path()).unwrap().header().fault(),

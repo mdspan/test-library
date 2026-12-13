@@ -31,21 +31,18 @@ pub enum Code {
 
 /// Why a controller call did not do what it was asked.
 ///
-/// The variant is the stable part: the message beside it names the particular value or file and
-/// may be reworded, the code may not.
+/// The variant is stable. The message names the particular value or file and may be reworded.
 #[derive(Debug)]
 pub enum Error {
     /// No session file at that path.
     NoSession,
     /// The file exists and fails the checks a session file must pass.
     BadSessionFile(BadHeader),
-    /// A value out of range: a negative rate, a rate at or above the ceiling or not a number, a
-    /// value outside the range an instant can hold, or an operation the family has no meaning for.
+    /// A value out of range, or an operation the family has no meaning for.
     BadArgument(&'static str),
     /// A refused backwards move on Monotonic or Boottime.
     WouldGoBackwards(Family),
-    /// A change on a null session. Every change goes through a transaction, and the null keeper
-    /// has no parameters to change.
+    /// A change on a null session, which has no parameters to change.
     UnsupportedForKeeper,
     /// The file or its directory is owned by another uid or is the wrong kind of file, or the
     /// directory's permission bits are not `0700`.
@@ -96,10 +93,8 @@ impl From<io::Error> for Error {
 }
 
 impl From<SessionError> for Error {
-    /// The attach failures a target meets, under the names a controller reports them by.
-    ///
-    /// A collision and a bad value belong to creating a session, which a controller never does, so
-    /// both land as [`Error::Io`] rather than as a code of their own.
+    /// Maps a target's attach failures to controller errors. A collision and a bad value arise only
+    /// when creating a session, so both become [`Error::Io`].
     fn from(err: SessionError) -> Self {
         match err {
             SessionError::NoSession => Self::NoSession,

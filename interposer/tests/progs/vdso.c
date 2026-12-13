@@ -1,21 +1,19 @@
-/* Reads the clock the way a runtime that skips libc does: through the object the auxiliary vector
+/* Reads the clock as a runtime that skips libc reads it: through the object the auxiliary vector
    names, found and called by hand.
 
-   The walk below is the one the Go runtime makes, step for step: the program headers for the load
-   segment and the dynamic array, the dynamic array for the symbol table, the strings and the hash
-   table, the version definitions for the version the entries are defined under, and then the hash
-   chain for the name. The hash table is the GNU one where the object has it and the older one
-   where it does not: the kernel links its `x86_64` object with both and its `aarch64` one, from
-   6.11, with whichever its linker defaults to. A symbol found any other way would prove nothing
-   about Go.
+   The lookup follows the Go runtime's: program headers, dynamic array, version definitions, then
+   the hash chain for the name. It uses the GNU hash table where the object has one and the older
+   table elsewhere: the kernel links its `x86_64` object with both and its `aarch64` one, from
+   6.11, with whichever its linker defaults to.
 
-   With no arguments it reports one reading through each entry, and one of each through libc beside
-   it, so a case can compare the two. `vdso.refused` is what the object's `clock_gettime` answers
-   for a clock no kernel knows, and `vdso.refused.errno` what `errno`, zero before the call, holds
-   after it. `vdso.zone` is what its `gettimeofday` answers when it is handed a timezone as well,
-   and `vdso.zone.minuteswest` and `vdso.zone.dsttime` what that timezone then holds. With arguments it is argv[1] a wall-clock value in nanoseconds
-   to stop at and argv[2] the most iterations to spend reaching it, printing both readings each
-   time, so a controller changing the session underneath can be watched from outside. */
+   With no arguments it reports one reading through each entry and one of each through libc.
+   `vdso.refused` is what the object's `clock_gettime` answers for a clock id no kernel defines, and
+   `vdso.refused.errno` what `errno`, zero before the call, holds after it. `vdso.zone` is what its
+   `gettimeofday` answers when it is also handed a timezone, and `vdso.zone.minuteswest` and
+   `vdso.zone.dsttime` what that timezone then holds.
+
+   With arguments, argv[1] is a wall-clock value in nanoseconds to stop at and argv[2] the most
+   iterations to spend reaching it. Each iteration prints both readings. */
 #define _GNU_SOURCE
 #include <elf.h>
 #include <errno.h>
@@ -37,9 +35,8 @@
 #define VDSO_TIME "__vdso_time"
 #define VDSO_CLOCK_GETRES "__vdso_clock_getres"
 #define VDSO_GETCPU "__vdso_getcpu"
-/* A name the kernel's own object carries and ours does not, which is what says which of the two
-   the auxiliary vector points at. Here the kernel defines the whole group twice, versioned and
-   bare, and ours defines the versioned names alone. */
+/* A name the kernel's own object carries and ours lacks. Here the kernel defines the whole group
+   versioned and bare, and ours defines the versioned names alone. */
 #define VDSO_KERNELS_OWN "clock_gettime"
 #elif defined(__aarch64__)
 #define VDSO_VERSION "LINUX_2.6.39"
@@ -48,10 +45,9 @@
 #define VDSO_TIME "__kernel_time"
 #define VDSO_CLOCK_GETRES "__kernel_clock_getres"
 #define VDSO_GETCPU "__kernel_getcpu"
-/* The same, where the kernel defines no bare name to ask for: it hides everything but the four
-   `__kernel_` names, and the signal trampoline among them is the one no synthetic object has a
-   reason to carry. It is `SYM_CODE_START` in the kernel, so it carries no function type, which is
-   why the probe below asks for a name rather than for an entry to call. */
+/* The same, where the kernel defines no bare name: of the four `__kernel_` names it exports, ours
+   omits the signal trampoline. The trampoline is `SYM_CODE_START` in the kernel, so it carries no
+   function type, and the probe below looks it up as a name of any type. */
 #define VDSO_KERNELS_OWN "__kernel_rt_sigreturn"
 #else
 #error "this program supports x86_64 and aarch64"
@@ -166,10 +162,8 @@ static int vdso_version(const struct vdso *v, const char *want) {
     }
 }
 
-/* Where symbol `index` is, when it is `name` under `version` and of the type asked for, and null
-   when it is not. A `version` below zero asks for the name under any version, which is how the
-   aliases are found, and a `callable` of zero takes a name of any type, which is how a name that
-   is there to be found rather than called is. */
+/* The address of symbol `index` when it is `name` under `version` and of the type asked for, or
+   null. A `version` below zero matches any version, and a `callable` of zero matches any type. */
 static void *matched(const struct vdso *v, unsigned index, const char *name, int version,
                      int callable) {
     Elf64_Sym *s = &v->sym[index];

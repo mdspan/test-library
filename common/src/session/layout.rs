@@ -1,9 +1,7 @@
 //! The bytes of the session file, one layout on every platform.
 //!
-//! The header is one *block*, not literally one page: the 4096-byte hook path the layout table
-//! mandates pushes it past a 4 KiB page, so the block is the header rounded up to a page multiple
-//! and the arena, when the session has one, follows it. Every offset below is derived, never
-//! assumed.
+//! The 4096-byte hook path makes the header longer than a 4 KiB page, so the header block is the
+//! header rounded up to a page multiple. The arena, when the session has one, follows it.
 
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
@@ -65,9 +63,8 @@ impl Keeper {
 
 /// What a [`Fault`] says went wrong.
 ///
-/// One code covers everything this library can fail to set up, because the outcome is the same
-/// one: genuine time for the process that hit it, and for the whole session, on the null keeper
-/// with no hook, when that process created it. The log line beside it names the variable.
+/// One code covers every setup failure, because each has the same outcome: genuine time. The log
+/// line beside it names the variable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum FaultCode {
@@ -96,12 +93,11 @@ impl std::fmt::Display for FaultCode {
 
 /// What a process of the session could not set up: a [`FaultCode`] and the pid that hit it.
 ///
-/// A fault in the creator puts the whole session on the null keeper, and one in a process that
-/// joined later sends that process alone to genuine time.
+/// A fault in the creator puts the whole session on the null keeper. A fault in an attacher
+/// sends that process alone to genuine time.
 ///
-/// The pair lives in one 64-bit word, the code in the low half and the pid in the high one, so it
-/// is written in a single store and a crash mid-write leaves a whole value behind. Zero is not a
-/// fault: it is what the slot holds until a process records one.
+/// Encoded as one 64-bit word written in a single store: the code in the low half, the pid in the
+/// high half. Zero means no fault recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fault {
     /// What went wrong.
@@ -192,8 +188,7 @@ impl FamilyLine {
     }
 }
 
-/// One family's parameters off shared memory, whole: the line and the clock it tracks passage
-/// against.
+/// One family's parameters off shared memory, whole: the line and its timebase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FamilyValue {
     /// The line the family projects along.
@@ -202,10 +197,9 @@ pub struct FamilyValue {
     pub timebase: libc::clockid_t,
 }
 
-/// A whole copy of the parameters, off shared memory.
+/// A whole copy of the parameters, off shared memory, as a writer builds at W6.
 ///
-/// This is what a writer builds at W6 and what the reader's validation covers: the words are read
-/// or written one at a time, and the seqlock around them is what makes the copy whole.
+/// The words are read or written one at a time; the seqlock around them makes the copy whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParamsValue {
     /// The Realtime family, the one a wall clock reads.
@@ -249,8 +243,7 @@ pub struct Params {
     pub cpu_rate: AtomicU64,
     /// Whole seconds by which genuine `CLOCK_TAI` leads genuine `CLOCK_REALTIME`, fixed at creation.
     pub tai_offset: AtomicI64,
-    /// A discontinuity counter in the published parameters: bumped by `set_time` and `shift`, left
-    /// alone by a rate change, so a reader can tell a deliberate step from continuous motion.
+    /// A discontinuity counter: bumped by `set_time` and `shift`, left alone by a rate change.
     pub epoch: AtomicU64,
     /// Alignment only; the layout puts nothing here.
     pub padding: u64,
@@ -270,8 +263,7 @@ impl Params {
         }
     }
 
-    /// Writes every word of the copy, one at a time. The release that publishes them is the
-    /// seqlock's, not one of these stores.
+    /// Writes every word of the copy, one at a time. The seqlock's release publishes them.
     pub fn store(&self, value: &ParamsValue) {
         for (slot, family) in [
             (&self.realtime, &value.realtime),
@@ -293,8 +285,7 @@ impl Params {
 /// in bit 0, with the bits between them unused. Zero is no writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WriterState {
-    /// The process inside the section. The lock, not this, decides liveness; the pid is for the
-    /// log line.
+    /// The process inside the section, for the log line. The lock decides liveness.
     pub pid: u32,
     /// Whether the shadow holds a whole copy of the value this write intends to publish.
     pub shadow_complete: bool,
@@ -347,7 +338,7 @@ pub struct SeqBlock {
     pub writer_state: AtomicU64,
 }
 
-/// Everything at the head of a session file, in the order the layout table gives.
+/// Everything at the head of a session file, in file order.
 #[derive(Debug)]
 #[repr(C)]
 pub struct Header {
@@ -411,8 +402,7 @@ pub const fn header_block_size(page_size: usize) -> usize {
     round_up(size_of::<Header>(), page_size)
 }
 
-/// Where the arena sits: directly after the header block. Only meaningful when the session has a
-/// hook.
+/// Where the arena sits when the session has one: directly after the header block.
 #[must_use]
 pub const fn arena_offset(page_size: usize) -> usize {
     header_block_size(page_size)
@@ -488,9 +478,8 @@ impl Header {
 
     /// Records `fault`, and says whether this one took the slot.
     ///
-    /// First fault wins: the slot keeps it for the session's life, and later faults in the same
-    /// session stay in the log. Only a process attaching or creating comes through here; a clock
-    /// read never does, because the read hot path writes no shared memory at all.
+    /// The first fault keeps the slot for the session's life, and later faults stay in the log.
+    /// Only a process creating or attaching calls this; the read path writes no shared memory.
     pub fn record_fault(&self, fault: Fault) -> bool {
         self.fault
             .compare_exchange(0, fault.word(), Ordering::Release, Ordering::Relaxed)

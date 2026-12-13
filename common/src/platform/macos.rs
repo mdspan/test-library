@@ -39,10 +39,8 @@ pub mod clock {
     /// CPU time consumed by the calling thread.
     pub const THREAD_CPUTIME: clockid_t = libc::CLOCK_THREAD_CPUTIME_ID;
 
-    /// Every clock a family holds, by the name a user writes for a timebase.
-    ///
-    /// The `mach_*_time` functions belong to these families too, and are not here: they are clocks
-    /// without a clock id, so there is no id for a user to name one with.
+    /// Every clock a family holds, by the name a user writes for a timebase. The `mach_*_time`
+    /// functions belong to these families too, but have no clock id for a user to name.
     const NAMED: &[(&str, clockid_t)] = &[
         ("CLOCK_REALTIME", REALTIME),
         ("CLOCK_UPTIME_RAW", MONOTONIC),
@@ -54,8 +52,7 @@ pub mod clock {
         ("CLOCK_THREAD_CPUTIME_ID", THREAD_CPUTIME),
     ];
 
-    /// The clocks a user may name as a timebase. One list, because no clock here moves between the
-    /// families with the kernel's version.
+    /// The clocks a user may name as a timebase.
     #[must_use]
     pub const fn named() -> &'static [(&'static str, clockid_t)] {
         NAMED
@@ -73,19 +70,16 @@ pub mod clock {
         }
     }
 
-    /// Whether this clock reads the Realtime line plus the TAI offset.
-    ///
-    /// Never here: macOS has no clock id of its own for TAI, so there is none to carry it.
+    /// Whether this clock reads the Realtime line plus the TAI offset. Never here: macOS has no
+    /// clock id of its own for TAI.
     #[must_use]
     pub const fn is_tai(_clock: clockid_t) -> bool {
         false
     }
 }
 
-/// The first clock in the family's column of the family table.
-///
-/// A family's zero always comes from it, and with no override it is the timebase too. Cpu has
-/// none, because each of its clocks tracks passage through its own reading.
+/// The first clock in the family's column of the family table: the source of the family's zero
+/// and, with no override, its timebase. Cpu has none.
 #[must_use]
 pub const fn default_timebase(family: Family) -> Option<libc::clockid_t> {
     match family {
@@ -96,19 +90,15 @@ pub const fn default_timebase(family: Family) -> Option<libc::clockid_t> {
     }
 }
 
-/// Runs `cold` as it stands.
-///
-/// The Go runtime here reads the clock through libc, and its signal handler takes its goroutine
-/// pointer from thread-local storage rather than from a register `cold` could overwrite.
+/// Runs `cold` as it stands: the Go runtime here reads the clock through libc, and its signal
+/// handler takes its goroutine pointer from thread-local storage.
 #[inline]
 pub fn hold_signals<R>(cold: impl FnOnce() -> R) -> R {
     cold()
 }
 
-/// The id the kernel gives this thread.
-///
-/// What names a thread where thread-local storage cannot: a runtime that makes its own threads
-/// without libc leaves the thread pointer holding something of its own.
+/// A number naming the calling thread among the live threads of this process: its kernel thread
+/// id, read without thread-local storage, or zero when the thread cannot be named.
 #[must_use]
 pub fn thread_id() -> u64 {
     let mut id: u64 = 0;
@@ -202,7 +192,7 @@ pub fn read_past_library() {
     PAST_LIBRARY.store(found, Ordering::Release);
 }
 
-/// Reads a genuine clock. libc's convention.
+/// Reads a genuine clock, libc's convention.
 ///
 /// libSystem's `clock_gettime` reads the four counter clocks through `mach_absolute_time` and its
 /// three neighbours, and the process's CPU time through `getrusage`, each in another library of the
@@ -303,7 +293,7 @@ pub fn genuine_times() -> Option<Times> {
     })
 }
 
-/// Reads the genuine resource usage of `who`. libc's convention.
+/// Reads the genuine resource usage of `who` into `usage`. libc's convention.
 ///
 /// # Safety
 /// `usage` must be valid for writes of a `rusage`.
@@ -315,8 +305,7 @@ pub unsafe fn genuine_getrusage(who: libc::c_int, usage: *mut libc::rusage) -> l
 
 /// Sets the genuine wall clock, libc's convention, for a process this library is not faking.
 ///
-/// A null `tv` leaves the clock where it is and a null `tz` leaves the obsolete timezone alone,
-/// which is what the kernel makes of each, so both pass through as the program wrote them.
+/// A null `tv` or `tz` passes through: the kernel leaves the clock or the timezone unchanged.
 ///
 /// # Safety
 /// `tv` must be null or valid for reads of a `timeval`, and `tz` null or valid for reads of a
@@ -357,9 +346,8 @@ pub unsafe fn genuine_adjtime(
 /// The microseconds the platform's own `adjtime` moves the clock by for `delta`, or `None` when the
 /// delta lies past the range an instant holds.
 ///
-/// `adjtime` is a system call of its own here, taking the `timeval` as it comes, so that range is
-/// the only bound rather than anything libc imposes. Whole seconds carry out of the microseconds
-/// before the seconds are measured.
+/// `adjtime` is a system call here and takes the `timeval` unchanged, so that range is the only
+/// bound. Whole seconds carry out of the microseconds before the seconds are checked.
 #[must_use]
 pub const fn adjtime_micros(delta: &libc::timeval) -> Option<i64> {
     const MICROS_PER_SECOND: i64 = 1_000_000;
@@ -387,11 +375,8 @@ pub const fn settimeofday_takes_one() -> bool {
     false
 }
 
-/// The order a set of the clock is checked in here.
-///
-/// libSystem's `clock_settime` refuses any clock but the wall clock before it makes a call, and the
-/// kernel then asks for privilege before it copies the value in or looks at it. A process without
-/// privilege hears `EPERM` for any set of the wall clock, malformed or not.
+/// The order a set of the clock is checked in here: libSystem's `clock_settime` rejects any clock
+/// but the wall clock before making a call, and the kernel checks privilege before the value.
 pub const SET_ORDER: [super::SetCheck; 4] = [
     super::SetCheck::Clock,
     super::SetCheck::Privilege,
@@ -406,8 +391,7 @@ pub const ADJTIME_NULL_ASKS: bool = false;
 /// The units `clock` answers in: the million `CLOCKS_PER_SEC` names on an XSI system.
 pub const CLOCKS_PER_SEC: i64 = 1_000_000;
 
-/// Whether the kernel would let this process set the clock: an effective uid of 0 here, since
-/// macOS gates the call on the superuser rather than on a capability.
+/// Whether the kernel would let this process set the clock: macOS requires an effective uid of 0.
 #[must_use]
 pub fn may_set_the_clock() -> bool {
     // Safety: `geteuid` reads process state and cannot fail.
@@ -415,9 +399,8 @@ pub fn may_set_the_clock() -> bool {
     euid == 0
 }
 
-/// `fcntl`'s open-file-description lock, waiting for the current holder. The kernel has had these
-/// since 10.11, but an SDK older than macOS 14 hides the definitions, so the numbers are spelled
-/// here rather than taken from bindings that follow a header which may not have them.
+/// `fcntl`'s open-file-description lock, waiting for the current holder. Defined here, because an
+/// SDK older than macOS 14 hides the definitions, though the kernel has had them since 10.11.
 const F_OFD_SETLKW: libc::c_int = 91;
 /// The same without waiting, which is also how a holder gives its lock up.
 const F_OFD_SETLK: libc::c_int = 90;
@@ -460,12 +443,10 @@ pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> li
     unsafe { libc::fcntl(fd, F_OFD_GETLK, request) }
 }
 
-/// What a call into libSystem must not leave behind when the call the program made is a clock
-/// read: a thread cancelled inside it, or an `errno` that read never wrote.
+/// Holds the thread's cancellation off until dropped, and restores `errno` then.
 ///
-/// libSystem's `open`, `fcntl`, `close` and `write` are cancellation points and report a refusal
-/// in `errno`. This holds the thread's cancellation off until it is dropped, and restores
-/// `errno` then.
+/// libSystem's `open`, `fcntl`, `close` and `write` are cancellation points and report a failure
+/// in `errno`, and a clock read is no cancellation point and writes no `errno`.
 struct Quiet {
     /// The cancellation state to go back to, where libSystem took the change.
     cancellation: Option<libc::c_int>,
@@ -509,10 +490,9 @@ const CANCEL_DISABLE: libc::c_int = 0;
 
 /// Opens `path` for a reader, in libc's convention: the descriptor, or -1.
 ///
-/// Through libSystem, since every thread that reads the clock here is one libSystem made: a Go
-/// program on this platform calls it too. With the thread's cancellation held off for the length
-/// of the call and `errno` restored after it, since a clock read is no cancellation point and
-/// writes no `errno`.
+/// Through libSystem, since every thread that reads the clock here is one libSystem made, a Go
+/// program's included. Holds the thread's cancellation off for the call and restores `errno`
+/// after it, since a clock read is no cancellation point and writes no `errno`.
 ///
 /// # Safety
 /// `path` must be NUL-terminated.
@@ -550,9 +530,8 @@ pub fn status_quietly(fd: libc::c_int) -> io::Result<libc::stat> {
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 /// As quietly as [`open_quietly`] opens, since a log line can be written in the middle of a read.
 ///
-/// With `SIGPIPE` and `SIGXFSZ` ignored across the call as well, in a process that has only ever
-/// had one thread, so that a line for a pipe whose reader has gone, or for a file already at the
-/// process's file-size limit, does not end the program.
+/// Ignores `SIGPIPE` and `SIGXFSZ` across the call, in a process that has only ever had one
+/// thread, so that a line the library writes does not end the program.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     let _quiet = Quiet::enter();
     let _pipe = Ignored::enter(libc::SIGPIPE);
@@ -571,10 +550,9 @@ pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
 /// for one to a file already at the process's file-size limit, and the default action of either
 /// ends the process.
 ///
-/// The kernel raises both for the process, where any thread that lets the signal through takes it,
-/// so it is the process that ignores it here. Every thread sees that change, which is why this does
-/// nothing in a process that has had a second thread. It does nothing either while the signal waits
-/// to be delivered: that one is the program's own, and ignoring the signal discards it.
+/// The kernel raises both for the process, so the process ignores the signal, which every thread
+/// sees: this does nothing in a process that has had a second thread. It also does nothing while
+/// the signal is pending, because ignoring a pending signal discards it.
 struct Ignored {
     /// The signal, and what the program had it do, where this changed it.
     before: Option<(libc::c_int, libc::sigaction)>,

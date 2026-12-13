@@ -6,14 +6,14 @@
 //! |---|---|
 //! | `OS_TAG` | The value the session header's platform field carries for this OS. |
 //! | `clock` | The clock ids of the families, the names a user writes for them, which family each id belongs to, and which id carries the TAI offset. |
-//! | `default_timebase` | The first clock in a family's column of the family table. FreeBSD answers from the running kernel, because the names crossed over at 15.0. |
+//! | `default_timebase` | The first clock in a family's column of the family table. |
 //! | `genuine_clock_gettime` | Reads a genuine clock into the caller's `timespec`, libc's convention. Async-signal-safe, and never routed through a symbol we interpose. |
-//! | `prime_genuine` | Settles, from the constructor, how `genuine_clock_gettime` reads: the kernel's vDSO on Linux, libc on FreeBSD. On both it also has libc read its own clock once, which ties a libc that finds the kernel's clock data at its first read to that data. Nothing on macOS, where dyld settles it at load. |
-//! | `read_past_library` | Called by a program that is not the library, such as the tool, before it reads a clock: has `genuine_clock_gettime` reach past a library of ours loaded into that program. Only macOS has anything to do, where dyld points the program's own imports at the library's replacements; elsewhere its genuine clock already reaches no name the library interposes. |
+//! | `prime_genuine` | Settles, from the constructor, how `genuine_clock_gettime` reads. |
+//! | `read_past_library` | Called by a program that is not the library, such as the tool, before it reads a clock: has `genuine_clock_gettime` reach past a library of ours loaded into that program. |
 //! | `genuine_times` | Reads the genuine CPU times and elapsed ticks `times` reports, as [`Times`](crate::time::ticks::Times) counts 64 bits wide, or `None` with `errno` set. Never routed through a symbol we interpose. |
 //! | `genuine_getrusage` | Reads the genuine `rusage` of a target, libc's convention. Never routed through a symbol we interpose. |
 //! | `genuine_settimeofday`, `genuine_clock_settime`, `genuine_adjtime` | Set the genuine clock, libc's convention, for a process this library is not faking. |
-//! | `may_set_the_clock` | Whether the kernel would let this process set the clock genuinely: asked of the kernel with a call it refuses for privilege first and sets nothing with on Linux and FreeBSD, effective uid 0 on macOS. Leaves `errno` alone. |
+//! | `may_set_the_clock` | Whether the kernel would let this process set the clock genuinely. Leaves `errno` alone. |
 //! | `SET_ORDER` | The order the kernel makes the four checks of a set of the clock in. |
 //! | `ADJTIME_NULL_ASKS` | Whether `adjtime` with no delta is a question that needs no privilege. |
 //! | `adjtime_micros` | The microseconds the platform's own `adjtime` moves the clock by for a delta, or none when it refuses the delta before asking the kernel. |
@@ -28,22 +28,19 @@
 //! | `take_write_lock` | Takes the write lock on a descriptor, blocking. libc's convention. |
 //! | `drop_write_lock` | Gives up the write lock the description behind a descriptor owns, whichever descriptors still name that description. libc's convention. |
 //! | `probe_write_lock` | Asks the kernel whether the write lock is held, taking nothing, as quietly as the next row's calls. |
-//! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. None is a cancellation point and none writes `errno`, which keeps a clock read free of both. On Linux and FreeBSD the system calls themselves, which on Linux also touch no thread-local storage, since a reader there can be a Go thread inside a synthetic vDSO entry. On macOS libSystem's, with the thread's cancellation held off and `errno` put back. |
-//! | `write_quietly` | Also keeps the `SIGPIPE` of a line written to a pipe whose reader has gone from the program: taken back from the writing thread on Linux and FreeBSD, where the kernel raises it for that thread, and ignored for the length of the write on macOS, in a process that has only ever had one thread. |
-//! | `status_quietly` | What `fstat(2)` says of a descriptor, for a look at a file of the library's own, which is no read of a file's dates by the program. `fstat` by name is the interposer's own export on Linux and FreeBSD, so this is the system call there, and libSystem's function on macOS, where the library's own imports are the genuine ones. |
+//! | `open_quietly`, `close_quietly`, `write_quietly`, `process_id` | What a read calls when it falls back past a stuck writer or logs. None is a cancellation point and none writes `errno`. |
+//! | `write_quietly` | Also keeps the `SIGPIPE` of a line written to a pipe whose reader has gone from the program. |
+//! | `status_quietly` | What `fstat(2)` says of a descriptor, for a look at a file of the library's own, which is no read of a file's dates by the program. |
 //! | `random_bytes` | Fills a buffer with randomness, for the session name. |
 //!
-//! [`genuine_symbol`] is the way back to a genuine function on Linux and FreeBSD, where the
-//! loader answers it the same way. macOS reaches the functions in the table above through this
-//! library's own imports of their names instead, which dyld binds past the interpose table.
+//! [`genuine_symbol`] is the way back to a genuine function on Linux and FreeBSD. macOS reaches
+//! the functions in the table through this library's own imports of their names, which dyld
+//! binds past the interpose table.
 //!
-//! An arm may hold more than the table: Linux also supplies `genuine_syscall`, because `syscall()`
-//! is one of the calls we take over there, and only that arm's interposed functions name it,
-//! `kernel_clock_gettime` with `kernel_gettimeofday`, which answer in the convention a vDSO entry
-//! owes its caller in place of libc's, `read_quietly`, which reads the kernel's description of a
-//! timerfd beside `open_quietly` and `close_quietly`, and `AT_SYSINFO_EHDR`, the entry naming the
-//! vDSO. FreeBSD supplies `AT_TIMEKEEP`, the entry naming the timekeep page, which the Go fallback
-//! interposition withholds and no other platform has.
+//! An arm may hold more than the table. Linux adds `genuine_syscall`, `kernel_clock_gettime` and
+//! `kernel_gettimeofday`, which return in the convention of a vDSO entry, `read_quietly`, and
+//! `AT_SYSINFO_EHDR`, the entry naming the vDSO. FreeBSD adds `AT_TIMEKEEP`, the entry naming the
+//! timekeep page.
 
 use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
@@ -84,9 +81,8 @@ pub const PLATFORM_TAG: u32 = (OS_TAG << 16) | ARCH_TAG;
 /// Converts a clock id between the platform's own `clockid_t` and the signed 32-bit word the
 /// session header and the hook ABI spell one with.
 ///
-/// `clockid_t` is signed on Linux and FreeBSD and unsigned on macOS, so both directions go through
-/// `TryFrom`. Every id converted comes from a platform table or from the program's own call, which
-/// makes the fallback unreachable.
+/// `clockid_t` is unsigned on macOS, so both directions go through `TryFrom`. The fallback is
+/// unreachable: every id converted comes from a platform table or from the program's own call.
 pub fn clock_id<U, T: TryFrom<U> + Default>(value: U) -> T {
     T::try_from(value).unwrap_or_default()
 }
@@ -100,11 +96,8 @@ pub fn clock_named(name: &str) -> Option<libc::clockid_t> {
         .map(|&(_, id)| id)
 }
 
-/// The clock the Monotonic family tracks here.
-///
-/// Asked rather than spelled, because FreeBSD picks between two columns of the family table by the
-/// running kernel's version, and the name `CLOCK_MONOTONIC` crossed from one to the other at 15.0.
-/// Cpu is the one family with no timebase, and this is not it.
+/// The clock the Monotonic family tracks here. A function, because FreeBSD selects the clock by
+/// the running kernel's version. The fallback is unreachable: only Cpu has no timebase.
 #[must_use]
 pub fn monotonic_timebase() -> libc::clockid_t {
     default_timebase(Family::Monotonic).unwrap_or(clock::REALTIME)
@@ -112,9 +105,8 @@ pub fn monotonic_timebase() -> libc::clockid_t {
 
 /// Whether this process's file-size limit lets it write a file of `len` bytes.
 ///
-/// A write that would carry a file past the limit raises `SIGXFSZ`, so a file the library writes
-/// for itself is held to it before the first byte. A limit the kernel will not report counts as
-/// none.
+/// Checked before the library writes a file of its own, because a write past the limit raises
+/// `SIGXFSZ`. A limit the kernel does not report counts as no limit.
 #[must_use]
 pub fn file_size_allowed(len: usize) -> bool {
     let mut limit = libc::rlimit {
@@ -130,10 +122,8 @@ pub fn file_size_allowed(len: usize) -> bool {
     libc::rlim_t::try_from(len).is_ok_and(|len| len <= limit.rlim_cur)
 }
 
-/// Whether `family` may track passage against `clock`.
-///
-/// Any clock of the Monotonic or Boottime family serves every family. `CLOCK_REALTIME` serves the
-/// Realtime family alone: a step in it reaching a monotonic family would break its monotonicity.
+/// Whether `family` may track passage against `clock`. `CLOCK_REALTIME` serves the Realtime family
+/// alone: a step in it reaching a monotonic family would break its monotonicity.
 #[must_use]
 pub fn timebase_allowed(family: Family, clock: libc::clockid_t) -> bool {
     match clock::family_of(clock) {
@@ -145,18 +135,15 @@ pub fn timebase_allowed(family: Family, clock: libc::clockid_t) -> bool {
 
 /// Whether the kernel would let `clock_settime` name this clock of the family table at all.
 ///
-/// The wall clock alone, on all three platforms: every other clock a family holds is one the
-/// kernel derives rather than keeps, so naming it is `EINVAL` however privileged the caller is. A
-/// clock no family holds is never asked about, because a set of it goes to the genuine function.
+/// The wall clock alone: a set of any other clock a family holds fails with `EINVAL` whatever the
+/// caller's privilege. A set of a clock no family holds goes to the genuine function.
 #[must_use]
 pub const fn settable(clock: libc::clockid_t) -> bool {
     clock == clock::REALTIME
 }
 
-/// One of the things a kernel checks a set of the clock for.
-///
-/// All three check the same four, each in an order of its own, [`SET_ORDER`], and a call that
-/// fails more than one is refused for whichever comes first.
+/// One of the things a kernel checks a set of the clock for. A call that fails more than one
+/// check gets the error of the first in [`SET_ORDER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetCheck {
     /// The clock is one that can be set at all, `EINVAL` when it is not: [`settable`].
@@ -169,17 +156,15 @@ pub enum SetCheck {
     Value,
 }
 
-/// The loader's name for "the definition after the one asking": all ones on Linux, macOS, and
-/// FreeBSD alike. The libc crate spells it for the BSDs and not for Linux, so it is spelled here
-/// once for all three.
+/// The loader's name for "the definition after the one asking": all ones on all three platforms.
+/// The libc crate defines it for the BSDs only.
 pub(crate) const RTLD_NEXT: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
 /// The definition of `name` past ours: the one the loader would have bound the program to had we
 /// never been loaded.
 ///
-/// The waits need it: most of them are libc's own constructions over futexes, which leave no
-/// system call to make in their place, so the genuine function comes from the loader. The answer
-/// never moves, so a caller looks it up once and remembers it.
+/// Used by the waits, most of which are libc's own constructions over futexes, with no system
+/// call to make in their place. The result never changes, so a caller looks it up once.
 ///
 /// # Safety
 /// `name` must be NUL-terminated.
@@ -189,8 +174,7 @@ pub unsafe fn genuine_symbol(name: &[u8]) -> Option<NonNull<c_void>> {
     // rather than a pointer it reads.
     let found = unsafe { libc::dlsym(RTLD_NEXT, name.as_ptr().cast::<c_char>()) };
     if found.is_null() {
-        // `dlerror` reports and clears, so leaving ours set would hand the program our message the
-        // next time it asked about a failure of its own.
+        // `dlerror` reports and clears, so the program's next one is its own.
         // Safety: `dlerror` takes nothing and reports on the calling thread alone.
         let _reported = unsafe { libc::dlerror() };
         return None;
@@ -227,8 +211,7 @@ mod tests {
 
     use super::*;
 
-    /// The three clocks a family's line starts on, which is what a portable case can name. Only
-    /// Cpu has none, and the case below is what holds that to be so.
+    /// The three clocks a family's line starts on, which is what a portable case can name.
     fn family_clocks() -> [libc::clockid_t; 3] {
         [Family::Realtime, Family::Monotonic, Family::Boottime]
             .map(|family| default_timebase(family).unwrap_or(clock::REALTIME))
@@ -236,10 +219,9 @@ mod tests {
 
     /// The Boottime clock that reads the Monotonic timebase's counter plus the time suspended.
     ///
-    /// The Boottime timebase itself, except on macOS: libSystem computes `CLOCK_MONOTONIC` there as
-    /// the wall clock less `kern.boottime`, which the kernel records as the wall-clock time it first
-    /// set the calendar at, after the counter started. That clock has a later zero than the counter
-    /// and follows every slew of the wall clock, so `CLOCK_MONOTONIC_RAW` is the one that counts on.
+    /// `CLOCK_MONOTONIC_RAW` on macOS: libSystem computes `CLOCK_MONOTONIC` as the wall clock less
+    /// `kern.boottime`, so that clock has a later zero than the counter and follows every slew of
+    /// the wall clock.
     #[cfg(target_os = "macos")]
     const fn counting_on(_boottime: libc::clockid_t) -> libc::clockid_t {
         clock::BOOTTIME_RAW
@@ -350,9 +332,8 @@ mod tests {
 
     #[test]
     fn every_named_clock_belongs_to_a_family_and_reads() {
-        // Linux's two alarm clocks need CAP_WAKE_ALARM; without it the kernel refuses the id
-        // outright. FreeBSD refuses CLOCK_TAI until a time daemon has told the kernel the TAI
-        // offset. So a reading is only demanded of the clocks the kernel always answers.
+        // The kernel may fail a read of these: Linux's two alarm clocks without CAP_WAKE_ALARM,
+        // and FreeBSD's CLOCK_TAI until a time daemon has set the TAI offset.
         #[cfg(target_os = "linux")]
         let may_refuse = [clock::REALTIME_ALARM, clock::BOOTTIME_ALARM];
         #[cfg(target_os = "freebsd")]
@@ -404,7 +385,6 @@ mod tests {
         assert_eq!(default_timebase(Family::Cpu), None);
     }
 
-    /// This thread's `errno`, as libc keeps it.
     fn errno() -> Option<i32> {
         io::Error::last_os_error().raw_os_error()
     }
@@ -538,11 +518,9 @@ mod tests {
         }
     }
 
-    // In a child, which has one thread and may set what the signal does without another case's
-    // thread dying of it. On Linux and FreeBSD the kernel raises the signal for the thread that
-    // wrote. On macOS it raises it for the process, and the library ignores it only in a process
-    // that never had a second thread, which rules out every child of this executable: what a line
-    // does there is seen in the interposer's suite, from a program with one thread.
+    // Runs in a child, which has one thread and can change the signal's action without affecting
+    // another case's thread. Excluded on macOS, where the library ignores the signal only in a
+    // process that never had a second thread: the interposer's suite covers that case.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_line_for_a_pipe_nobody_reads_leaves_the_program_no_signal() {
@@ -555,9 +533,8 @@ mod tests {
         close_quietly(write_end);
     }
 
-    // The same for a file the process may not make any longer. Linux raises `SIGXFSZ` for the
-    // thread that wrote, and FreeBSD for the process, which with one thread holding it back keeps
-    // it waiting all the same.
+    // As the case above, for a file at the size limit. Linux raises `SIGXFSZ` for the writing
+    // thread and FreeBSD for the process, where the child's one thread holds it back.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_line_for_a_file_at_the_size_limit_leaves_the_program_no_signal() {

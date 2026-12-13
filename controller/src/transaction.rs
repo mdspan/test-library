@@ -11,17 +11,14 @@ use common::time::{Family, Nanos, Rate};
 use crate::Error;
 use crate::error::CPU_HAS_ONE_SETTING;
 
-/// What a move out of the range an instant can hold is refused with. Instants are signed 64-bit
-/// nanoseconds, so the range spans about 1678 to 2262.
+/// Message for a move out of range: instants are signed 64-bit nanoseconds, about 1678 to 2262.
 const OUT_OF_RANGE: &str = "the move would leave the range an instant can hold";
 
 /// What a rate the fixed point cannot carry is refused with.
 const BAD_RATE: &str = "a rate must be a number at or above zero and below the ceiling, 2^32";
 
-/// Which of the three lines in a copy of the parameters an operation lands on.
-///
-/// Cpu carries no line, and is refused where an operation is staged, so every staged operation
-/// names one of these.
+/// Which of the three lines in a copy of the parameters an operation lands on. Cpu carries no
+/// line and is rejected at staging.
 #[derive(Debug, Clone, Copy)]
 enum Slot {
     Realtime,
@@ -96,10 +93,9 @@ impl Operation {
     /// **W6** for one operation: the family re-anchored at the **W5** instant, showing what this
     /// operation asked for.
     ///
-    /// `params` is the working copy the operations before this one already landed on, so applying
-    /// the staged operations in order is applying each to what the one before it left. `before` is
-    /// the copy readers have been reading, which a move backwards is measured against: no
-    /// operation of the transaction has been shown to anybody before the commit publishes them all.
+    /// `params` is the working copy the operations before this one landed on. `before` is the copy
+    /// readers have been reading, which a move backwards is measured against: the commit publishes
+    /// all operations at once, so readers have seen none of them.
     fn apply(
         self,
         before: &ParamsValue,
@@ -119,9 +115,8 @@ impl Operation {
 
         let requested = match self {
             Self::Shift { by, .. } => {
-                // Saturating for the comparison and checked for the value: a backwards move is
-                // named as backwards whatever its magnitude, and a forward one that would leave
-                // the range an instant holds is refused rather than wrapped.
+                // Saturating for the comparison, so a backwards move of any magnitude is reported
+                // as backwards. Checked for the value, so a move out of an instant's range fails.
                 refuse_backwards(slot, shown, so_far.saturating_add(by))?;
                 Nanos(
                     so_far
@@ -139,26 +134,22 @@ impl Operation {
                 so_far
             }
         };
-        // Both anchors move together, so the old and new lines agree at the anchor and the time
-        // readers observe is continuous across everything but the step the user asked for.
+        // Both anchors move together, so readers observe continuous time except for a requested
+        // step.
         line.line.fake_anchor = requested;
         line.line.timebase_anchor = now;
 
         if self.is_a_step() {
-            // A move of the value is the user's own discontinuity, marked in the published epoch; a
-            // change of speed leaves the line where it is.
+            // A move of the value is a discontinuity the user asked for, marked in the epoch.
             params.epoch = params.epoch.wrapping_add(1);
         }
         Ok(())
     }
 }
 
-/// Monotonic and Boottime refuse a value below `shown`, what the family shows at the anchor under
-/// the parameters readers have been reading.
-///
-/// The comparison sits here, inside the section, rather than before it: the anchor is the one
-/// value that bounds everything readers have already received, and a value compared before the
-/// section was already stale when the comparison finished.
+/// Rejects, for Monotonic and Boottime, a value below `shown`: what the family shows at the anchor
+/// under the parameters readers have been reading. Runs inside the write section, where `shown`
+/// bounds everything readers have received.
 fn refuse_backwards(slot: Slot, shown: Nanos, requested: Nanos) -> Result<(), Refused> {
     let family = slot.family();
     if family.is_nondecreasing() && requested < shown {
@@ -167,10 +158,11 @@ fn refuse_backwards(slot: Slot, shown: Nanos, requested: Nanos) -> Result<(), Re
     Ok(())
 }
 
-/// Why a commit was refused, in a form that allocates nothing, since nothing may be allocated or
-/// freed while the write section is open: a thread of this process interrupted inside the
-/// allocator, whose signal handler reads the clock, waits for the section to close, and would
-/// still be holding the allocator's lock. The [`Error`] that names it is built after the section.
+/// Why a commit was rejected, in a form that allocates nothing.
+///
+/// Nothing may be allocated or freed while the write section is open: a thread of this process
+/// interrupted inside the allocator, whose signal handler reads the clock, waits for the section
+/// to close while holding the allocator's lock. The [`Error`] is built after the section.
 #[derive(Debug)]
 enum Refused {
     /// A move the family's range has no room for.
@@ -179,8 +171,7 @@ enum Refused {
     Backwards(Family),
     /// The family's timebase would not read at the anchor.
     Unread,
-    /// The write lock stayed with the process this one was forked from, which is known before the
-    /// section opens.
+    /// The write lock stayed with the fork parent, which is detected before the section opens.
     Io(io::Error),
 }
 
@@ -205,9 +196,9 @@ impl From<Refused> for Error {
 
 /// A change in flight: the write lock is held and nothing is written until [`Transaction::commit`].
 ///
-/// The sequence counter stays even from `begin` to `commit`, so every reader in the session keeps
-/// reading the old parameters and only other writers wait. A controller that dies in between
-/// releases the lock through the kernel and leaves nothing behind, because **W2** never ran.
+/// The sequence counter stays even from `begin` to `commit`, so readers keep reading the old
+/// parameters and only other writers wait. A controller that dies in between leaves the session
+/// unchanged, because **W2** never ran, and the kernel releases its lock.
 #[derive(Debug)]
 pub struct Transaction<'a> {
     header: &'a Header,
@@ -219,17 +210,13 @@ impl<'a> Transaction<'a> {
     /// **W1** over a session the caller already holds mapped: takes the write lock, and closes
     /// the section of a writer that died inside one.
     ///
-    /// The sequence counter is even from then on, so every reader in the session keeps reading the old
-    /// parameters until the commit and only other writers wait. The wait has no bound: a held lock
-    /// means a live writer that will finish.
-    ///
-    /// [`Controller::begin`](crate::Controller::begin) is this over the session a controller
-    /// attached. A target that sets the time is a writer for that one call and comes through here
-    /// with the mapping its own constructor made, so a setter opens no second view of the session.
+    /// [`Controller::begin`](crate::Controller::begin) calls this with the session it attached. A
+    /// target that sets the time calls it with the mapping its own constructor made. The wait for
+    /// the lock has no bound: a held lock means a live writer.
     ///
     /// # Errors
-    /// [`Error::UnsupportedForKeeper`] on a null session, which has no parameters to change, and
-    /// [`Error::Io`] when the lock file cannot be opened, is not ours, or cannot be locked.
+    /// [`Error::UnsupportedForKeeper`] on a null session, and [`Error::Io`] when the lock file
+    /// cannot be opened, is not ours, or cannot be locked.
     pub fn begin(header: &'a Header, lock_path: &Path) -> Result<Self, Error> {
         if Keeper::from_tag(header.keeper) != Some(Keeper::Affine) {
             return Err(Error::UnsupportedForKeeper);
@@ -248,8 +235,7 @@ impl<'a> Transaction<'a> {
 
     /// Stages a move of `family` by a duration. A change lands on every clock of the family.
     ///
-    /// Nothing is written to the session, and a refusal here leaves the transaction as it was, so
-    /// the caller may stage something else or abort.
+    /// Writes nothing to the session. An error here leaves the transaction unchanged.
     ///
     /// # Errors
     /// [`Error::BadArgument`] for Cpu, which has one setting and no single value it shows now.
@@ -275,9 +261,8 @@ impl<'a> Transaction<'a> {
     /// Stages how fast `family` runs: fake nanoseconds per nanosecond of its timebase. A rate of
     /// zero freezes the family.
     ///
-    /// A rate crosses this edge as a `double` and converts to the library's 32.32 fixed point
-    /// here, the same conversion a rate the configuration names goes through when a session is
-    /// created.
+    /// The `double` converts to the library's 32.32 fixed point here, by the conversion a rate in
+    /// the configuration goes through when a session is created.
     ///
     /// # Errors
     /// [`Error::BadArgument`] for a negative rate, a rate at or above the ceiling, a rate that is
@@ -293,14 +278,12 @@ impl<'a> Transaction<'a> {
     /// **W2** through **W12**: the staged operations applied in order against one anchor, and
     /// published once.
     ///
-    /// The whole transaction is one write section, so a reader sees all of it or none of it, and
-    /// three families change together against timebases sampled inside that one section.
+    /// The whole transaction is one write section, so a reader sees all of it or none of it.
     ///
     /// # Errors
-    /// Whatever the first refused operation refused with. A refusal aborts the whole transaction
-    /// with nothing written: **W6** through **W9** never ran and the shadow-complete flag is still
-    /// clear, so the section closes looking to a reader exactly like a writer that died between
-    /// **W3** and **W7**.
+    /// The error of the first rejected operation, which aborts the whole transaction with nothing
+    /// written: **W6** through **W9** never ran and the shadow-complete flag is still clear, so the
+    /// section closes in the state a writer that died between **W3** and **W7** leaves.
     pub fn commit(self) -> Result<(), Error> {
         self.commit_or_else(|refusal| refusal)
     }
@@ -316,8 +299,7 @@ impl<'a> Transaction<'a> {
             lock,
             staged,
         } = self;
-        // The operations are borrowed, so the list holding them is freed after the section rather
-        // than inside it.
+        // The operations are borrowed, so the list holding them is freed after the section.
         let published = lock.publish::<Refused>(header, |anchor, live| {
             let mut next = live;
             for &operation in &staged {

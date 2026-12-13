@@ -1,8 +1,4 @@
-//! The table under every interleaving `loom` drives: two inserts claiming slots on one walk, a
-//! lookup racing an insert, a lookup the program has ordered after one, a forget racing an insert
-//! from the same home, two keeps of one key, alone and racing a forget of it, a keep racing a
-//! forget of its key, keeps of two keys from one home, a keep whose slot is freed and taken by
-//! another key under it, and two inserts racing for the last free slot.
+//! The table under every interleaving `loom` drives.
 //!
 //! The source is the process's own table, mounted a second time over loom's atomics, in a table of
 //! a slot or two so that every walk crosses another.

@@ -1,23 +1,17 @@
-/* The Mach clocks, each beside the `clock_gettime` id that reads the same counter.
+/* The Mach clocks, each beside the `clock_gettime` id that reads the same counter. macOS only.
 
-   macOS only: nothing here exists on the other two platforms, and the suite case that runs this is
-   named against this one.
-
-   Preloaded rather than linked, which is how a program meets the library on this platform, so the
-   genuine-clock symbol is asked of the loader at run time rather than named at link time. A run
-   without the library finds none and says so.
+   Preloaded, so the genuine-clock symbol is looked up with `dlsym` at run time. A run without the
+   library reports `genuine.available=0`.
 
    Every reading is printed in nanoseconds. The ticks of the four `mach_*_time` counters are
-   converted here with `mach_timebase_info`, exactly as a program of the user's would convert them,
-   so a case comparing one against its `clock_gettime` counterpart is comparing our round trip
-   through the timebase against the program's own.
+   converted here with `mach_timebase_info`, as a program would convert them, so a case compares
+   the library's round trip through the timebase against the program's own.
 
-   Each line goes straight to the descriptor. libSystem's own calls reach the library's rows as the
-   program's do, and a buffered stream stats its descriptor before its first write, which the hook
-   case would count as a call of this target's.
+   Lines are written straight to the descriptor: a buffered stream stats its descriptor before
+   its first write, which the hook case would count as a call of this target's.
 
-   argv[1], when given, is the fake duration in milliseconds that `mach_wait_until` is asked to
-   sleep; without it that wait is skipped. */
+   argv[1], when given, is the fake duration in milliseconds that `mach_wait_until` sleeps;
+   without it that wait is skipped. */
 #include <dlfcn.h>
 #include <mach/clock.h>
 #include <mach/clock_types.h>
@@ -99,9 +93,8 @@ static long long port_time(mach_port_t port) {
     return (long long)mts.tv_sec * NS_PER_S + (long long)mts.tv_nsec;
 }
 
-/* One round of every reading, under `tag`. The Mach call comes first in each pair and the
-   `clock_gettime` id second, so a pair that disagrees disagrees by more than the gap between two
-   calls. */
+/* One round of every reading, under `tag`. Each pair reads the Mach call first and the
+   `clock_gettime` id second, so a real difference in a pair exceeds the gap between two calls. */
 static void round_of(const char *tag) {
     char key[64];
 
@@ -111,10 +104,9 @@ static void round_of(const char *tag) {
         say(key, (value));                                                                         \
     } while (0)
 
-    /* The genuine side of the three families first, so that the window between a reading and the
-       genuine one it is measured against is as narrow as the two calls are apart. Boottime's zero
-       comes from `CLOCK_MONOTONIC`, the wall clock less the boot time, which is not the counter
-       `CLOCK_MONOTONIC_RAW` reads and can sit a fraction of a second from it, so both are here. */
+    /* Genuine readings first, close to the readings measured against them. Boottime's zero comes
+       from `CLOCK_MONOTONIC`, the wall clock less the boot time, which can sit a fraction of a
+       second from the counter `CLOCK_MONOTONIC_RAW` reads, so both are here. */
     SAY("uptime_raw.genuine", genuine(CLOCK_UPTIME_RAW));
     SAY("monotonic_raw.genuine", genuine(CLOCK_MONOTONIC_RAW));
     SAY("monotonic.genuine", genuine(CLOCK_MONOTONIC));
@@ -143,9 +135,8 @@ static void round_of(const char *tag) {
 #undef SAY
 }
 
-/* Spends `ns` of genuine time, so a round has something to advance over that no rate of the
-   session's changes the length of. A run with no library to ask has no genuine clock either, and
-   sleeps instead. */
+/* Spends `ns` of genuine time, which no rate of the session changes. A run without the library has
+   no genuine clock and sleeps. */
 static void burn(long long ns) {
     long long start;
     volatile unsigned long sink = 0;
@@ -192,8 +183,8 @@ int main(int argc, char **argv) {
     say("system.rc", host_get_clock_service(mach_host_self(), SYSTEM_CLOCK, &system_port));
 
     round_of("a");
-    /* Genuine time passing between the two rounds, rather than a sleep: a sleep would be converted
-       like any other, and a frozen family owes one the longest duration there is. */
+    /* Burns genuine time between the two rounds: a sleep is converted, and a frozen family converts
+       one to the longest duration there is. */
     burn(50000000);
     round_of("b");
 

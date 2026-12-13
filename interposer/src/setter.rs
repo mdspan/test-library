@@ -1,21 +1,17 @@
 //! Setting the time from inside a target.
 //!
-//! A program that sets the clock becomes a writer for that one call: it runs a one-operation
-//! transaction on the Realtime family, the way a controller would, with every maskable signal
-//! blocked across the write section. The call succeeds only where the kernel would have let this
-//! process set the clock genuinely, so a program that probes for privilege sees exactly what it
-//! would have seen without us.
+//! A program that sets the clock is a writer for that one call: it runs a one-operation
+//! transaction on the Realtime family, with every maskable signal blocked across the write
+//! section. The call succeeds only where the kernel would have let this process set the clock.
 //!
-//! Setters are the one group that never falls through to the genuine function. Once there is a
-//! session, the hook answers the call or declines it, and a declined setter goes to the keeper:
-//! the affine keeper runs the set, and the null keeper answers as an unprivileged process would
-//! see. A process with no session has nothing of ours to move, so there the genuine function is
-//! the whole of the answer. So is it for a `clock_settime` of a clock the family table leaves on
-//! genuine time, once the hook has declined it, as it is for every read of that clock.
+//! With a session, the hook answers the call or declines it, and a declined setter goes to the
+//! keeper, never to the genuine function: the affine keeper runs the set, and the null keeper
+//! answers as an unprivileged process would see. The genuine function answers a process with no
+//! session, and a `clock_settime` of a clock the family table leaves on genuine time once the
+//! hook has declined it.
 //!
-//! A refusal is the one the kernel would have made. A call can fail several of the kernel's checks
-//! at once, a malformed value from a process without privilege for one, and each platform makes
-//! them in its own order, so the errno is that of the first failure in [`platform::SET_ORDER`].
+//! A call can fail several of the kernel's checks at once, and each platform makes them in its
+//! own order, so the `errno` is that of the first failure in [`platform::SET_ORDER`].
 
 use common::hook::{Func, Status};
 use common::platform::{self, SetCheck, clock};
@@ -56,10 +52,8 @@ impl Refused {
 }
 
 impl From<controller::Error> for Refused {
-    /// The `errno` a refused transaction reports to the program.
-    ///
-    /// A value the family will not take is the kernel's `EINVAL`. Anything else is a refusal this
-    /// process could do nothing about, which is what an unprivileged one sees.
+    /// The refusal a failed transaction reports: `Invalid` for a value the family rejects, and
+    /// `Denied`, as an unprivileged process would see, for anything else.
     fn from(error: controller::Error) -> Self {
         match error {
             controller::Error::BadArgument(_) | controller::Error::WouldGoBackwards(_) => {
@@ -92,8 +86,7 @@ enum Carried {
     Malformed,
 }
 
-/// The refusal a kernel that checks in `order` makes of a call failing the checks `fails` names:
-/// the first of them, or `None` when the call fails none.
+/// The refusal for the first check in `order` that `fails` names, or `None` when none fails.
 fn first_refusal(order: &[SetCheck], fails: impl Fn(SetCheck) -> bool) -> Option<Refused> {
     order
         .iter()
@@ -129,8 +122,7 @@ fn report(outcome: Result<(), Refused>) -> libc::c_int {
 enum Motion {
     /// Make the family show this value now, which is what `settimeofday` and `clock_settime` ask.
     To(Nanos),
-    /// Move the family by this duration, applied at once rather than slewed, which is what
-    /// `adjtime` asks.
+    /// Move the family by this duration, applied at once, which is what `adjtime` asks.
     By(Nanos),
 }
 
@@ -146,8 +138,7 @@ pub(crate) unsafe fn settimeofday(
         return 0;
     }
     if !tv.is_null() && !tz.is_null() && platform::settimeofday_takes_one() {
-        // libc's own refusal, made before it asks the kernel anything, so it comes first whatever
-        // else is wrong with the call and whether or not there is a session.
+        // libc's own refusal, made before it asks the kernel anything, with a session or without.
         return report(Err(Refused::Invalid));
     }
     let Some(header) = state::session() else {
@@ -155,9 +146,8 @@ pub(crate) unsafe fn settimeofday(
         return unsafe { platform::genuine_settimeofday(tv, tz) };
     };
     if tv.is_null() {
-        // Nothing to move. The kernel makes this the privilege check and no more, whether the call
-        // is a bare probe for privilege or a set of the obsolete timezone, which is a field we
-        // already answer as zero wherever the program can read it.
+        // Nothing to move: the kernel makes only the privilege check. A set of the obsolete
+        // timezone changes nothing, because every read of it is answered as zero.
         return report(permitted(header));
     }
     // Safety: `tv` is non-null, so the caller's guarantee makes it valid for this read.
@@ -201,8 +191,8 @@ pub(crate) unsafe fn clock_settime(
 }
 
 /// A set of a clock the family table leaves on genuine time: a dynamic clock, another process's
-/// CPU clock, or an id no family holds. The hook sees it first, as it sees a read of that clock,
-/// and the genuine function answers whatever the hook declines, privilege and refusals included.
+/// CPU clock, or an id no family holds. The hook sees it first, and the genuine function answers
+/// what the hook declines.
 ///
 /// # Safety
 /// `tp` must be null or valid for reads of a `timespec`.
@@ -212,8 +202,7 @@ unsafe fn passed_through(clock: libc::clockid_t, tp: *const libc::timespec) -> l
     {
         // Safety: `tp` is non-null, so the caller's guarantee makes it valid for this read.
         let ts = unsafe { &*tp };
-        // A pair the kernel would refuse names no instant to hand the hook, and goes on to hear
-        // the refusal.
+        // A pair the kernel would reject is not passed to the hook, and the genuine call fails it.
         if let Some(at) = whole(ts.tv_sec, ts.tv_nsec)
             && hook.set(Func::ClockSettime, clock, at) == Status::Handled
         {
@@ -237,8 +226,8 @@ pub(crate) unsafe fn adjtime(
     };
     let outcome = if delta.is_null() {
         if platform::ADJTIME_NULL_ASKS {
-            // A question rather than a set, which needs no privilege: an adjustment here lands at
-            // once rather than slewed, so there is never one still under way to report.
+            // A query, which requires no privilege. An adjustment applies at once, so none is ever
+            // in progress to report.
             Ok(())
         } else {
             let why = refusal(header, clock::REALTIME, Carried::Nothing);
@@ -266,22 +255,17 @@ pub(crate) unsafe fn adjtime(
     report(outcome)
 }
 
-/// One setter, from the arguments the program gave to the answer it sees.
-///
-/// The hook goes first and answers or declines. A declined setter goes to the keeper and never to
-/// the genuine function: the affine keeper runs the transaction where the kernel would have let
-/// this process set the clock, and refuses it the way the kernel would otherwise.
+/// One setter, from the arguments the program gave to the answer it sees: the hook answers or
+/// declines, and the keeper runs a declined set or fails it with the `errno` the kernel would use.
 fn set(header: &Header, func: Func, clock: libc::clockid_t, motion: Motion) -> Result<(), Refused> {
     if let Some(hook) = state::hook() {
-        // The hook wants the instant the program asked for, which a move by a duration names only
-        // together with what the family shows now.
+        // The hook takes an instant: for a move, what the family shows now plus the duration.
         let asked = match motion {
             Motion::To(at) => at,
             Motion::By(by) => showing(header, clock).saturating_add(by),
         };
         if hook.set(func, clock, asked) == Status::Handled {
-            // The hook took the set into its own state, so the program sees success and nothing of
-            // the keeper's moved.
+            // The hook took the set into its own state, and nothing of the keeper's moves.
             return Ok(());
         }
     }
@@ -291,11 +275,8 @@ fn set(header: &Header, func: Func, clock: libc::clockid_t, motion: Motion) -> R
     transact(header, motion)
 }
 
-/// Whether this process may set the clock at all, which is the whole answer for a setter with
-/// nothing to move.
-///
-/// A session that fakes nothing may not move the machine's own clock either, so it answers as an
-/// unprivileged process would see whatever this process actually holds.
+/// Whether this process may set the clock at all. A session without the affine keeper answers as
+/// an unprivileged process would see, whatever privilege this process holds.
 fn permitted(header: &Header) -> Result<(), Refused> {
     if Keeper::from_tag(header.keeper) != Some(Keeper::Affine) {
         return Err(Refused::Denied);
@@ -310,8 +291,7 @@ fn permitted(header: &Header) -> Result<(), Refused> {
 /// **W1** through **W12**: one transaction of one operation on the Realtime family, the same write
 /// section a controller's commit runs.
 ///
-/// With cancellation held off from the first step to the last, so the set stays what it is for
-/// the kernel: no cancellation point.
+/// Cancellation is held off throughout, because the genuine set is no cancellation point.
 #[expect(
     clippy::significant_drop_tightening,
     reason = "a transaction is consumed by `commit`, which is where its lock is released; the lint \
@@ -320,8 +300,7 @@ fn permitted(header: &Header) -> Result<(), Refused> {
 )]
 fn transact(header: &Header, motion: Motion) -> Result<(), Refused> {
     let _uncancelled = Uncancelled::enter();
-    // Installing a session names its lock file in the same breath, so a session word without one
-    // is a state nothing can leave behind.
+    // A session is installed together with its lock file, so a session without one cannot occur.
     let lock_file = state::lock_file().ok_or(Refused::Denied)?;
     let mut transaction = Transaction::begin(header, lock_file)?;
     match motion {
@@ -332,12 +311,11 @@ fn transact(header: &Header, motion: Motion) -> Result<(), Refused> {
     Ok(())
 }
 
-/// This thread with cancellation held off, and as it was again once this is dropped.
+/// Holds this thread's cancellation off, and restores its previous state when dropped.
 ///
-/// A transaction opens the lock file, waits for the write lock and closes the descriptor through
-/// libc, and each of those calls is a cancellation point. A thread with a cancellation pending
-/// that sets the clock under this finishes the set, and is cancelled at the next cancellation
-/// point the program itself reaches.
+/// A transaction opens the lock file, waits for the write lock, and closes the descriptor through
+/// libc, and each of those calls is a cancellation point. A cancellation pending during the set
+/// is acted on at the next cancellation point the program itself reaches.
 struct Uncancelled {
     /// The state the thread had, or `None` where libc would not change it.
     before: Option<libc::c_int>,
@@ -379,8 +357,7 @@ fn micros_of<T: Into<i64>>(micros: T) -> i64 {
     micros.into()
 }
 
-/// What the program would read from `clock` now: the session's value where it fakes it, and the
-/// genuine reading where it does not.
+/// What the program would read from `clock` now: the session's value, or else the genuine reading.
 fn showing(header: &Header, clock: libc::clockid_t) -> Nanos {
     clock_now(header, clock)
         .or_else(|| platform::genuine_nanos(clock))
@@ -403,15 +380,13 @@ fn duration_of(delta: &libc::timeval) -> Option<Nanos> {
 }
 
 /// The instant a set of the wall clock names with `seconds` and `nanos`, or `None` when the kernel
-/// would refuse the pair: one [`whole`] refuses, or a second at or past the last the platform lets
-/// the wall clock be set to.
+/// would reject the pair: one [`whole`] rejects, or seconds at or past the platform's ceiling.
 fn settable(seconds: crate::TimeT, nanos: i64) -> Option<Nanos> {
     whole(seconds, nanos).filter(|_| seconds < platform::SET_SECONDS_CEILING)
 }
 
-/// The instant `seconds` and `nanos` name together, or `None` when the kernel would refuse the
-/// pair: a date before 1970, a fraction that is not inside a second, or a value past the range an
-/// instant holds.
+/// The instant `seconds` and `nanos` name together, or `None` when the kernel would reject the
+/// pair: a date before 1970, a fraction outside a second, or a value past the range of an instant.
 fn whole(seconds: crate::TimeT, nanos: i64) -> Option<Nanos> {
     if !(0..Nanos::SECOND).contains(&nanos) || !(0..SECONDS_CEILING).contains(&seconds) {
         return None;
@@ -500,8 +475,7 @@ mod tests {
             duration_of(&timeval(600, 0)),
             Some(Nanos(600 * Nanos::SECOND))
         );
-        // A fraction wider than a second adds to the seconds rather than failing, which is what
-        // libc makes of it.
+        // A fraction wider than a second adds to the seconds, which is what libc makes of it.
         assert_eq!(
             duration_of(&timeval(1, 2_500_000)),
             Some(Nanos(3_500_000_000))

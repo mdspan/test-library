@@ -1,24 +1,18 @@
 //! The bodies behind the Mach rows, and the timebase they convert through.
 //!
-//! Which family a counter belongs to is whether it stops while the machine sleeps.
-//! `mach_absolute_time` and `mach_approximate_time` stop, so they follow Monotonic;
-//! `mach_continuous_time` and `mach_continuous_approximate_time` count on, so they follow
-//! Boottime. Each names the `clock_gettime` id libc builds out of that very call:
-//! `CLOCK_UPTIME_RAW` and `CLOCK_UPTIME_RAW_APPROX` for the first pair, `CLOCK_MONOTONIC_RAW` and
-//! `CLOCK_MONOTONIC_RAW_APPROX` for the second. Each answers the family's own nanoseconds turned
-//! back into ticks, and every clock of a family reads the family's value, so a Mach call and the
-//! `clock_gettime` beside it agree by construction.
+//! A counter that stops while the machine sleeps follows Monotonic: `mach_absolute_time` and
+//! `mach_approximate_time`. One that keeps counting follows Boottime: `mach_continuous_time` and
+//! `mach_continuous_approximate_time`. Each names the `clock_gettime` id libc builds out of that
+//! call: `CLOCK_UPTIME_RAW` and `CLOCK_UPTIME_RAW_APPROX` for the first pair, `CLOCK_MONOTONIC_RAW`
+//! and `CLOCK_MONOTONIC_RAW_APPROX` for the second. Each answers the family's nanoseconds converted
+//! to ticks, so a Mach call and the `clock_gettime` beside it read the same time.
+//! `clock_gettime_nsec_np` takes the same ids.
 //!
-//! `clock_gettime_nsec_np` takes those same ids and follows whichever family each is in.
+//! `host_get_clock_service` records which clock a port names, and `clock_get_time` looks the port
+//! up. `SYSTEM_CLOCK` counts from boot without suspend, so it is Monotonic's, and `CALENDAR_CLOCK`
+//! is the wall clock. `REALTIME_CLOCK` is `SYSTEM_CLOCK` under a second name and the same number.
 //!
-//! A clock port is a name rather than a clock: `host_get_clock_service` hands one out and
-//! `clock_get_time` reads it, so the identity is learned where it is chosen and looked up again at
-//! the read. `SYSTEM_CLOCK` counts from boot without suspend, so it is Monotonic's, and
-//! `CALENDAR_CLOCK` is the wall clock. `REALTIME_CLOCK` is `SYSTEM_CLOCK` under a second name and
-//! the same number, whichever of the two a program writes.
-//!
-//! Every path here is the read path the rest of the library keeps: no lock, no allocation, nothing
-//! written to shared memory, and nothing that could recurse into a symbol we took over.
+//! No path here takes a lock, allocates, writes to shared memory, or calls an interposed symbol.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -43,8 +37,7 @@ const CALENDAR_CLOCK: libc::c_int = 1;
 
 /// What `mach_timebase_info` fills.
 ///
-/// Spelled here rather than taken from libc's bindings, which mark every Mach name of theirs
-/// deprecated in favour of a crate this workspace does not depend on.
+/// Declared here because libc's bindings mark every Mach name of theirs deprecated.
 #[derive(Debug)]
 #[repr(C)]
 struct TimebaseInfo {
@@ -60,22 +53,19 @@ unsafe extern "C" {
     fn mach_timebase_info(info: *mut TimebaseInfo) -> libc::kern_return_t;
 }
 
-/// The ratio packed into one word, or zero before anyone has asked for it. No pair the kernel
-/// answers packs to zero, since neither half of one is.
+/// The ratio packed into one word, or zero before it is first requested. No packed ratio is zero.
 static TIMEBASE: AtomicU64 = AtomicU64::new(0);
 
 /// Which clock each clock port names, keyed by the port.
 ///
-/// Nothing forgets a port. A program that deallocates one and is handed the same name back for
-/// something else would have to call `clock_get_time` on that something else to notice, which is a
-/// call the kernel refuses with or without us.
+/// A port is never removed. A program handed a deallocated port's name back for something else
+/// would notice only by calling `clock_get_time` on it, which the kernel rejects.
 static PORTS: clocks::Table = clocks::Table::new();
 
 /// The ratio this machine's counter runs at.
 ///
-/// Relaxed both ways: the kernel fixes the pair before the first process of the boot runs and
-/// never moves it, so there is nothing for an acquire to order against, and two threads racing
-/// here ask twice and store the same answer.
+/// `Relaxed` both ways: the kernel fixes the pair before the first process of the boot runs, so
+/// racing threads store the same value.
 fn timebase() -> Ratio {
     let known = TIMEBASE.load(Ordering::Relaxed);
     if known != 0 {
@@ -170,13 +160,12 @@ pub(crate) fn mach_continuous_approximate_time() -> u64 {
     unsafe { genuine::mach_continuous_approximate_time() }.unwrap_or(0)
 }
 
-/// A clock read in nanoseconds rather than in a `timespec`, under the ids `clock_gettime` takes,
-/// so it follows whichever family the id it was handed belongs to.
+/// A clock read in nanoseconds, under the ids `clock_gettime` takes, which follows the family of
+/// the id.
 ///
-/// Zero is the refusal, with the reason in `errno`, which is why a clock nothing fakes is left to
-/// the genuine call rather than answered as nothing here. It is also what a faked wall clock set
-/// before 1970 comes back as, since a count of nanoseconds since the epoch cannot name one; that
-/// is the call's own wall and not the session's.
+/// Zero is the failure value, with the reason in `errno`, so a clock nothing fakes goes to the
+/// genuine call. A faked wall clock set before 1970 also reads as zero, because a count of
+/// nanoseconds since the epoch cannot name such an instant.
 #[inline]
 pub(crate) fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64 {
     if let Some(now) = interpose::faked(Func::ClockGettimeNsecNp, clock) {
@@ -189,9 +178,8 @@ pub(crate) fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64 {
 /// A sleep until the counter reads `deadline`, which is the one wait this platform measures in
 /// ticks.
 ///
-/// It converts like every other absolute deadline, with the timebase on each end: out of ticks
-/// into the fake instant they come due at, through the keeper as the duration still remaining, and
-/// back into the tick the genuine counter will read then.
+/// The deadline converts from ticks to the fake instant they come due at, through
+/// `wait::deadline` to a genuine instant, and back to the first tick at or past that instant.
 #[inline]
 pub(crate) fn mach_wait_until(deadline: u64) -> libc::kern_return_t {
     let ratio = timebase();
@@ -205,11 +193,10 @@ pub(crate) fn mach_wait_until(deadline: u64) -> libc::kern_return_t {
     unsafe { genuine::mach_wait_until(until) }.unwrap_or(KERN_FAILURE)
 }
 
-/// A clock port for the Mach clock `id` names, remembered so a read on it answers from the family
-/// that clock belongs to.
+/// A clock port for the Mach clock `id` names, recorded so a read on it answers from that clock's
+/// family.
 ///
-/// Reads no time itself and so reaches no hook: what it hands out is a name, and the read on that
-/// name is the call that converts.
+/// Reads no time and reaches no hook: the read on the port is the call that converts.
 ///
 /// # Safety
 /// `port` must be null or valid for writes of a `mach_port_t`.
@@ -234,8 +221,7 @@ pub(crate) unsafe fn host_get_clock_service(
 
 /// A read on a clock port, which answers whichever clock the port names.
 ///
-/// A port this process never saw handed out passes through: `clock_get_time` on a port that names
-/// no clock is a refusal, and one we never named is not ours to answer for.
+/// A port this library never recorded passes through to the genuine call.
 ///
 /// # Safety
 /// `at` must be null or valid for writes of a `mach_timespec_t`.

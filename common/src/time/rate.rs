@@ -64,18 +64,16 @@ impl Rate {
         if nanos < 0 { -clamped } else { clamped }
     }
 
-    /// The other direction: how long a duration of the family's own time takes on the timebase,
-    /// which is what a wait is asked for and what it must block for.
+    /// The other direction from [`Rate::scale`]: how long a duration of the family's own time
+    /// takes on the timebase, which is the genuine duration a wait blocks for.
     ///
-    /// Rounded up to the nanosecond, so at any rate above zero [`Rate::scale`] of the answer is
-    /// `nanos` or more: a wait that blocks this long ends once the clock has advanced as far as it
-    /// was asked to and no earlier, and a duration with anything in it never comes to nothing. At
-    /// a rate above zero and up to one the answer scales back to `nanos` exactly, and above one to
-    /// less than a rate's worth of nanoseconds past it.
+    /// Rounded up to the nanosecond, so at any rate above zero [`Rate::scale`] of the result is
+    /// `nanos` or more, and a nonzero duration never becomes zero. At a rate above zero and up to
+    /// one the result scales back to `nanos` exactly, and above one to less than a rate's worth of
+    /// nanoseconds past it.
     ///
-    /// Saturating like [`Rate::scale`]. A frozen family gives the longest duration there is: its
-    /// clock never advances, so a wait on it is owed every nanosecond we can name. Zero stays zero
-    /// at every rate, frozen included, because a wait for no advance at all is already over.
+    /// Saturating like [`Rate::scale`]. A frozen family gives the longest duration there is,
+    /// because its clock never advances. Zero stays zero at every rate, frozen included.
     #[must_use]
     pub fn unscale(self, nanos: i64) -> i64 {
         if nanos == 0 {

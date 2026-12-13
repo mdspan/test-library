@@ -1,18 +1,16 @@
-/* Makes one call under whatever session the suite set, and says how it returned if it ever does,
-   so a case can freeze the clock over the call and see that it blocks rather than failing.
+/* Makes one call under the session the suite set and reports how it returned, so a case can freeze
+   the clock over the call and observe that it blocks.
 
-   argv[1] names the call and argv[2] is the fake duration, in milliseconds, it asks for. A wait
-   waits that long. A timer arms an interval timer for that long, `alarm` for a second, reports
-   what arming answered and what the timer then has left, and waits for the signal it fires.
+   argv[1] names the call and argv[2] is the fake duration in milliseconds. A wait waits that long.
+   A timer arms for that long (`alarm` for one second), reports the arm, and waits for its signal.
 
-   Every timer reports `armed.rc`, `armed.errno` and `armed.left`: the nanoseconds a query says the
-   timer has left, or for `alarm` the seconds a second `alarm` says the first one had. Then
-   `waiting=1` goes out, just before the call that blocks. A wait that returns reports `rc` and
-   `errno`, and a timer that fires reports `fired=1`.
+   Every timer reports `armed.rc`, `armed.errno`, and `armed.left`: the nanoseconds a query
+   returns, or for `alarm` the seconds a second `alarm` returns. `waiting=1` is written just before
+   the call that blocks. A wait that returns reports `rc` and `errno`, and a timer that fires
+   reports `fired=1`.
 
-   macOS keeps more than one spelling of `select` and `pselect`, which differ in what they refuse,
-   and the headers here pick the `$DARWIN_EXTSN` ones. The conforming spellings are named with an
-   asm label, and so is the `select` of 10.4 that `x86_64` keeps. */
+   On macOS the headers pick the `$DARWIN_EXTSN` spellings of `select` and `pselect`. The conforming
+   spellings, and the 10.4 `select` that `x86_64` keeps, are named with an asm label. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
@@ -72,8 +70,7 @@ static int returned(int rc) {
     return 0;
 }
 
-/* Blocks until the timer fires its signal, which every timer here sends to a process that keeps it
-   blocked. */
+/* Waits for the timer's signal, which `main` keeps blocked. */
 static int fired(int signal) {
     sigset_t set;
     int caught = 0;

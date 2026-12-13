@@ -1,13 +1,11 @@
 /*
- * A hook that takes every set into its own state, so the keeper never runs one, and records what
- * it was handed. Every other call is declined, which leaves the program's own clock readings the
- * keeper's.
+ * Handles every setter, so the keeper never runs one, and records it. Declines every other call.
  *
- * The arena is the log: the first word counts the setters that follow, and each entry is the
+ * The arena is the log: the first word counts the entries that follow, and each entry is the
  * function, the kind, the clock id, and the instant the program asked for.
  *
- * It writes a number into *out that no clock could ever show, because a handled setter means the
- * program sees success and *out is ignored.
+ * A handled setter returns success to the program and *out is ignored, so the hook writes a value
+ * there that no clock shows.
  */
 #include <stdint.h>
 

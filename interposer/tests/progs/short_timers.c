@@ -1,21 +1,21 @@
-/* Arms every timer for the least its own struct can name, argv[1] times over: that many
-   nanoseconds in a `timespec` and that many microseconds in a `timeval`. Each timer reports whether
-   it fired, and each query of an interval that short what interval it read.
+/* Arms every timer for argv[1] of its struct's least unit: nanoseconds in a `timespec`,
+   microseconds in a `timeval`. Each timer reports whether it fired, and each query of an interval
+   that short reports the interval it read.
 
-   The suite runs it on a clock fast enough that the genuine duration comes to less than the struct
-   can carry, or slow enough that a remaining converted back does, so a field the program set has
-   to stay set through the arm and through the query. `alarm` as argv[2] adds `alarm(1)`, which
-   only a clock millions of times faster than the genuine one brings under a genuine microsecond.
-   `specs` as argv[2] leaves out the timers that count in a `timeval`, for a run whose count of
-   units is a short wait in nanoseconds and a long one in microseconds.
+   The suite runs it at a rate where the genuine duration, or a remaining time converted back,
+   comes to less than the struct can carry, so a field the program set must stay set through the
+   arm and through the query. `alarm` as argv[2] adds `alarm(1)`, which only a clock millions of
+   times faster than the genuine one brings under a genuine microsecond. `specs` as argv[2] leaves
+   out the timers that count in a `timeval`, for a run whose count of units is a short wait in
+   nanoseconds and a long one in microseconds.
 
-   Linked against the library rather than preloading it, so the genuine clock comes from the
-   library's own symbol. Every wait here spins on that clock around a check that takes no timeout,
-   so no rate reaches how long a timer is given to fire.
+   Linked against the library, so the genuine clock comes from the library's own symbol. Every wait
+   spins on that clock around a check that takes no timeout, so no rate changes how long a timer
+   is given to fire.
 
-   `<key>.fired` is 1 for a timer that fired within GRACE_NS of genuine time and 0 for one that did
-   not, which is a timer its arm disarmed. `<key>.interval` is the nanoseconds of interval a query
-   read. A timer this system does not have reports `<key>.available=0` instead. */
+   `<key>.fired` is 1 for a timer that fired within GRACE_NS of genuine time and 0 for a timer its
+   arm disarmed. `<key>.interval` is the nanoseconds of interval a query read. A timer this system
+   lacks reports `<key>.available=0`. */
 #define _GNU_SOURCE
 #include <signal.h>
 #include <stdint.h>
@@ -225,8 +225,7 @@ int main(int argc, char **argv) {
     }
     units = atoll(argv[1]);
 
-    /* Every signal a timer here fires with, blocked so it stays pending rather than reaching a
-       handler. */
+    /* Every signal a timer here fires, blocked so it stays pending. */
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGALRM);
     sigaddset(&blocked, SIGPROF);

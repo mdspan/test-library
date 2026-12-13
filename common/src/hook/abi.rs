@@ -1,9 +1,8 @@
 //! The shapes a hook library sees: the call struct, the function enumeration, the four kinds, and
 //! the two status values.
 //!
-//! `include/libtimewarp_hook.h` is the same definitions in C, and it is the one a hook author
-//! reads. The test at the bottom checks the two agree name for name and number for number, so a
-//! function added on this side without the other is a failure rather than a silent mismatch.
+//! `include/libtimewarp_hook.h` holds the same definitions in C, for a hook author to read. The
+//! tests below check that the two match in every name and number.
 
 use std::ffi::c_void;
 
@@ -17,9 +16,8 @@ pub const INIT_SYMBOL: &[u8] = b"libtimewarp_hook_init\0";
 
 /// What a hook says about a call.
 ///
-/// Status is a separate return and never a sentinel, because every `i64` is a legal answer.
-/// Declining is zero, so a hook whose switch falls through leaves the keeper's answer standing
-/// rather than handing the program whatever `*out` happened to hold.
+/// The status is the return value, separate from `*out`, because every `i64` is a legal answer.
+/// Declining is zero, so a hook whose switch falls through leaves the keeper's answer standing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Status {
@@ -30,8 +28,7 @@ pub enum Status {
 }
 
 impl Status {
-    /// The status a hook's return value names. Anything we do not know declines, because a number
-    /// we cannot read says nothing about `*out`.
+    /// The status a hook's return value names. An unrecognized value declines.
     #[must_use]
     pub const fn from_code(code: i32) -> Self {
         match code {
@@ -93,11 +90,10 @@ macro_rules! funcs {
     ($( $(#[$doc:meta])* $variant:ident = $value:literal, $c_name:literal; )*) => {
         /// Which interposed function a call answers.
         ///
-        /// The enumeration covers every function the library takes over on any platform, so a hook
-        /// built once runs against all of them. A value is fixed for good: a new function takes a
-        /// new number rather than renumbering its neighbours. A call that stands for one of these
-        /// functions reports that function, so `syscall(SYS_clock_gettime)` arrives as
-        /// [`Func::ClockGettime`].
+        /// Covers every function interposed on any platform, so a hook built once runs against
+        /// all of them. A value never changes: a new function takes a new number. A call that
+        /// stands for one of these functions reports that function, so
+        /// `syscall(SYS_clock_gettime)` arrives as [`Func::ClockGettime`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u32)]
         pub enum Func {

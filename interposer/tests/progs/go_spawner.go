@@ -1,10 +1,9 @@
-// Starts a program the way every Go program does, through os/exec. The child gets the environment
-// the Go runtime copied from the array the kernel laid out when this program started, never the
-// one libc keeps.
+// Starts a program through os/exec, which gives the child the environment the Go runtime copied
+// from the array the kernel laid out at start, never the one libc keeps.
 //
 // argv[1] is the directory the child runs in, `.` for this program's own, and argv[2:] is the
-// child and its arguments. Before starting it, the program reports its pid and every variable of
-// its own environment, then waits for a line on stdin, so a case can change the session first.
+// child and its arguments. Before starting the child, the program reports its pid and its
+// environment, then waits for a line on stdin, so a case can change the session first.
 package main
 
 import (

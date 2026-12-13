@@ -1,21 +1,15 @@
 //! Which clock a POSIX timer or a timerfd was created on.
 //!
-//! `timer_settime` and `timerfd_settime` name no clock: a timer arms against whichever clock it
-//! was created on. So the clock of a POSIX timer is learned where it is chosen, at `timer_create`,
-//! looked up again at the arm and the query, and forgotten at `timer_delete`. Every clock is kept,
-//! the default included, because nothing makes a timer without asking for one, so a timer with
-//! nothing kept is one whose clock is unknown rather than one on the default. Neither call reads
-//! the time.
+//! A POSIX timer's clock is recorded at `timer_create` and removed at `timer_delete`. Every clock
+//! is kept, the default included, so a timer with nothing kept has an unknown clock.
 //!
-//! A timerfd's clock is the kernel's to say, in the description `/proc` keeps of every descriptor,
-//! because a descriptor reaches a program by more ways than `timerfd_create`: `dup`, `dup2`,
-//! `dup3` and `fcntl` hand out other numbers for it, `close` lets its number go to something else,
-//! and an exec or a socket brings one in from elsewhere. The clock `timerfd_create` named is kept
-//! too, by number, for a process that cannot read `/proc`, and nothing forgets it.
+//! A timerfd's clock is read from the description `/proc` keeps of every descriptor, because a
+//! descriptor reaches a program by more ways than `timerfd_create`: `dup` and `fcntl` give it
+//! other numbers, `close` frees its number for reuse, and an exec or a socket brings one in. The
+//! clock `timerfd_create` named is also kept, by number and never removed, for a process that
+//! cannot read `/proc`.
 //!
-//! Two tables, because a descriptor and a timer id are numbers of different kinds and either could
-//! collide with the other. [`crate::clocks`] holds the slots. The timerfd is Linux's alone, so its
-//! table is there only where the calls are.
+//! The two tables are separate because a descriptor and a timer id can be the same number.
 
 use crate::clocks::Table;
 
@@ -87,10 +81,8 @@ mod described {
     /// The clock the kernel says `fd` counts, or `None` when its description cannot be read or
     /// names no clock, which is every descriptor but a timerfd.
     ///
-    /// Async-signal-safe: an `open`, one `read` into the stack, and a `close`, each the system call
-    /// itself, which is no cancellation point and writes no `errno`. `timerfd_settime` and
-    /// `timerfd_gettime` therefore stay free of both. The descriptor is opened and closed here, so
-    /// it is never a number the program can see.
+    /// Async-signal-safe: an `open`, one `read` into the stack, and a `close`, each the system
+    /// call itself, which is no cancellation point and writes no `errno`.
     pub(super) fn clock(fd: libc::c_int) -> Option<libc::clockid_t> {
         let mut path = [0u8; DIRECTORY.len() + 12];
         path_of(fd, &mut path)?;

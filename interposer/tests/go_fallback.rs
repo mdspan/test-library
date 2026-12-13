@@ -1,15 +1,11 @@
 //! The Go runtime faked through its own clock fallback, which is how FreeBSD reaches a runtime that
 //! reads the clock without calling libc.
 //!
-//! With the timekeep auxiliary-vector entry withheld, `time.Now` and the monotonic clock
-//! `time.Since` subtracts fall through to `runtime.fallback_walltime`/`fallback_nanotime`, whose
-//! entries the library rewrites to jump into its own read path. So a Go target reads the faked clock
-//! the same seqlock read flow every interposed libc name runs, with no lease file and no helper
-//! process. These cases run a real Go runtime against that path, including with Realtime and
-//! Monotonic at rates of their own and with a hook and the emulation on.
+//! With the timekeep auxiliary-vector entry withheld, `time.Now` and the monotonic clock fall
+//! through to `runtime.fallback_walltime`/`fallback_nanotime`, whose entries the library rewrites
+//! to jump into its own read path, with no lease file and no helper process.
 //!
-//! `AT_TIMEKEEP` and the fallback routines are FreeBSD's, so these cases only apply there. A machine
-//! with no Go toolchain builds no target and the cases say so rather than failing.
+//! A machine with no Go toolchain builds no target, and the cases say so.
 #![cfg(target_os = "freebsd")]
 #![expect(
     clippy::unwrap_used,
@@ -49,8 +45,7 @@ const DAY: i64 = 24 * HOUR;
 const TOGETHER_NS: i64 = 50 * 1_000_000;
 
 /// How long the live-change case waits on `go_pair` for the readings on each side of the change.
-/// The first comes only once the runtime has started and the library has rewritten it, which an
-/// emulated machine under load takes seconds over.
+/// Starting and rewriting the runtime takes seconds on an emulated machine under load.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// How many pairs the live-change case reads on each side of the change.
@@ -95,12 +90,10 @@ fn the_fallback_session_keeps_no_lease_and_starts_no_helper() {
         .env("LIBTIMEWARP_SHIFT", "-2h")
         .run();
 
-    // A faked reading says the fallback took over, so what follows is a live faked session rather
-    // than a target left on genuine time.
+    // A faked reading shows the fallback took over.
     let now = report.nanos("go.now");
     assert!(now < report.before - HOUR, "the clock was not faked: {now}");
 
-    // The session leaves no lease file, and no helper process outlives the target.
     let session = only_session(dir.path());
     assert!(
         lease_files(dir.path()).is_empty(),
@@ -126,8 +119,7 @@ fn independent_realtime_and_monotonic_rates_reach_a_go_reader() {
         .env("LIBTIMEWARP_MONOTONIC_RATE", "1")
         .run();
 
-    // A rate for each family, not one rate for the pair, and the creator publishes it without a
-    // fault.
+    // The creator publishes a rate for each family without a fault.
     let session = only_session(dir.path());
     assert_eq!(session.header().keeper, Keeper::Affine as u32);
     assert_eq!(
@@ -139,8 +131,7 @@ fn independent_realtime_and_monotonic_rates_reach_a_go_reader() {
     let wall = report.nanos("go.rate.wall");
     let mono = report.nanos("go.rate.mono");
     assert!(wall > 0 && mono > 0, "wall {wall}, mono {mono}");
-    // Realtime at five times speed and Monotonic at one, both read through the fallback: the wall
-    // clock covers far more ground than the monotonic clock over the one genuine interval.
+    // Realtime at five times speed and Monotonic at one, over the one genuine interval.
     assert!(
         wall >= 3 * mono,
         "wall moved {wall} ns against the monotonic {mono} ns, so the rates were not independent",
@@ -183,8 +174,7 @@ fn a_go_wall_clock_read_reaches_a_hook_as_the_clock_gettime_it_makes() {
     };
     let seen = harness::wall_clock_funcs(&program, &["now"]);
 
-    // The fallback routine the runtime reads the wall clock with makes the `clock_gettime` system
-    // call, which is what the same read arrives as on Linux, through the vDSO.
+    // The runtime's wall-clock fallback routine makes the `clock_gettime` system call.
     assert_ne!(
         seen & (1 << (Func::ClockGettime as u32)),
         0,
@@ -203,9 +193,8 @@ fn a_go_reader_under_cpu_profiling_still_reads_the_faked_clock() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    // CPU profiling raises SIGPROF about a hundred times a second; the runtime's handler reads the
-    // clock, so a sample taken during an in-flight read drives the shim's reentrancy guard onto
-    // the genuine path. The program's own readings stay coherent all the same.
+    // SIGPROF arrives about a hundred times a second, and the runtime's handler reads the clock: a
+    // sample during an in-flight read drives the shim's reentrancy guard onto the genuine path.
     let report = Run::new(&program)
         .arg("rates")
         .arg("200")
@@ -233,10 +222,9 @@ fn go_readers_on_many_threads_at_once_all_read_the_faked_clock() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    // Sixty-four threads, among which some share the scratch slot their thread pointers hash to,
-    // all reading at once. A read that took the genuine clock would show as a wall reading ten
-    // years past the rest, or as a monotonic reading ahead of the half-rate faked clock, which the
-    // thread's next reading steps back from.
+    // Among sixty-four threads some share the scratch slot their thread pointers hash to. A read of
+    // the genuine clock would show as a wall reading ten years past the rest, or as a monotonic
+    // reading that the thread's next reading steps back from.
     let shift = -3650 * DAY;
     let report = Run::new(&program)
         .arg("threads")
@@ -311,14 +299,12 @@ fn a_live_change_reaches_a_go_reader_and_a_libc_reader_together() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    // A day ahead, so nothing but the transaction below reaches it; the transaction sets the wall
-    // clock past it in one step, and the readings after carry that step.
+    // A day ahead, so nothing but the transaction below reaches it.
     let deadline = harness::genuine_now() + DAY;
 
     let (child, printed) = pairing(&program, dir.path());
 
-    // The change lands once the program has been reading a while, so the stream has readings from
-    // before it.
+    // The change lands after `SIDE` pairs, so the stream has readings from before it.
     let until = Instant::now() + PATIENCE;
     let mut pairs = Vec::new();
     while pairs.len() < SIDE {
@@ -379,8 +365,7 @@ fn a_live_change_reaches_a_go_reader_and_a_libc_reader_together() {
 }
 
 /// Starts `go_pair` under the library with its sessions in `dir`, and hands over each pair as it is
-/// printed, so a case acts on the readings as they are taken and the program never blocks on a
-/// full pipe.
+/// printed, so the program never blocks on a full pipe.
 fn pairing(program: &Path, dir: &Path) -> (Reaped, mpsc::Receiver<[i64; 2]>) {
     let mut command = Command::new(program);
     command

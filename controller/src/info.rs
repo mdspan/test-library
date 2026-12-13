@@ -14,15 +14,14 @@ use common::time::{Family, Nanos, Rate};
 pub struct FamilyInfo {
     /// Fake nanoseconds per nanosecond of the timebase.
     pub rate: Rate,
-    /// The genuine clock passage is measured against, or `None` for Cpu, which scales each clock's
-    /// own reading and so tracks no timebase at all.
+    /// The genuine clock passage is measured against, or `None` for Cpu, which tracks no timebase.
     pub timebase: Option<libc::clockid_t>,
 }
 
 /// Everything a session reports about itself.
 ///
-/// The three families that carry a line are read through the seqlock, as one whole copy, so the
-/// rates and timebases here belong to one moment rather than to three.
+/// The three families that carry a line are read through the seqlock as one whole copy, so their
+/// rates and timebases belong to one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
     /// Which timekeeper computes the families' values.
@@ -31,8 +30,7 @@ pub struct Info {
     pub hook: Option<PathBuf>,
     /// The process that created the session.
     pub creator_pid: u32,
-    /// Genuine `CLOCK_REALTIME` when the session was created, which is what tells two files of one
-    /// directory apart when their creators' pids have been recycled.
+    /// Genuine `CLOCK_REALTIME` at creation, which tells two files apart after a pid is recycled.
     pub creation_time: Nanos,
     /// Whether the session poses as the vDSO on Linux, or interposes the Go runtime's clock
     /// fallback routines on FreeBSD.
@@ -48,18 +46,16 @@ pub struct Info {
     pub boottime: FamilyInfo,
     /// The Cpu family, whose rate is fixed at creation.
     pub cpu: FamilyInfo,
-    /// The first thing a process of the session could not set up, or `None` while nothing has
-    /// failed. On the null keeper it is why the whole session runs on genuine time; on the affine
-    /// keeper only the process it names does.
+    /// The first thing a process of the session could not set up, or `None`. It is why the whole
+    /// session (null keeper) or the process it names (affine keeper) runs on genuine time.
     pub fault: Option<Fault>,
 }
 
 impl Info {
     /// Reads the header and one whole copy of the parameters.
     ///
-    /// A null session comes through here as well as an affine one: its seqlock is unused, so the
-    /// counter sits even and the read completes at once, over the genuine parameters its creator
-    /// published.
+    /// Also serves a null session: its seqlock is unused, so the counter is even and the read
+    /// returns the genuine parameters its creator published.
     pub(crate) fn of(header: &Header) -> Self {
         let params = sync::read(header, Params::load);
         let tracking = |family: &common::session::layout::FamilyValue| FamilyInfo {
@@ -97,8 +93,7 @@ impl Info {
     }
 }
 
-/// The hook library recorded in the header, or `None` when the field is empty, which is how a
-/// session with no hook spells it.
+/// The hook library recorded in the header, or `None` when the field is empty (no hook).
 fn hook_path(header: &Header) -> Option<PathBuf> {
     let bytes = header.hook_path();
     (!bytes.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(bytes)))

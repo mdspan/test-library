@@ -1,5 +1,4 @@
-/* What a repeating timer reports back, for a case to hold the run under the library against the
-   run without it.
+/* What a repeating timer reports back, for comparison with a run without the library.
 
    `missed` arms a repeating timer on CLOCK_MONOTONIC whose absolute start lies ten and a half
    periods in the past, and reports how many expirations the first wait for it finds: the count the
@@ -10,7 +9,7 @@
    back: the two interval timers that count consumption, a timerfd, and a POSIX timer.
 
    macOS has neither a timerfd nor a POSIX timer, so there `missed` reports nothing and `disarm`
-   the interval timers alone. */
+   reports the interval timers alone. */
 #define _GNU_SOURCE
 #include <signal.h>
 #include <stdint.h>

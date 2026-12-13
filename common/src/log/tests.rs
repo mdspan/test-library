@@ -143,9 +143,8 @@ fn a_named_descriptor_is_written_through_a_private_copy() {
     let sink = Sink::from_env(&env(&[(ENV_LOG_FD, named.to_string())])).unwrap();
 
     assert_ne!(sink.descriptor(), named);
-    // Out of the way of the numbers a program hands out, wherever the process has one free up
-    // there. A copy is never closed, every case of this process that makes a destination keeps
-    // one, and a limit of 1024 descriptors has one number at the floor for all of them.
+    // At or above the floor wherever a number is free there. A copy is never closed, every case
+    // that makes a destination keeps one, and a limit of 1024 leaves them one number at the floor.
     let floor = private_fd_floor();
     assert!(
         sink.descriptor() >= floor || !room_from(named, floor),

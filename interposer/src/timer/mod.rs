@@ -1,38 +1,19 @@
-//! Timers: the bodies behind the names every platform arm exports.
+//! Timers: the bodies behind the timer symbols each platform arm exports.
 //!
-//! A timer makes the same promise a wait makes, and it makes it once, when it is armed: fire when
-//! the clock has advanced this far. So an arm converts by the rules [`crate::wait`] converts by. A
-//! relative duration is divided by the rate of the family the timer follows, and an absolute
-//! expiry becomes a remaining fake duration, then a genuine duration, then a genuine deadline on
-//! the timer's own clock. A rate change or a freeze landing afterwards reaches neither a timer nor
-//! a sleep, so the two armed together still fire together.
+//! A timer converts once, when it is armed, by the rules [`crate::wait`] converts by. Its family
+//! is that of the clock the kernel counts it on: Realtime for `ITIMER_REAL` and `alarm`, Cpu for
+//! `ITIMER_VIRTUAL` and `ITIMER_PROF`, and the clock the timer was created on, which `owner`
+//! records, for `timer_settime` and `timerfd_settime`.
 //!
-//! Which family a timer follows is the clock the kernel counts it against. `setitimer` follows
-//! Realtime for `ITIMER_REAL` and Cpu for the two that count consumption; `timer_settime` and
-//! `timerfd_settime` follow the clock the timer was created on, which `owner` remembers; `alarm`
-//! follows Realtime, being one `ITIMER_REAL` timer under another name. The timerfd is Linux's
-//! alone and the POSIX timers are Linux's and FreeBSD's, so each carries a `cfg` of its own; the
-//! three interval timers are every platform's. macOS has those three and nothing else, so nothing
-//! there has a clock to remember.
+//! A query, and the `old_value` an arm fills in, converts the kernel's genuine remaining time to
+//! fake time.
 //!
-//! A query is the other direction, and the fourth conversion the hook sees: the kernel counts a
-//! timer down in genuine time, and `getitimer`, `timer_gettime` and `timerfd_gettime` owe the
-//! program the count in its own units. The `old_value` an arm fills in is the same conversion,
-//! because it is the query the arm replaced.
-//!
-//! Zero is not a duration in either direction. A zero expiry disarms a timer and a zero interval
-//! stops it repeating, so neither is scaled; a frozen family must not turn a disarm into the
-//! longest duration there is, and a query must not turn a disarmed timer into an armed one. Nor
-//! may a field with something in it come to nothing: an arm converts to at least a nanosecond, and
-//! a `timeval` field rounds up to the microsecond, in both directions.
-//!
-//! Nor may a field carry more than the kernel takes. macOS refuses an interval timer field past
-//! 10^8 seconds and FreeBSD one past `INT32_MAX / 2`, both far short of the longest duration a
-//! frozen family converts to, so a field converted past the limit is armed as the limit, by the
-//! rule [`wait::Longest`] gives.
+//! Zero is never scaled: a zero expiry disarms a timer and a zero interval stops it repeating. A
+//! nonzero field never becomes zero: an arm converts to at least a nanosecond, and a `timeval`
+//! field rounds up to the microsecond, in both directions. A field converted past the kernel's
+//! limit is armed as the limit, by the rule [`wait::Longest`] gives.
 
-// Which clock a POSIX timer or a timerfd was created on, which is a question only where there
-// are such timers to create.
+// macOS has neither POSIX timers nor a timerfd.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) mod owner;
 
@@ -52,9 +33,6 @@ use crate::{genuine, state};
 
 /// The clock of the family an interval timer follows, or `None` for a `which` the genuine call
 /// would refuse.
-///
-/// `ITIMER_REAL` counts wall-clock time, and `ITIMER_VIRTUAL` and `ITIMER_PROF` count slices of the
-/// process's own consumption, which is the Cpu family.
 const fn itimer_clock(which: libc::c_int) -> Option<libc::clockid_t> {
     match which {
         libc::ITIMER_REAL => Some(clock::REALTIME),
@@ -63,15 +41,12 @@ const fn itimer_clock(which: libc::c_int) -> Option<libc::clockid_t> {
     }
 }
 
-/// The genuine `(expiry, interval)` a fake pair becomes, or `None` when the arm passes through as
-/// the program wrote it: it sets nothing, or nothing fakes this clock.
+/// The genuine `(expiry, interval)` a fake pair becomes, or `None` when the arm passes through
+/// unchanged: it sets nothing, or nothing fakes this clock.
 ///
-/// The expiry is converted first, because it is the field that decides whether the timer is armed
-/// at all, and an interval of nothing is a timer that does not repeat rather than a duration. Each
-/// field the program set stays set, however short the rate or the hook makes it. A disarm keeps its
-/// expiry of nothing and has its interval converted all the same: the kernel keeps the interval of
-/// a disarmed timerfd and of a disarmed interval timer that counts consumption, and a query hands
-/// it back to be converted the other way.
+/// Each field the program set stays nonzero. A disarm keeps its zero expiry and still has its
+/// interval converted: the kernel keeps the interval of a disarmed timerfd and of a disarmed
+/// interval timer that counts consumption, and a query converts it back.
 #[inline]
 fn armed(
     func: Func,
@@ -97,8 +72,7 @@ fn armed(
     ))
 }
 
-/// The genuine interval a fake one becomes: nothing for a timer that does not repeat, and at least
-/// a nanosecond for one that does.
+/// The genuine interval a fake one becomes: zero for zero, otherwise at least a nanosecond.
 #[inline]
 fn genuine_interval(func: Func, clock: libc::clockid_t, interval: Nanos) -> Option<Nanos> {
     if interval.0 == 0 {
@@ -107,26 +81,23 @@ fn genuine_interval(func: Func, clock: libc::clockid_t, interval: Nanos) -> Opti
     Some(still_set(wait::genuine_duration(func, clock, interval)?))
 }
 
-/// A converted field of an arm, at least a nanosecond, because the program set the field and a
-/// field of nothing would disarm the timer or stop it repeating. One that comes due at once fires
-/// at once.
+/// A converted field of an arm, raised to at least a nanosecond: a zero field would disarm the
+/// timer or stop it repeating.
 const fn still_set(genuine: Nanos) -> Nanos {
     if genuine.0 < 1 { Nanos(1) } else { genuine }
 }
 
-/// A timer field as a `timeval`, rounded up to the microsecond: an arm fires no earlier than its
-/// conversion says, and a field with anything in it never comes out as the nothing that disarms,
-/// on the way to the kernel or back from it.
+/// A timer field as a `timeval`, rounded up to the microsecond, so an arm never fires early and a
+/// nonzero field never becomes zero.
 fn timeval_of(field: Nanos) -> libc::timeval {
     up_to_micros(field).to_timeval()
 }
 
-/// What a timer's genuine remaining becomes in the program's own units, or `None` when it stands as
-/// the kernel left it: nothing is left, this process runs on genuine time, or the clock is one the
-/// family table leaves alone and no hook took it.
+/// The fake duration a timer's genuine remaining time becomes, or `None` when it stays unchanged:
+/// it is zero, the process has no session, or the family table excludes the clock and no hook
+/// took it.
 ///
-/// The hook goes first, in the genuine-to-fake duration shape, and the keeper answers what it
-/// declines.
+/// The hook converts first, and the keeper converts what the hook declines.
 #[inline]
 fn remaining(func: Func, clock: libc::clockid_t, genuine: Nanos) -> Option<Nanos> {
     if genuine.0 == 0 {
@@ -145,9 +116,8 @@ fn remaining(func: Func, clock: libc::clockid_t, genuine: Nanos) -> Option<Nanos
     })
 }
 
-/// The most seconds the kernel takes in either field of an interval timer: XNU passes both
-/// through `itimerfix`, which refuses more than 10^8, and FreeBSD's `kern_setitimer` refuses more
-/// than `INT32_MAX / 2`.
+/// The most seconds the kernel accepts in either field of an interval timer: XNU's `itimerfix`
+/// rejects more than 10^8, and FreeBSD's `kern_setitimer` more than `INT32_MAX / 2`.
 const ITIMER_LONGEST: Longest = if cfg!(target_os = "macos") {
     Some(100_000_000)
 } else if cfg!(target_os = "freebsd") {
@@ -156,15 +126,14 @@ const ITIMER_LONGEST: Longest = if cfg!(target_os = "macos") {
     None
 };
 
-/// The longest expiry an interval timer that counts consumption is armed for on Linux, a second
-/// short of the longest count of nanoseconds there is. The kernel adds a tick and the consumption
-/// so far to the expiry it is handed, and a query reads what is left of that as a signed count, so
-/// an expiry within a tick of the end reads back below zero, as a timer with nothing left.
+/// The longest expiry an interval timer that counts consumption is armed for on Linux.
+///
+/// The kernel adds a tick and the consumption so far to the expiry, and a query reads what is
+/// left as a signed count, so an expiry within a tick of `i64::MAX` reads back below zero.
 #[cfg(target_os = "linux")]
 const CONSUMPTION_EXPIRY_LONGEST: Nanos = Nanos(i64::MAX - Nanos::SECOND);
 
-/// The duration a `timeval` field names, or `None` when the pair is one the genuine call would
-/// refuse.
+/// The duration a `timeval` field names, or `None` when the genuine call would reject it.
 fn interval_of(tv: &libc::timeval) -> Option<Nanos> {
     (tv.tv_sec >= 0
         && (0..MICROS_PER_SECOND).contains(&tv.tv_usec)
@@ -172,8 +141,7 @@ fn interval_of(tv: &libc::timeval) -> Option<Nanos> {
     .then(|| Nanos::from_timeval(tv))
 }
 
-/// The genuine `itimerval` a fake one becomes, or `None` when the arm passes through as the program
-/// wrote it.
+/// The genuine `itimerval` a fake one becomes, or `None` when the arm passes through unchanged.
 ///
 /// # Safety
 /// `new_value` must be null or valid for reads of an `itimerval`.
@@ -204,8 +172,7 @@ unsafe fn armed_itimerval(
     })
 }
 
-/// Rewrites the remaining the kernel filled in, in genuine units, as the remaining the program is
-/// owed in its own.
+/// Rewrites the genuine remaining time the kernel filled in as the fake remaining time.
 ///
 /// # Safety
 /// `value` must be null or valid for reads and writes of an `itimerval`.
@@ -224,11 +191,10 @@ unsafe fn report_itimerval(func: Func, clock: libc::clockid_t, value: *mut libc:
     }
 }
 
-/// One interval timer armed: the conversion, the genuine call, and the remaining the call it
-/// replaced reports back.
+/// Arms one interval timer: converts, makes the genuine call, and reports the remaining time of
+/// the arm it replaced.
 ///
-/// `func` is the name the program called, so a hook sees `alarm` for an alarm and `setitimer` for a
-/// `setitimer`, though both arm the one `ITIMER_REAL` timer.
+/// `func` is the name the program called, `alarm` or `setitimer`, which is what a hook receives.
 ///
 /// # Safety
 /// `new_value` must be null or valid for reads of an `itimerval`, and `old_value` null or valid for
@@ -291,23 +257,19 @@ pub(crate) unsafe fn getitimer(
     result
 }
 
-/// What `alarm` answers when the interval timer under it refuses the arm, which is what the
-/// platform's libc answers then: the `-1` of the refused call on FreeBSD and macOS, and no alarm
-/// pending in glibc and musl.
+/// What `alarm` returns when the interval timer rejects the arm, matching the platform's libc:
+/// the `-1` of the failed call on FreeBSD and macOS, and 0, no alarm pending, in glibc and musl.
 const ALARM_REFUSED: libc::c_uint = if cfg!(any(target_os = "freebsd", target_os = "macos")) {
     libc::c_uint::MAX
 } else {
     0
 };
 
-/// Whole seconds of wall-clock alarm, which is the one `ITIMER_REAL` timer under another name, as
-/// it is in libc.
+/// Whole seconds of wall-clock alarm, armed as the `ITIMER_REAL` timer, as libc arms it, so a
+/// converted duration keeps its fraction of a second.
 ///
-/// Arming through the interval timer is what keeps the precision a fast clock needs: a fake second
-/// under a ten-times clock is a tenth of a genuine one, which no whole count of genuine seconds
-/// could name. The answer is the seconds the alarm it replaced still had, counted as
-/// [`alarm_seconds`] says, and zero says there was no alarm at all. An arm the interval timer
-/// refuses answers [`ALARM_REFUSED`].
+/// Returns the seconds the replaced alarm had left, counted by [`alarm_seconds`], zero when there
+/// was none, or [`ALARM_REFUSED`] when the interval timer rejects the arm.
 #[inline]
 pub(crate) fn alarm(seconds: libc::c_uint) -> libc::c_uint {
     let request = libc::itimerval {
@@ -336,9 +298,9 @@ pub(crate) fn alarm(seconds: libc::c_uint) -> libc::c_uint {
 }
 
 /// The whole seconds an alarm with `left` nanoseconds to run reports, counted as the platform's
-/// libc counts them: glibc rounds to the nearest second, as Linux's own `alarm` does, and musl,
-/// FreeBSD and macOS round up. Each counts any time at all as at least a second, since zero says
-/// there was no alarm.
+/// libc counts them: glibc rounds to the nearest second, and musl, FreeBSD and macOS round up.
+///
+/// Any nonzero time counts as at least a second, since zero means there was no alarm.
 const fn alarm_seconds(left: i64) -> i64 {
     let whole = left / Nanos::SECOND;
     let fraction = left % Nanos::SECOND;
@@ -373,8 +335,7 @@ pub(crate) unsafe fn timer_create(
     result
 }
 
-/// The genuine `itimerspec` a fake one becomes, or `None` when the arm passes through as the
-/// program wrote it.
+/// The genuine `itimerspec` a fake one becomes, or `None` when the arm passes through unchanged.
 ///
 /// # Safety
 /// `new_value` must be null or valid for reads of an `itimerspec`.
@@ -400,9 +361,8 @@ unsafe fn armed_itimerspec(
     })
 }
 
-/// What an expiry's `timespec` names, or `None` when the pair is one the genuine call would refuse:
-/// a duration for a relative arm, which is never negative, and an instant for an absolute one,
-/// which sits before the epoch where the timer's clock has been set there.
+/// What an expiry's `timespec` names, or `None` when the genuine call would reject it: a duration
+/// for a relative arm, and an instant for an absolute arm, which may lie before the epoch.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn expiry_of(value: &libc::timespec, absolute: bool) -> Option<Nanos> {
     if absolute {
@@ -412,14 +372,12 @@ fn expiry_of(value: &libc::timespec, absolute: bool) -> Option<Nanos> {
     }
 }
 
-/// The relative arm an absolute one becomes on a timer whose clock is unknown, or `None` when the
-/// arm passes through as the program wrote it: it disarms the timer, it is relative, so that only
-/// the timer's own family could say how to scale it, or nothing fakes the clock it is read on.
+/// The relative arm an absolute arm becomes on a timer whose clock is unknown, or `None` when the
+/// arm passes through unchanged: a disarm, a relative arm, or a clock nothing fakes.
 ///
-/// Of [`clocks::LIKELIEST`], the expiry is read on the one whose reading lies nearest it, as
-/// [`wait::nearest`] has it, and armed as the time that clock has left to reach it, which the
-/// kernel then counts down on the timer's own clock. So the arm comes due when that clock reaches
-/// the expiry, and at once where it already has.
+/// The expiry is read on the clock of [`clocks::LIKELIEST`] that [`wait::nearest`] picks, and
+/// armed as the time that clock has left to reach it, which the kernel counts down on the timer's
+/// own clock.
 ///
 /// # Safety
 /// `new_value` must be null or valid for reads of an `itimerspec`.
@@ -455,10 +413,10 @@ unsafe fn armed_unrecorded(
     })
 }
 
-/// What an arm hands the kernel in place of the program's own, and with which flags, or `None`
-/// when it passes through as the program wrote it. `clock` is `None` for a timer whose clock is
-/// unknown, whose absolute arm goes in as a relative one; `absolute_flag` is the bit that says an
-/// expiry is absolute.
+/// The `itimerspec` and flags to arm with, or `None` when the arm passes through unchanged.
+///
+/// `clock` is `None` for a timer whose clock is unknown, whose absolute arm is passed as a
+/// relative arm. `absolute_flag` is the bit that marks an expiry absolute.
 ///
 /// # Safety
 /// `new_value` must be null or valid for reads of an `itimerspec`.
@@ -690,9 +648,7 @@ mod tests {
 
     #[test]
     fn a_disarm_is_its_own_conversion() {
-        // No session is installed in this process, so an arm that got as far as the keeper would
-        // answer `None` too. What this pins is that a zero expiry never gets that far: the answer
-        // is the same whatever the rate, so nothing can turn a disarm into an arm.
+        // No session is installed in this process, so the interval's conversion answers `None`.
         assert_eq!(
             armed(
                 Func::Setitimer,

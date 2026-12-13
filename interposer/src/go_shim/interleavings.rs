@@ -1,8 +1,6 @@
 //! The protocol the shims' assembly claims and gives back a scratch stack by, written out in Rust:
 //! run once in an ordinary test build, and under every interleaving `loom` drives in a build with
-//! `--cfg loom`, in an arena of a slot or two so that walks meet. The cases: two readers whose
-//! threads hash to one slot, readers finding the arena full and mapping spares at once, a freed
-//! spare serving the next reader, a nested read beside another thread's, and a refused mapping.
+//! `--cfg loom`, in an arena of a slot or two so that walks meet.
 //!
 //! Each step carries the ordering of the weaker of its two encodings, arm64's against x86's plain
 //! moves and locked exchanges. A free slot is spotted with a relaxed load (`ldr`) and claimed with

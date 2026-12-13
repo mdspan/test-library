@@ -1,8 +1,7 @@
-/* What `recvmmsg` leaves in its timeout when it receives nothing: refused for a descriptor that is
-   no socket, and with nothing waiting on a socket it may not block on. The kernel writes the time
-   not waited back only once a message has come, so in each the program's struct stays as it was
-   written, which a case holds against the run without the library. `far` is a timeout longer than
-   the library can count, whose `left` overflows and whose seconds stand on their own. */
+/* What `recvmmsg` leaves in its timeout when it receives nothing, on a descriptor that is no socket
+   and on a nonblocking receive with nothing waiting. The kernel writes the time not waited back
+   only once a message has come, so the struct stays as written. `far` is a timeout longer than the
+   library can count: its `left` overflows, and `far.seconds` reports its seconds. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>

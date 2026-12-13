@@ -1,20 +1,13 @@
-//! The auxiliary vector: the list of facts the kernel leaves above the environment for a program
-//! that wants to know how it was started.
+//! The auxiliary vector: the entries the kernel leaves above the environment on the initial stack.
 //!
-//! One of those facts is where the kernel put the thing a target reads the clock from:
-//! `AT_SYSINFO_EHDR` for the Linux vDSO, and `AT_TIMEKEEP` for the FreeBSD timekeep page. A target
-//! that skips libc finds the clock by walking this list, so rewriting the entry is what puts us in
-//! front of such a target: on Linux it points at a vDSO of ours, and on FreeBSD it is zeroed, which
-//! sends the Go runtime to the fallback routines interposed in its own text. The list is the
-//! process's own, on the initial stack, and it is written in place: there is nowhere else a program
-//! looks.
+//! One entry locates the clock source: `AT_SYSINFO_EHDR` for the Linux vDSO, `AT_TIMEKEEP` for the
+//! FreeBSD timekeep page. A target that skips libc finds the clock by walking the vector, so the
+//! entry is rewritten in place: on Linux it points at a vDSO of ours, and on FreeBSD it is zeroed,
+//! which sends the Go runtime to the fallback routines interposed in its own text.
 //!
-//! The vector sits just past the terminator of the environment the kernel laid out, which is the
-//! only way to its address. So it is found in the constructor, from the array
-//! [`crate::initial_env`] takes for that environment, and what is found is checked against the
-//! value libc itself answers for an entry the kernel gives every process. A vector found that way
-//! is also what says the array is the one the kernel laid out, rather than a copy somebody moved to
-//! the heap.
+//! The vector is found in the constructor, past the terminator of the array [`crate::initial_env`]
+//! takes for the environment, and checked against the value libc returns for an entry the kernel
+//! gives every process. A match also shows that the array is the one the kernel laid out.
 //!
 //! On FreeBSD the walk also keeps `AT_PHDR`, `AT_PHENT`, and `AT_PHNUM`, which locate the Go
 //! fallback routines in the program's own text: `elf_aux_info` answers none of the three.
@@ -28,16 +21,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::elf::{AT_PHDR, AT_PHENT, AT_PHNUM};
 
-/// The entry this platform names the clock's source in: the vDSO on Linux, and the timekeep page
-/// on FreeBSD.
+/// The entry that locates the clock source: the vDSO on Linux, the timekeep page on FreeBSD.
 #[cfg(all(feature = "vdso", target_os = "linux"))]
 const TAG: libc::c_ulong = common::platform::AT_SYSINFO_EHDR;
 #[cfg(all(feature = "vdso", target_os = "freebsd"))]
 const TAG: libc::c_ulong = WITNESS;
 
-/// The entry checked against libc's own reader, which the kernel gives every process: the address
-/// of the random bytes it seeds a process with on Linux, and of the timekeep page on FreeBSD. Both
-/// are addresses no other word past a copy of the environment would happen to hold.
+/// The entry checked against libc's own reader. The kernel gives every process one, and its value
+/// is an address that no word past a copy of the environment would hold.
 #[cfg(target_os = "linux")]
 const WITNESS: libc::c_ulong = libc::AT_RANDOM;
 #[cfg(target_os = "freebsd")]
@@ -46,16 +37,13 @@ const WITNESS: libc::c_ulong = common::platform::AT_TIMEKEEP as libc::c_ulong;
 /// The entry that ends the vector.
 const AT_NULL: libc::c_ulong = 0;
 
-/// How far the vector is walked before what is being walked is taken for something other than one.
-/// Longer than any kernel's, which runs to a couple of dozen entries.
+/// The bound on the walk. A kernel's vector runs to a couple of dozen entries.
 const MAX_ENTRIES: usize = 64;
 
-/// The highest tag a kernel has ever used, with room above it. A word past this is not a tag, so it
-/// says the walk left the vector: the environment was moved off the stack before we looked.
+/// Above every tag a kernel has used. A larger word shows that the walk left the vector.
 const MAX_TAG: libc::c_ulong = 1024;
 
-/// The vector counts both of an entry's words in the width a pointer has, which is what lets the
-/// value below be read and written as the address it carries.
+/// Both words of an entry are pointer-width, so the value is read and written as an address.
 const _: () = assert!(size_of::<usize>() == size_of::<libc::c_ulong>());
 
 /// One entry: which fact, and what it carries.
@@ -64,10 +52,8 @@ const _: () = assert!(size_of::<usize>() == size_of::<libc::c_ulong>());
 struct Entry {
     /// Which fact this is. [`AT_NULL`] ends the vector.
     tag: libc::c_ulong,
-    /// What it carries.
-    ///
-    /// Atomic because this word is what a thread the program starts later reads to find the vDSO,
-    /// and the release of the store below is what publishes the object behind the address.
+    /// What it carries. Atomic because a thread the program starts later reads this word to find
+    /// the vDSO, and the Release store in `point_at` publishes the object behind the address.
     value: AtomicUsize,
 }
 
@@ -79,17 +65,14 @@ static SLOT: AtomicPtr<Entry> = AtomicPtr::new(ptr::null_mut());
 #[cfg(feature = "vdso")]
 static GENUINE: AtomicUsize = AtomicUsize::new(0);
 
-/// This process's `AT_PHDR`, `AT_PHENT`, and `AT_PHNUM`, in that order, as the walk found them, or
-/// zero for any the walk did not find.
+/// This process's `AT_PHDR`, `AT_PHENT`, and `AT_PHNUM`, in that order, zero where not found.
 #[cfg(target_os = "freebsd")]
 static PROGRAM_HEADERS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 
-/// Finds the vector past the terminator of `strings` and keeps the entries the rest of the library
-/// reads. Says whether this process's vector is what follows `strings`, which holds for the
-/// environment the kernel laid out alone.
+/// Finds the vector past the terminator of `strings` and keeps the entries the library reads.
+/// Returns whether the vector follows `strings`, which holds only for the kernel's own array.
 ///
-/// Called once, from the constructor. Relaxed stores, because the constructor is the whole of this
-/// process at the time and every later reader is a thread it started afterwards.
+/// Called once, from the constructor. Relaxed stores: every reader is a thread started afterwards.
 ///
 /// # Safety
 /// `strings` must be a null-terminated array of pointers, and the words past its terminator must be
@@ -143,23 +126,20 @@ pub(crate) fn genuine() -> Option<usize> {
 pub(crate) fn point_at(base: usize) -> bool {
     let slot = SLOT.load(Ordering::Relaxed);
     let Some(entry) = (!slot.is_null()).then(|| {
-        // Safety: the pointer names an entry of this process's own auxiliary vector, which lives
-        // as long as the process does.
+        // Safety: the pointer names an auxiliary vector entry, which lives as long as the process.
         unsafe { &*slot }
     }) else {
         return false;
     };
-    // Release: whoever loads this address goes on to read the object behind it, so every store
-    // that built the object has to be visible to that reader first.
+    // Release: a reader that loads this address goes on to read the object behind it.
     entry.value.store(base, Ordering::Release);
     true
 }
 
-/// Zeroes the timekeep entry, so a Go runtime that reads it when it starts finds no page and falls
-/// back to the routine interposed in its own text. Says whether there was an entry to zero.
+/// Zeroes the timekeep entry, so a Go runtime finds no page at startup and falls back to the
+/// routine interposed in its own text. Returns whether there was an entry to zero.
 ///
-/// The same store [`point_at`] makes, Release for the same reason: the fallback it steers the
-/// runtime onto reads the session this process installed first.
+/// Release, as in [`point_at`]: the fallback reads the session this process installed first.
 #[cfg(all(feature = "vdso", target_os = "freebsd"))]
 pub(crate) fn withhold_timekeep() -> bool {
     point_at(0)
@@ -167,9 +147,6 @@ pub(crate) fn withhold_timekeep() -> bool {
 
 /// This process's `AT_PHDR`, `AT_PHENT`, and `AT_PHNUM`: where its program header array is, how
 /// long one entry is, and how many there are. `None` when any is absent.
-///
-/// A target that reads the clock without libc carries that code in the segments these headers
-/// describe.
 #[cfg_attr(
     not(any(test, all(target_os = "freebsd", feature = "vdso"))),
     expect(
@@ -209,8 +186,7 @@ unsafe fn walk(strings: *mut *mut c_char, wanted: usize) -> Option<&'static [Ent
     let mut strings = strings;
     // Past the environment's own terminator is where the vector starts.
     loop {
-        // Safety: the environment is a NUL-terminated array of strings, so this walk stops at its
-        // terminator.
+        // Safety: the environment is a NUL-terminated array, so this walk stops at its terminator.
         let string = unsafe { *strings };
         if string.is_null() {
             break;
@@ -222,8 +198,7 @@ unsafe fn walk(strings: *mut *mut c_char, wanted: usize) -> Option<&'static [Ent
     let entries: *const Entry = unsafe { strings.add(1) }.cast();
 
     for index in 0..MAX_ENTRIES {
-        // Safety: the walk stops at the terminator, at a tag no kernel uses, and at the bound
-        // above, so nothing past the end of a vector is read as one.
+        // Safety: the walk stops at the terminator, at a tag no kernel uses, and at `MAX_ENTRIES`.
         let at = unsafe { entries.add(index) };
         // Safety: as above.
         let entry = unsafe { &*at };
@@ -246,18 +221,14 @@ fn entry_of(vector: &'static [Entry], tag: libc::c_ulong) -> Option<&'static Ent
     vector.iter().find(|entry| entry.tag == tag)
 }
 
-/// What libc says the [`WITNESS`] entry carries, or zero when this process has nothing there.
-///
-/// This is what says the walk landed on the vector rather than on a copy of the environment
-/// somebody moved to the heap, so it has to come from libc's own reader rather than from the same
-/// walk: `getauxval` here, and `elf_aux_info` where that is the reader libc gives.
+/// The value of the [`WITNESS`] entry from libc's own reader, which is independent of the walk it
+/// validates, or zero when this process has no such entry.
 #[cfg(target_os = "linux")]
 fn witness_value() -> libc::c_ulong {
     // Safety: `getauxval` takes a tag and answers a number, touching nothing of ours.
     unsafe { libc::getauxval(WITNESS) }
 }
 
-/// The same, through the reader this platform's libc gives.
 #[cfg(target_os = "freebsd")]
 fn witness_value() -> libc::c_ulong {
     let mut at: *mut libc::c_void = ptr::null_mut();
@@ -277,9 +248,8 @@ mod tests {
 
     use super::*;
 
-    /// What the constructor found, which it had to find before naming the session in the
-    /// environment: a libc that grows the environment moves it off the stack the vector sits on,
-    /// and the walk past it stops being a walk to the vector.
+    /// The constructor found the entry. It walks before it names the session in the environment,
+    /// because a libc that grows the environment moves it off the stack the vector sits on.
     #[test]
     #[cfg(all(feature = "vdso", target_os = "linux"))]
     fn the_entry_was_found_and_what_the_kernel_left_in_it_was_kept() {
@@ -289,13 +259,10 @@ mod tests {
         assert_eq!(magic, [0x7f, b'E', b'L', b'F'], "the entry named no object");
     }
 
-    /// A libc that grows the environment copies it to the heap, where what follows the copy is
-    /// whatever the allocator put there. The walk has to refuse that rather than read it as a
-    /// vector.
+    /// The walk rejects the words that follow a copy of the environment on the heap.
     #[test]
     fn a_walk_that_lands_outside_a_vector_finds_nothing() {
-        // A terminator, and past it the words a copy on the heap is followed by: addresses, which
-        // are numbers no kernel uses for a tag.
+        // A terminator, then addresses, which no kernel uses as tags.
         let planted: [*mut c_char; 3] = [
             ptr::null_mut(),
             ptr::without_provenance_mut(0x4000_0000),

@@ -1,15 +1,13 @@
 //! The hook: a user's own function in front of the timekeeper.
 //!
 //! `LIBTIMEWARP_HOOK=/path/to/lib.so@4096` names a shared library and the size of the
-//! [arena](Hook::arena), the block of shared state every process of the session sees. The library
-//! is loaded into every process of the session, and every interposed call is channelled to one
-//! fixed symbol in it, [`ANSWER_SYMBOL`]. The hook answers the call or declines it; a declined
-//! call gets the keeper's answer, and so does every call when there is no hook.
+//! [arena](Hook::arena), the shared state every process of the session sees. Every process of the
+//! session loads the library and passes every interposed call to [`ANSWER_SYMBOL`] in it. The hook
+//! answers the call or declines it, and a declined call gets the keeper's answer.
 //!
-//! Adding an interposed function to the list is two lines here: a [`Func`] value, and a call to
-//! [`Hook::read_clock`] or [`Hook::convert`] with the [`Kind`] that function's conversion is. The
-//! gate, the genuine reading, the keeper's answer, and the status all come from there, so a new
-//! function cannot forget one of them.
+//! To add an interposed function, add a [`Func`] value and call [`Hook::read_clock`] or
+//! [`Hook::convert`] with its [`Kind`]. Those two handle the gate, the genuine reading, the
+//! keeper's answer, and the status.
 
 mod abi;
 mod gate;
@@ -37,9 +35,8 @@ pub struct Spec {
 impl Spec {
     /// The hook `value` names, or `None` when it names none.
     ///
-    /// An empty value reads as unset, like every other variable. The number after the last `@` is
-    /// the arena size; a size that is not a plain count of bytes leaves the whole value as the path,
-    /// so a directory with an `@` in its name is a path and not a parse error.
+    /// An empty value names none. The number after the last `@` is the arena size. A suffix that
+    /// is not a plain count of bytes leaves the whole value as the path, so a path may hold `@`.
     #[must_use]
     pub fn parse(value: &OsStr) -> Option<Self> {
         let bytes = value.as_bytes();
@@ -65,16 +62,14 @@ impl Spec {
 
     /// The path the session records, so an attacher with a stripped environment still loads it.
     ///
-    /// Absolute where the file can be found now, because a child that changed directory would never
-    /// find a relative one; as the user wrote it otherwise, because a bare library name is for the
-    /// loader's own search path to resolve.
+    /// Canonicalized where the file exists now, so a child that changed directory still finds
+    /// it. Otherwise as the user wrote it, for the loader's own search path to resolve.
     #[must_use]
     pub fn recorded_path(&self) -> PathBuf {
         std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone())
     }
 
-    /// How many bytes of arena the session file carries: the size asked for, raised to a whole
-    /// number of pages, and zero when none was asked for.
+    /// The arena bytes the session file carries: `arena_size` rounded up to whole pages.
     ///
     /// # Errors
     /// [`HookError::Oversized`] when a session file that size could not be built.
@@ -140,9 +135,8 @@ type Initialize = unsafe extern "C" fn(*mut c_void, u64) -> i32;
 
 /// A loaded hook library: the symbol every call goes to, and the arena it shares.
 ///
-/// Loading is a one-time cost at startup. A call is a branch on the gate, one genuine clock
-/// reading, a struct built on the stack, and an indirect call: no allocation, no lock, and nothing
-/// written to shared memory.
+/// A call takes the gate, reads the genuine clock once, builds a `Call` on the stack, and makes
+/// one indirect call: no allocation, no lock, and nothing written to shared memory.
 #[derive(Debug)]
 pub struct Hook {
     answer: Answer,
@@ -151,18 +145,16 @@ pub struct Hook {
     size: u64,
 }
 
-// Safety: the arena is shared memory and the symbol is process-global, so both are as valid in one
-// thread as in another. Whether the hook's own state is safe to share is the hook's contract; the
-// ABI says a hook that runs where a clock read runs keeps itself so.
+// Safety: the arena is shared memory and the symbol is process-global, so both are valid in every
+// thread. The ABI makes the hook responsible for the thread safety of its own state.
 unsafe impl Send for Hook {}
 // Safety: as for `Send`.
 unsafe impl Sync for Hook {}
 
 /// Loads the hook library at `path` and finds the symbols the ABI names.
 ///
-/// The arena comes afterwards, through [`Hook::open_arena`]: it lives in the session file, which a
-/// creator has not built yet at the point it loads the hook. Loading first is what lets a library
-/// that will not load leave the session directory untouched.
+/// The arena is attached afterwards, through [`Hook::open_arena`]. A creator loads the hook
+/// before it builds the session file, so a failed load leaves the session directory untouched.
 ///
 /// # Errors
 /// The [`HookError`] naming what the library could not do.
@@ -235,9 +227,8 @@ impl Hook {
 
     /// Points the hook at the arena inside the session file, and runs its `init` when asked to.
     ///
-    /// A creator runs `init` here, with the session file still under its private name, so the arena
-    /// is filled before any other process can see it. An attacher skips it: the arena it joins was
-    /// filled once, by the creator.
+    /// A creator runs `init` here with the session file still under its private name, so the
+    /// arena is filled before any other process can see it.
     ///
     /// # Errors
     /// [`HookError::Refused`] when the library's own `init` returns anything but 0.
@@ -258,14 +249,12 @@ impl Hook {
         Ok(self)
     }
 
-    /// A clock read: the genuine reading of `clock` becomes what the program sees, so the number to
-    /// convert and the genuine reading are the same one.
+    /// A clock read: the number to convert is the genuine reading of `clock`.
     ///
-    /// `keeper` is what the timekeeper answers, or `None` for a clock it leaves genuine, where the
-    /// genuine reading is the keeper's answer.
-    ///
-    /// `None` back means the keeper's answer stands: the hook declined, this thread is already
-    /// inside the hook, or the kernel would not read the clock.
+    /// `keeper` is the keeper's answer, or `None` for a clock the keeper leaves genuine, which
+    /// passes the genuine reading as the keeper's answer. Returns `None` when the keeper's answer
+    /// stands: the hook declined, this thread is already inside the hook, or the genuine read of
+    /// `clock` failed.
     #[must_use]
     #[inline]
     pub fn read_clock(
@@ -307,16 +296,13 @@ impl Hook {
         self.ask(&held, &call)
     }
 
-    /// A setter: the program asked the clock to show an instant, and the hook may take that set
-    /// into its own state instead of the keeper.
+    /// A setter: the program asked `clock` to show the instant `value`.
     ///
-    /// The fake-to-genuine instant shape, with `value` the instant the program asked for. A setter
-    /// is the one call with no number to decline to, so `keeper` carries the genuine instant that
-    /// one lands at, which is now; [`Status::Handled`] means the program sees success and `*out` is
-    /// ignored.
-    ///
-    /// [`Status::Declined`] means the keeper runs the set, which is also the answer when this
-    /// thread is already inside the hook or the kernel will not read `clock`.
+    /// Sent as `Kind::InstantToGenuine`. A setter has no keeper answer to decline to, so `keeper`
+    /// carries the genuine instant the set lands at, which is now. [`Status::Handled`] means the
+    /// program sees success and `*out` is ignored. [`Status::Declined`] means the keeper runs the
+    /// set, which is also the result when this thread is already inside the hook or the genuine
+    /// read of `clock` failed.
     #[must_use]
     #[inline]
     pub fn set(&self, func: Func, clock: libc::clockid_t, value: Nanos) -> Status {
@@ -350,8 +336,8 @@ impl Hook {
 
     /// One call into the hook. `held` is the gate, so this cannot be reached without it.
     ///
-    /// `*out` starts at the keeper's own answer, so a hook that reports handled without writing it
-    /// hands the program the keeper's number rather than whatever the stack held.
+    /// `*out` starts at the keeper's answer, so a hook that reports handled without writing
+    /// `*out` returns the keeper's answer.
     #[inline]
     fn ask(&self, _held: &gate::Held<'_>, call: &Call) -> Option<Nanos> {
         let mut out: i64 = call.keeper;
@@ -367,8 +353,7 @@ impl Hook {
 
 #[cfg(test)]
 impl Hook {
-    /// A hook around `answer` in this process, for the cases that exercise the seam itself without a
-    /// library on disk.
+    /// A hook around `answer` in this process, with no library on disk.
     fn stub(answer: Answer, arena: Option<NonNull<c_void>>, size: u64) -> Self {
         gate::prime();
         Self {
@@ -380,11 +365,8 @@ impl Hook {
     }
 }
 
-/// Drops the message the loader left in this thread.
-///
-/// `dlerror` reports and clears, so leaving ours set would hand the target program our message the
-/// next time it asked about a failure of its own. An optional symbol a library does not export is
-/// not a failure at all.
+/// Drops the message the loader left in this thread, so the target program's next `dlerror`
+/// reports only its own failures.
 fn clear_loader_error() {
     // Safety: `dlerror` takes nothing and reports on the calling thread alone.
     let _reported = unsafe { libc::dlerror() };
@@ -684,8 +666,7 @@ mod answering {
         assert_eq!(seen.kind, Kind::InstantToGenuine as u32);
         assert_eq!(seen.clock, platform::clock_id(clock::REALTIME));
         assert_eq!(seen.value, 1_234, "the instant the program asked for");
-        // A setter has no number to decline to, so the field carries the genuine instant the one
-        // it asked for lands at, which is now.
+        // A setter's `keeper` field carries the genuine instant the set lands at, which is now.
         assert_eq!(seen.keeper, seen.real_ns);
         assert!(seen.real_ns > 1_700_000_000 * Nanos::SECOND);
 

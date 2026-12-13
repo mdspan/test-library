@@ -291,9 +291,8 @@ fn convert(kind: Kind, value: &DeValue<'_>) -> Option<String> {
 
 /// A float as the plain decimal a duration is written in.
 ///
-/// TOML lets a float carry an exponent, `1e3`, which the duration grammar has no spelling for, so
-/// one written that way is written out. Any other float goes through as the document spells it,
-/// with every digit it has.
+/// The duration grammar has no exponent, so a TOML float written with one, such as `1e3`, is
+/// written out in full. Any other float passes through as the document spells it.
 fn in_decimal(float: &str) -> String {
     if !float.contains(['e', 'E']) {
         return float.to_owned();
@@ -314,9 +313,8 @@ fn line_of(text: &[u8], offset: usize) -> u32 {
 }
 
 /// A file's bytes, or `None` when there is no file at `path`: nothing by that name, a path through
-/// something that is not a directory, which is where `HOME=/dev/null` puts the user's file, or a
-/// path through a directory this process may not search, as a home is to a process that changed
-/// user and kept `HOME`. A file this process can see and may not read is one that cannot be read.
+/// a non-directory (`HOME=/dev/null`), or a path through a directory this process may not search
+/// (a process that changed user and kept `HOME`). A visible file it may not read is an error.
 fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, FileReason> {
     match read_file(path) {
         Ok(text) => Ok(Some(text)),
@@ -332,12 +330,10 @@ fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, FileReason> {
 
 /// The bytes of the regular file at `path`, or none at all from the null device.
 ///
-/// Every process reads this file before its `main`, so the open must come back whatever sits at
-/// the path: `O_NONBLOCK` makes the open of a FIFO with no writer return at once, and anything
-/// else that is no regular file, a FIFO or another device among them, is a file that cannot be
-/// read. The null device is the one exception, read as the empty file it stands for, because
-/// naming it is how a run reads no file at all. A symbolic link is followed, since a user's file
-/// is often one.
+/// Every process reads this file before its `main`, so the open must return whatever sits at the
+/// path: `O_NONBLOCK` makes the open of a FIFO with no writer return at once. Anything else that
+/// is not a regular file is an error, except the null device, which reads as an empty file so
+/// that naming it selects no file. A symbolic link is followed.
 #[expect(
     clippy::verbose_file_reads,
     reason = "the file is opened with `O_NONBLOCK` and checked to be a regular file before it is \

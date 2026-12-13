@@ -1,12 +1,11 @@
-/* Runs argv[1..] under a seccomp filter that refuses with EPERM every system call that could move
-   a Linux clock: clock_settime, clock_adjtime, adjtimex, and settimeofday with either pointer set.
-   A settimeofday with both pointers null sets nothing and is let through, so the kernel's own
-   privilege check still answers the library's probe.
+/* Runs argv[1..] under a seccomp filter that fails with EPERM every system call that could move a
+   Linux clock: clock_settime, clock_adjtime, adjtimex, and settimeofday with either pointer set.
+   A settimeofday with both pointers null sets nothing and passes, so the kernel's own privilege
+   check still answers the library's probe.
 
-   This is what lets a target hold CAP_SYS_TIME without any way to use it: whatever the library
-   does, or fails to do, a genuine set from the target or anything it starts is refused before the
-   kernel looks at it. The filter refuses every call of any other system call ABI, which is how a
-   64-bit process could otherwise reach the same calls under other numbers.
+   A target can therefore hold CAP_SYS_TIME while no genuine set from it or anything it starts
+   reaches the kernel. The filter also fails every call of any other system call ABI, through which
+   a 64-bit process could reach the same calls under other numbers.
 
    Exits 126 without running anything if the filter cannot be installed. */
 #ifdef __linux__

@@ -10,8 +10,7 @@ repository.workspace = true
 workspace = true
 
 [features]
-# The crates above pass their own `vdso` feature down to it. Here it decides only what a new
-# session records when nothing says whether to pose as the vDSO.
+# Decides what a new session records when nothing says whether to pose as the vDSO.
 vdso = []
 
 [dependencies]
@@ -22,7 +21,7 @@ toml = { version = "1.1.8", default-features = false, features = ["parse", "std"
 [dev-dependencies]
 tempfile = "3.24.0"
 
-# The registry a forked child closes its parent's write locks from is modelled under loom, which
-# drives the interleavings of an acquire against a fork. Pulled in only for a `--cfg loom` run.
+# Model-checks the registry a forked child closes its parent's write locks from. Used only by a
+# `--cfg loom` run.
 [target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"

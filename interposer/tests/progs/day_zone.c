@@ -1,13 +1,11 @@
-/* What `gettimeofday` leaves in the obsolete timezone a program hands it, and what `ftime` writes in
-   its own two zone fields where there is an `ftime`, reported under `ftime.`. The fields start out
-   holding values no zone has, so a call that leaves them alone shows as one.
+/* What `gettimeofday` writes to the obsolete timezone argument, and what `ftime`, where it exists,
+   writes to its two zone fields. The fields start with values no zone has, so a call that leaves
+   them unwritten is visible. Preloaded, so the same program runs without the library.
 
-   Preloaded rather than linked against the library, so the same program runs without it.
-
-   `rc` is what the call answered, and `minuteswest` and `dsttime` the two fields after it. On
-   Linux the same call is made again by number, through `syscall()`, which the kernel answers
-   whatever libc's own function does with the argument, and reported under `sys.`;
-   `sys.available` says whether it was. */
+   Reports `rc`, `minuteswest`, and `dsttime` for the libc call. On Linux the call is repeated
+   under `sys.` through `syscall()`, which the kernel answers whatever libc's own function does
+   with the argument. `ftime` is reported under `ftime.`. `sys.available` and `ftime.available`
+   say whether each call was made. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <sys/time.h>

@@ -2,12 +2,9 @@
 //! architectures, and the Mach counters a deployment target may predate. For FreeBSD it names the
 //! symbol version five of the library's definitions carry.
 //!
-//! macOS keeps several spellings of one function, and which of them exist is the architecture's:
-//! `x86_64` carries the suffixed forms the ABI a program was compiled against picks, and aarch64
-//! carries none of them. A name that is not there is a link that fails rather than a row that goes
-//! missing quietly, so each one is asked of the linker for the target architecture before it is
-//! named in the source. The Mach counters that arrived after the first release go the same way: a
-//! deployment target older than they are has `mach_absolute_time` and not its three neighbours.
+//! `x86_64` macOS carries suffixed spellings of some functions and aarch64 carries none. Naming a
+//! missing symbol in the source fails the link, so each name is probed with the linker for the
+//! target architecture first.
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -28,9 +25,8 @@ fn main() {
 /// Names `FBSD_1.5` to the linker as a version node of the library, for the five definitions the
 /// FreeBSD arm puts under it.
 ///
-/// A version script of its own, beside the anonymous one rustc lists the exports in. lld, the
-/// linker FreeBSD ships, takes the two together; GNU ld refuses an anonymous script beside a named
-/// node, so on FreeBSD the library links with lld alone.
+/// The script sits beside the anonymous one rustc lists the exports in. lld accepts the two
+/// together and GNU ld rejects them, so on FreeBSD the library links with lld alone.
 fn freebsd_versions() {
     if var("CARGO_CFG_TARGET_OS").as_deref() != Some("freebsd") {
         return;
@@ -47,25 +43,21 @@ fn freebsd_versions() {
     }
 }
 
-/// The `cfg` that says the `stat` filling the buffer this libc declares is spelled `stat$INODE64`,
-/// and its three neighbours the same way, which is so on `x86_64` and nowhere else.
+/// The `cfg` set where the `stat` that fills the buffer this libc declares is spelled
+/// `stat$INODE64`, and its three neighbors likewise: on `x86_64` only.
 ///
-/// Not asked of the linker. The plain names exist on `x86_64` as well and fill a narrower buffer of
-/// another shape, so a build that took a failed probe for a missing name would bind the rows to
-/// them and rewrite that buffer at the wrong offsets. The suffixed names are the only ones there
-/// are for the wider buffer on that architecture: a libSystem without them is a link that fails.
+/// Set with no linker probe: the plain names also exist on `x86_64` and fill a narrower buffer of
+/// another shape, so the rows bind the suffixed names or the link fails.
 const WIDE_STAT: &str = "darwin_inode64";
 
 /// The names of libSystem's that this build asks the linker about: the `cfg` each one sets, the
 /// symbol itself, and the architecture it is expected on, or `None` for one expected on all.
 ///
-/// `select$1050` is the conforming spelling a program that is not asking for the Darwin extensions
-/// gets, and `select$DARWIN_EXTSN` the one it gets when it is. `pselect` is asked about the second
-/// of those alone: its `$1050` is the name the `libc` crate binds on `x86_64`, which the row for it
-/// names without asking. `kevent_qos` is a name Apple keeps private, so whether the SDK lets
-/// anything link against it is a question rather than an assumption. The three Mach counters below
-/// arrived together, later than the one every release has had, so a deployment target older than
-/// that keeps `mach_absolute_time` and none of them.
+/// `select$1050` is the conforming spelling, and `select$DARWIN_EXTSN` the one a program asking
+/// for the Darwin extensions gets. `pselect$1050` is not listed: the `libc` crate binds it on
+/// `x86_64`, so its row names it with no probe. `kevent_qos` is private to Apple, so the SDK may
+/// not allow linking against it. The three Mach counters arrived later than `mach_absolute_time`,
+/// so an older deployment target lacks them.
 const DARWIN_NAMES: &[(&str, &str, Option<&str>)] = &[
     ("darwin_select_1050", "select$1050", Some("x86_64")),
     ("darwin_select_extsn", "select$DARWIN_EXTSN", Some("x86_64")),
@@ -90,10 +82,8 @@ const DARWIN_NAMES: &[(&str, &str, Option<&str>)] = &[
 
 /// Sets a `cfg` for every name of [`DARWIN_NAMES`] the target's own libSystem exports.
 ///
-/// A name that is missing simply gets no row in the interpose table and no lookup, which is the
-/// call going unfaked rather than a library that will not link. One missing where this
-/// architecture was meant to have it says so, because that is a row lost rather than a row that
-/// was never there.
+/// A missing name gets no row in the interpose table and no lookup, so the call goes unfaked. A
+/// name missing on an architecture it is expected on produces a build warning.
 fn darwin_names() {
     if var("CARGO_CFG_TARGET_OS").as_deref() != Some("macos") {
         return;
@@ -118,8 +108,7 @@ fn darwin_names() {
 }
 
 /// Which compilers to ask about libSystem, most specific first: the ones named for the target,
-/// and then `CC` or a bare `cc` whichever machine this is, since the probe names the architecture
-/// it asks about and Apple's compiler answers for either from either.
+/// then `CC` or a bare `cc` on any host, because Apple's compiler targets either architecture.
 fn darwin_compilers() -> Vec<String> {
     let target = var("TARGET").unwrap_or_default();
     let mut named = compilers(&target);
@@ -131,8 +120,8 @@ fn darwin_compilers() -> Vec<String> {
 
 /// Whether `compiler` can link a reference to `symbol` against libSystem for `arch`.
 ///
-/// The architecture is named rather than left to the compiler's default, because the suffixed
-/// spellings are `x86_64`'s and a build for one may well be running on the other.
+/// The architecture is passed explicitly, because the suffixed spellings are `x86_64`'s and the
+/// host may be the other architecture.
 fn links(compiler: &str, arch: &str, symbol: &str) -> bool {
     let Some(out) = var("OUT_DIR") else {
         return false;
@@ -165,8 +154,7 @@ fn links(compiler: &str, arch: &str, symbol: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-/// What clang calls an architecture cargo names another way: `aarch64` is `arm64` to Apple's
-/// tools, and everything else is spelled the same on both sides.
+/// clang's name for a cargo architecture: `aarch64` is `arm64` to Apple's tools.
 const fn clang_arch(arch: &str) -> &str {
     if matches!(arch.as_bytes(), b"aarch64") {
         "arm64"
@@ -177,8 +165,7 @@ const fn clang_arch(arch: &str) -> &str {
 
 /// Which compilers to ask, most specific first, in the order the `cc` crate reads them.
 ///
-/// A bare `cc` is listed for a native build alone. On a cross build it is this machine's compiler,
-/// which [`darwin_compilers`] adds where it can answer for the target.
+/// A bare `cc` is listed for a native build alone: on a cross build it is the host's compiler.
 fn compilers(target: &str) -> Vec<String> {
     let mut named = Vec::new();
     for name in [

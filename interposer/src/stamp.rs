@@ -1,32 +1,20 @@
 //! File timestamps: the bodies behind the names every platform arm exports.
 //!
-//! A timestamp has to agree with the clock, so a file written just now shows a modification time
-//! of about now whatever the wall clock has been set to. A read carries the genuine timestamp
-//! forward from a paired sample of the two nows, `fake_now + rate * (ts - real_now)`, and a set
-//! measures the instant the program named back to a genuine one, `real_now + (ts - fake_now) /
-//! rate`. The rule is the Realtime family's alone: a file timestamp is a wall-clock instant, and
-//! no other family has one to offer.
+//! A read converts the buffer the genuine call filled, as `fake_now + rate * (ts - real_now)`
+//! from a paired sample of the two nows. A set converts a copy of the program's pair, as
+//! `real_now + (ts - fake_now) / rate`. The rule is the Realtime family's alone, because a file
+//! timestamp is a wall-clock instant.
 //!
-//! Both directions are the instant shapes the hook sees: genuine to fake for a read, fake to
-//! genuine for a set. The keeper answers what the hook declines, and a session on the null keeper
-//! leaves every timestamp as the filesystem wrote it.
+//! The hook converts first, and the keeper converts what the hook declines. A session on the null
+//! keeper leaves every timestamp as the filesystem wrote it.
 //!
-//! A read converts the buffer the genuine call filled. A set converts a copy of what the program
-//! asked for, never the program's own buffer, and leaves `UTIME_NOW` and `UTIME_OMIT` alone: they
-//! name no instant, so there is nothing in them to convert. The genuine instant keeps every
-//! nanosecond the conversion gives it, so a converted pair is set through `utimensat` or
-//! `futimens` whichever call named it, and reads back as what the program set. A pair the
-//! platform refuses is not converted at all: it goes to the genuine call as the program wrote it,
-//! which refuses it at the point and with the `errno` it would have without us.
+//! A set leaves `UTIME_NOW` and `UTIME_OMIT` alone, which name no instant. A converted pair is set
+//! to the nanosecond through `utimensat` or `futimens`, whichever call named it. A pair the
+//! platform rejects goes unconverted to the genuine call, which fails with its own `errno`.
 //!
-//! `statx`, the `64` names and the `__xstat` family are Linux's alone, and the birth time inside a
-//! `stat` buffer is the BSDs', so each carries a `cfg` of its own. So does `utime`: FreeBSD's libc
-//! builds it out of one call to `utimes`, which we already take over, and the arm there leaves the
-//! set to that call rather than converting it twice. libSystem builds it out of `utimes` too, but
-//! the program's call to `utime` reaches nothing of ours through that inner call on arm64, so the
-//! macOS arm catches `utime` itself. libSystem's `lutimes` sets anything but a link through
-//! `utimes` as well, so on macOS a set the library makes the way libSystem would is built here
-//! from the same inner calls.
+//! FreeBSD's libc builds `utime` from one call to `utimes`, which is interposed, so `utime` has no
+//! body there. libSystem builds it the same way, but on arm64 that inner call does not reach the
+//! interposer, so the macOS arm interposes `utime` itself.
 
 #[cfg(target_os = "linux")]
 use std::ffi::c_uint;
@@ -49,9 +37,6 @@ const STAT_VER: c_int = 0;
 
 /// What the session shows for a genuine file timestamp, or `None` when it stands as the filesystem
 /// recorded it: this process runs on genuine time, or the session keeps none.
-///
-/// The hook goes first, in the genuine-to-fake instant shape, and the keeper answers what it
-/// declines.
 #[inline]
 fn shown(func: Func, stamp: Nanos) -> Option<Nanos> {
     let keeper = timestamp_shown(state::session()?, stamp);
@@ -84,15 +69,13 @@ fn stored(func: Func, stamp: Nanos) -> Option<Nanos> {
     })
 }
 
-/// How many timestamps one `stat` buffer carries: the three POSIX names everywhere, and the
-/// birth time besides on a platform whose buffer has room for it.
+/// Timestamps per `stat` buffer: the three POSIX ones, plus the birth time where the buffer has it.
 #[cfg(any(target_os = "freebsd", target_os = "macos"))]
 const STAMPS: usize = 4;
 #[cfg(not(any(target_os = "freebsd", target_os = "macos")))]
 const STAMPS: usize = 3;
 
-/// A filled `stat` buffer, whichever of the shapes a libc has: the timestamps it carries, to
-/// rewrite where they lie.
+/// A filled `stat` buffer of any libc's shape: the timestamps it carries, to rewrite in place.
 trait Stamped {
     /// Every timestamp in the buffer, as the `(seconds, nanoseconds)` pair each is spelled in.
     fn stamps(&mut self) -> [(&mut crate::TimeT, &mut i64); STAMPS];
@@ -122,9 +105,8 @@ impl Stamped for libc::stat64 {
     }
 }
 
-/// The instant a timestamp's `(seconds, nanoseconds)` pair names, or `None` when it lies outside
-/// the range a count of nanoseconds holds, about 1678 to 2262. A filesystem holds timestamps past
-/// that range, and each such one passes through unconverted.
+/// The instant a timestamp's `(seconds, nanoseconds)` pair names, or `None` outside the range a
+/// count of nanoseconds holds, about 1678 to 2262. Such a timestamp passes through unconverted.
 #[inline]
 fn instant(seconds: i64, nanos: i64) -> Option<Nanos> {
     seconds
@@ -133,15 +115,13 @@ fn instant(seconds: i64, nanos: i64) -> Option<Nanos> {
         .map(Nanos)
 }
 
-/// Whether the timestamp at `place` in a `stat` buffer is the kernel's word for a birth time the
-/// filesystem does not keep: on FreeBSD, the last of the four, at one second before 1970 to the
-/// nanosecond. It names no instant, so it stands as the kernel wrote it.
+/// Whether the timestamp at `place` is the kernel's marker for a birth time the filesystem lacks:
+/// the last of the four, at exactly one second before 1970. It is left unconverted.
 #[cfg(target_os = "freebsd")]
 const fn no_birth_time(place: usize, seconds: crate::TimeT, nanos: i64) -> bool {
     place == STAMPS - 1 && seconds == -1 && nanos == 0
 }
 
-/// The same where the kernel has no such word, and every timestamp is one.
 #[cfg(not(target_os = "freebsd"))]
 const fn no_birth_time(_place: usize, _seconds: crate::TimeT, _nanos: i64) -> bool {
     false
@@ -184,10 +164,8 @@ unsafe fn stat_result<T: Stamped>(func: Func, result: Option<c_int>, buf: *mut T
 /// Declares the genuine side of one `stat` name: the function itself, and the `__xstat` form a
 /// libc that exports no such name routes it through.
 ///
-/// glibc exported these under their own names for the first time at 2.33, and kept the `__xstat`
-/// forms for the programs built against an older one. So the pair covers both eras from one build,
-/// whichever of the two names a program itself calls. FreeBSD's and macOS's libcs have only ever
-/// had the plain name, so there the fallback is left out and a missing name is a missing name.
+/// glibc exports the plain names from 2.33 and keeps the `__xstat` forms for programs built
+/// against an older glibc, so the pair covers both. The fallback exists on Linux only.
 macro_rules! genuine_stat {
     ($(
         $(#[$doc:meta])*
@@ -255,10 +233,8 @@ genuine_stat! {
     );
 }
 
-// The `64` names, which musl has exported none of since 1.2.4: its loader points a program's own
-// references to them at the plain functions instead. A program that reaches ours by such a name
-// finds no genuine function of that name, so it gets the plain one, whose buffer is the same on
-// every 64-bit Linux libc.
+// musl has exported none of the `64` names since 1.2.4, so a program that reaches ours by such a
+// name gets the plain function, whose buffer is the same on every 64-bit Linux libc.
 #[cfg(target_os = "linux")]
 const _: () = assert!(size_of::<libc::stat64>() == size_of::<libc::stat>());
 
@@ -413,10 +389,8 @@ pub(crate) unsafe fn fstatat64(
     unsafe { stat_result(Func::Fstatat, result, buf) }
 }
 
-// The `__xstat` family, which glibc before 2.33 routes `stat` and its neighbours through. A
-// program built against such a glibc calls these and never the plain names, and every later glibc
-// still exports them for it, so they are taken over whichever glibc this is. The version the
-// program passes is its own and travels untouched.
+// The `__xstat` family, which glibc before 2.33 routes `stat` and its neighbours through and every
+// later glibc still exports. The version the program passes travels untouched.
 
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `stat`.
@@ -546,10 +520,8 @@ struct StatxTimestamp {
 
 /// The buffer `statx` fills, in the kernel's own shape.
 ///
-/// Declared here rather than taken from a libc binding, because only some of the Linux libcs we
-/// build against declare `statx` at all, and the kernel's shape is the same under every one. Only
-/// the mask and the four timestamps are named: everything else travels between the kernel and the
-/// program untouched, so it is bytes here rather than fields.
+/// Declared here because only some Linux libcs declare `statx`, and the kernel's shape is the same
+/// under every one. Only the mask and the four timestamps are named; the rest is opaque bytes.
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
 #[repr(C)]
@@ -621,8 +593,7 @@ impl Statx {
     }
 }
 
-/// Linux's own `stat`, which carries the birth time the older buffers have no room for and says in
-/// its mask which timestamps it filled.
+/// `statx`, whose buffer carries the birth time and a mask of the timestamps the kernel filled.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `buf` null or valid for writes of a `statx`.
@@ -680,10 +651,9 @@ unsafe fn statx_by_number(
 }
 
 /// Shows what the session shows in the timestamps of a `statx` buffer the kernel has just filled
-/// for a call made by number. libc has a function for that call, and libuv, and with it every
-/// program on Node, makes it through `syscall()` all the same.
+/// for a call made by number, as libuv makes it through `syscall()`.
 ///
-/// The kernel copies the buffer out wherever it lies, so it is read and written back the same way.
+/// The kernel copies the buffer out at any alignment, so it is read and written back unaligned.
 ///
 /// # Safety
 /// `buf` must be valid for reads and writes of a `statx`, with no alignment asked of it.
@@ -697,8 +667,7 @@ pub(crate) unsafe fn statx_filled(buf: *mut Statx) {
     unsafe { buf.write_unaligned(filled) };
 }
 
-/// The pair of instants a set names, as `utimensat` takes them: the access time, then the
-/// modification time.
+/// The two instants a set names, in the order `utimensat` takes them: access, then modification.
 type Pair = [libc::timespec; 2];
 
 /// The two values a set names, or `None` for the null pointer that asks for the current time.
@@ -719,9 +688,8 @@ const unsafe fn read_two<T: Copy>(times: *const T) -> Option<[T; 2]> {
     Some([first, second])
 }
 
-/// Whether the platform refuses a `timespec` a set names, which it does with `EINVAL` from the
-/// call itself. Linux and FreeBSD refuse nanoseconds outside `0..1e9` other than `UTIME_NOW` and
-/// `UTIME_OMIT`. libSystem hands every value to `setattrlistat`, which refuses none.
+/// Whether the platform fails a set naming `ts` with `EINVAL`: Linux and FreeBSD for nanoseconds
+/// outside `0..1e9` other than `UTIME_NOW` and `UTIME_OMIT`, and macOS's `setattrlistat` for none.
 #[inline]
 fn refused_timespec(ts: &libc::timespec) -> bool {
     cfg!(not(target_os = "macos"))
@@ -740,8 +708,7 @@ fn refused_timeval(tv: &libc::timeval) -> bool {
 /// The genuine pair a fake one becomes, each instant to the nanosecond, or `None` when nothing in
 /// it is one this session converts.
 ///
-/// `UTIME_NOW` and `UTIME_OMIT` sit in the nanoseconds field and name no instant, one asking for
-/// the current time and the other for no change at all, so both pass through untouched.
+/// `UTIME_NOW` and `UTIME_OMIT` sit in the nanoseconds field, name no instant, and pass through.
 #[inline]
 fn stored_pair(func: Func, mut pair: Pair) -> Option<Pair> {
     let mut converted = false;
@@ -761,8 +728,7 @@ fn stored_pair(func: Func, mut pair: Pair) -> Option<Pair> {
 }
 
 /// The genuine pair a fake `timespec` pair becomes, or `None` when the program's own pair goes to
-/// the genuine call: no pair at all, one the platform refuses, which leaves the refusal and its
-/// `errno` to that call, or nothing in it this session converts.
+/// the genuine call: a null pair, one the platform rejects, or one the session converts nothing in.
 ///
 /// # Safety
 /// `times` must be null or valid for reads of two `timespec`s.
@@ -776,8 +742,7 @@ unsafe fn stored_timespecs(func: Func, times: *const libc::timespec) -> Option<P
     stored_pair(func, asked)
 }
 
-/// The same for a `timeval` pair, which has no `UTIME_NOW` to leave alone. What it becomes is a
-/// `timespec` pair, which carries the nanoseconds a converted instant has.
+/// The same for a `timeval` pair, returned as a `timespec` pair to keep the converted nanoseconds.
 ///
 /// # Safety
 /// `times` must be null or valid for reads of two `timeval`s.
@@ -791,9 +756,8 @@ unsafe fn stored_timevals(func: Func, times: *const libc::timeval) -> Option<Pai
     stored_pair(func, asked.map(|tv| timespec_of(&tv)))
 }
 
-/// The `timespec` that names what a `timeval` names, field by field, so a pair outside the range
-/// an instant holds reaches the genuine call as written. The microseconds are 64 bits on Linux and
-/// FreeBSD and 32 on macOS.
+/// A `timeval` as a `timespec`, field by field, so a pair outside the range an instant holds
+/// reaches the genuine call as written. `tv_usec` is 64 bits on Linux and FreeBSD, 32 on macOS.
 #[inline]
 fn timespec_of(tv: &libc::timeval) -> libc::timespec {
     fn nanos_of<T: Into<i64>>(micros: T) -> i64 {
@@ -805,7 +769,7 @@ fn timespec_of(tv: &libc::timeval) -> libc::timespec {
     }
 }
 
-/// The same for the pair of whole seconds `utime` takes, which no platform refuses.
+/// `stored_timespecs` for the pair of whole seconds `utime` takes, which no platform rejects.
 ///
 /// # Safety
 /// `times` must be null or valid for reads of a `utimbuf`.
@@ -823,7 +787,7 @@ unsafe fn stored_utimbuf(times: *const libc::utimbuf) -> Option<Pair> {
 
 /// Sets a converted pair on `path` to the nanosecond, following a link at its end unless `flags`
 /// holds `AT_SYMLINK_NOFOLLOW`. This is the system call current glibc and musl build `utime`,
-/// `utimes` and `lutimes` out of, so the set is theirs with the nanoseconds left in.
+/// `utimes` and `lutimes` out of.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated path.
@@ -880,9 +844,8 @@ unsafe fn set_through_utimensat(
     c_int::try_from(set).unwrap_or(-1)
 }
 
-/// Sets a converted pair on `path` to the nanosecond through the genuine `utimensat`, following a
-/// link at its end unless `flags` holds `AT_SYMLINK_NOFOLLOW`. The kernel sets it through the same
-/// `setutimes` the `utimes` family ends in.
+/// Sets a converted pair on `path` to the nanosecond through the genuine `utimensat`. The kernel
+/// sets it through the same `setutimes` the `utimes` family ends in.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated path.
@@ -901,13 +864,12 @@ fn set_descriptor(fd: c_int, pair: &Pair) -> Option<c_int> {
     unsafe { genuine::futimens(fd, pair.as_ptr()) }
 }
 
-/// Sets a converted pair on `path` to the nanosecond through the genuine `utimensat`, following a
-/// link at its end unless `flags` holds `AT_SYMLINK_NOFOLLOW`.
+/// Sets a converted pair on `path` to the nanosecond through the genuine `utimensat`.
 ///
-/// libSystem's `utimensat` is `setattrlistat`, which refuses a caller that does not own the file
-/// with `EACCES` where `utimes` answers `EPERM`. So when it fails, the set is made again the way
-/// libSystem's `utime`, `utimes` and `lutimes` make it, on the pair rounded up to microseconds,
-/// and that answer stands.
+/// libSystem's `utimensat` is `setattrlistat`, which fails a caller that does not own the file
+/// with `EACCES` where `utimes` fails with `EPERM`. So a failed set is made again the way
+/// libSystem's `utime`, `utimes`, and `lutimes` make it, on the pair rounded up to microseconds,
+/// and that result is returned.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated path.
@@ -980,10 +942,9 @@ unsafe fn set_utimbuf(path: *const c_char, times: *const libc::utimbuf) -> Optio
     unsafe { genuine::utime(path, times) }
 }
 
-/// Sets the pair a `utimbuf` names through the genuine `utimes`, as libSystem's own `utime` does.
-/// That inner call crosses into another library of the shared cache, which reaches our `utimes`
-/// row on `x86_64`, so the pair is handed to the genuine `utimes` from here instead, past every
-/// row.
+/// Sets the pair a `utimbuf` names through the genuine `utimes`, as libSystem's own `utime` sets
+/// it. libSystem's inner call crosses into another library of the shared cache, which reaches our
+/// `utimes` row on `x86_64`, so the genuine `utimes` is called from here.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `times` null or valid for reads of a `utimbuf`.
@@ -1066,11 +1027,10 @@ unsafe fn set_without_following(path: *const c_char, times: *const libc::timeval
     unsafe { genuine::lutimes(path, times) }
 }
 
-/// Sets a pair on `path` itself the way libSystem's own `lutimes` does: through the genuine
+/// Sets a pair on `path` itself the way libSystem's own `lutimes` sets it: through the genuine
 /// `utimes` for anything but a link, and through `setattrlist` on a link, with the genuine now
-/// where the program named no pair. libSystem's call to `utimes` crosses into another library of
-/// the shared cache, which reaches our `utimes` row on `x86_64`, so the pair is set from here,
-/// already converted once.
+/// for a null pair. libSystem's call to `utimes` reaches our `utimes` row on `x86_64`, so the
+/// already converted pair is set from here.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated path, and `times` null or valid for reads of two
@@ -1112,8 +1072,7 @@ unsafe fn set_without_following(path: *const c_char, times: *const libc::timeval
         fileattr: 0,
         forkattr: 0,
     };
-    // The values follow the order of their bits in the list, which puts the modification time
-    // first.
+    // The values follow the order of their bits in the list: the modification time first.
     let mut values = [modified, access];
     // Safety: the caller guarantees `path`, and the list and the values are live and as long as
     // the call is told.

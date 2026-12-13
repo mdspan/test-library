@@ -1,12 +1,10 @@
 //! What a Go thread runs under a synthetic vDSO entry on aarch64, read out of the machine code.
 //!
-//! A Go runtime built without cgo keeps its goroutine pointer in x28, and its signal handler takes
-//! the pointer from there. A Go thread inside one of the entries can take a signal at any
-//! instruction, so every instruction it runs there either leaves x28 as the runtime left it or
-//! runs with signals held back. The library holds them around the hook and around everything that
-//! calls into libc or writes a log line. The read path between those is ordinary compiled code,
-//! which nothing in the compiler keeps off x28: these cases check that the release build a user
-//! loads does keep off it, and that the kernel's clock the read path calls does too.
+//! A Go runtime built without cgo keeps its goroutine pointer in x28, and its signal handler reads
+//! it from there. A signal can arrive at any instruction of an entry, so every instruction either
+//! leaves x28 untouched or runs with signals held. The library holds signals around the hook, libc
+//! calls, and log lines. These cases check that the rest of the read path in the release build,
+//! and the kernel's clock it calls, never use x28.
 #![cfg(all(target_os = "linux", target_arch = "aarch64"))]
 #![expect(
     clippy::unwrap_used,
@@ -34,10 +32,8 @@ const UNWALKED: &[&str] = &[
 ];
 
 /// The one function of another object the read path may call outside a held stretch: a leaf that
-/// keeps to the scratch registers in every libc, which reads the auxiliary vector for the lookup
-/// of the kernel's vDSO that the constructor makes before any entry exists. `__errno_location` is
-/// not among them: an entry answers a refusal in its return, on a thread that may have no `errno`
-/// of libc's to find.
+/// keeps to the scratch registers in every libc. `__errno_location` is not allowed: an entry
+/// returns its error, on a thread that may have no libc `errno`.
 const FOREIGN: &[&str] = &["getauxval"];
 
 /// The branches that can leave a function for the start of another.
@@ -48,8 +44,7 @@ const INDIRECT: &[&str] = &[
     "blr", "br", "blraa", "blraaz", "blrab", "blrabz", "braa", "braaz", "brab", "brabz",
 ];
 
-/// The instructions after which the next one does not run: an unconditional branch and the
-/// returns.
+/// The instructions that never fall through: an unconditional branch and the returns.
 const ENDS: &[&str] = &["b", "ret", "retaa", "retab"];
 
 /// One function of a disassembly.
@@ -142,9 +137,8 @@ fn destination(mnemonic: &str, operands: &str) -> Option<(u64, String)> {
     Some((address, symbol.to_owned()))
 }
 
-/// The address of every instruction of `code` a run from `start` can reach: each direct branch is
-/// taken, and each instruction but those in [`ENDS`] and [`INDIRECT`] also falls through to the
-/// next. A run that reaches an address `code` has no instruction at fails the case.
+/// Every address of `code` a run from `start` can reach, taking each direct branch and falling
+/// through all but [`ENDS`] and [`INDIRECT`]. An address with no instruction fails the case.
 fn reachable(code: &BTreeMap<u64, (String, String)>, start: u64, listing: &str) -> BTreeSet<u64> {
     const WIDTH: u64 = 4;
     let mut reached = BTreeSet::from([start]);

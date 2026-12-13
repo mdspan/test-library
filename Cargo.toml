@@ -38,13 +38,11 @@ cargo = { level = "warn", priority = -1 }
 # No crate here is published, so keywords, categories and a readme would be metadata for nobody.
 cargo_common_metadata = "allow"
 
-# Contradicts rustc's `unreachable_pub`, which wants `pub(crate)` on exactly the items this wants
-# left `pub`. We keep `unreachable_pub`, because it names the visibility an item really has.
+# Conflicts with rustc's `unreachable_pub`, which is kept.
 redundant_pub_crate = "allow"
 
-# Restriction lints, which are opt-in one at a time by design. These are the ones that matter for a
-# library that runs inside someone else's process: no panicking, no hidden arithmetic, every unsafe
-# block justified.
+# Restriction lints for a library that runs inside another program's process: no panicking, no
+# hidden arithmetic, every unsafe block justified.
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 as_underscore = "warn"

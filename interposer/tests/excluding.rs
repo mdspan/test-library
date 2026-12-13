@@ -49,8 +49,6 @@ fn a_command_on_the_skip_list_runs_genuine_and_its_own_child_is_faked_again() {
         .arg("child")
         .run();
 
-    // The shell is faked, the excluded command in the middle sees genuine time, and its own
-    // child, another `relay`, is faked again on the same session.
     report.assert_wall_clock("shell", -2 * HOUR);
     report.assert_wall_clock("excluded", 0);
     report.assert_wall_clock("child", -2 * HOUR);

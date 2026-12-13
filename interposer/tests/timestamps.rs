@@ -1,14 +1,11 @@
 //! File timestamps: what a `stat` shows for a file written just now, where a `touch` with an
 //! explicit time lands, and that only the Realtime family has any say in either.
 //!
-//! The target preloads the library, the way a program under it ordinarily does, and reports the
-//! faked wall clock either side of its readings so a case can ask whether the timestamps agree
-//! with the clock without knowing what the clock was set to.
+//! The target preloads the library and reports the faked wall clock either side of its readings,
+//! so a case compares the timestamps with the clock whatever the clock was set to.
 //!
-//! The lists below are this platform's own: the `64` spellings and `statx` are Linux's, and the
-//! birth time is inside the `stat` buffer wherever there is room for it. On macOS every reader
-//! the target calls is compiled to the `$INODE64` spelling of its name where the architecture has
-//! one, and that spelling is the row.
+//! On macOS every reader the target calls is compiled to the `$INODE64` spelling of its name where
+//! the architecture has one, and that spelling is the row.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -28,9 +25,8 @@ use harness::{HOUR, Report, Run, Seen, calls_seen, only_session};
 /// of ten makes milliseconds into tens of them.
 const SECOND: i64 = 1_000_000_000;
 
-/// The whole second, in the faked wall clock, every setter in the target asks for: the twelfth of
-/// January 1970, far enough from any clock a case sets that a round trip landing there is no
-/// coincidence.
+/// The whole second of the faked wall clock that every setter in the target asks for: 12 January
+/// 1970, far from any clock a case sets.
 const TARGET_SECONDS: i64 = 1_000_000;
 
 /// The instant that is, in nanoseconds.
@@ -38,18 +34,14 @@ const TARGET: i64 = TARGET_SECONDS * SECOND;
 
 /// Where the clock starts for the row that runs it slow: a day past [`TARGET`].
 ///
-/// A setter measures the instant back through the rate, `real_now + (ts - fake_now) / rate`, so a
-/// clock left at the genuine now puts a target half a century behind it four times further back
-/// again, in the year 1800. A filesystem truncates a timestamp to the range it keeps, and every
-/// range in use starts this side of that, so the round trip would read back the floor rather than
-/// what was asked for. Starting the clock a day past the target leaves the genuine instant four
-/// days from now, and divides by the rate just the same.
+/// A setter stores `real_now + (ts - fake_now) / rate`, so with the clock at the genuine now a
+/// target half a century back is stored four times as far back, in the year 1800, below the range
+/// any filesystem in use keeps. A start a day past the target stores an instant four days from now.
 const SLOW_START: &str = "@1086400";
 
 /// Every reader of the group, by the key the target reports it under. `statx` is reported
-/// separately, because it is the one with a birth time and the one a system may not have. The
-/// second eight are the `__xstat` names a program built against a glibc older than 2.33 reads
-/// through, on whatever glibc it runs.
+/// separately, because a system may lack it. The second eight are the `__xstat` names a program
+/// built against a glibc older than 2.33 reads through.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const READERS: &[&str] = &[
     "stat",
@@ -70,8 +62,6 @@ const READERS: &[&str] = &[
     "fxstatat64",
 ];
 
-/// The same for a Linux libc other than glibc, which nothing was ever built to call by those
-/// names.
 #[cfg(all(target_os = "linux", not(target_env = "gnu")))]
 const READERS: &[&str] = &[
     "stat",
@@ -84,7 +74,6 @@ const READERS: &[&str] = &[
     "fstatat64",
 ];
 
-/// The same for the BSDs, whose libc has no `64` spellings: their `off_t` has always been 64 bits.
 #[cfg(not(target_os = "linux"))]
 const READERS: &[&str] = &["stat", "fstat", "lstat", "fstatat"];
 
@@ -94,10 +83,9 @@ const STATX_READERS: &[&str] = &["statx", "sys_statx"];
 /// The three timestamps every `stat` buffer carries.
 const STAMPS: &[&str] = &["atime", "mtime", "ctime"];
 
-/// Every setter of the group, by the key the target reports it under. `utime` is among them
-/// everywhere: FreeBSD reaches the conversion through the `utimes` its own libc calls, and the
-/// other two catch it under its own name. `lutimes` is there twice, on the file and on a link to
-/// it, because libSystem sets the two through different calls.
+/// Every setter of the group, by the key the target reports it under. On FreeBSD `utime` is
+/// converted through the `utimes` its libc calls. `lutimes` runs on the file and on a link to it,
+/// because libSystem sets the two through different calls.
 const SETTERS: &[&str] = &[
     "utime",
     "utimes",
@@ -164,8 +152,7 @@ fn every_reading(report: &Report) -> Vec<String> {
     keys
 }
 
-/// Whether every `stat` buffer of this run carried a birth time, which the target reports because
-/// it is the one field whose place differs between the platforms.
+/// Whether every `stat` buffer of this run carried a birth time.
 fn birth_in_stat(report: &Report) -> bool {
     report.nanos("birth.in_stat") == 1
 }
@@ -192,8 +179,7 @@ fn the_timestamps_move_with_the_wall_clock_and_not_with_the_genuine_one() {
     let dir = tempfile::tempdir().unwrap();
     let report = stamps(dir.path(), &[("LIBTIMEWARP_SHIFT", "-2h")]);
 
-    // Two hours back is far outside the genuine window the run happened in, so a timestamp that
-    // had been left alone would land in it.
+    // Two hours back is far outside the genuine window of the run.
     for key in every_reading(&report) {
         let value = report.nanos(&key);
         assert!(
@@ -251,9 +237,8 @@ fn a_stat_buffer_carries_a_birth_time_faked_with_the_rest() {
     }
 }
 
-/// FreeBSD fills in a birth time the filesystem does not keep as one second before 1970. That is
-/// no instant a clock could move, and a program that asks whether a file has a birth time compares
-/// with it.
+/// FreeBSD fills in a birth time the filesystem does not keep as one second before 1970, which a
+/// program compares with to tell whether a file has a birth time, so it passes through unchanged.
 #[cfg(target_os = "freebsd")]
 #[test]
 fn a_birth_time_the_filesystem_does_not_keep_stays_the_kernel_s_word_for_it() {
@@ -278,12 +263,9 @@ fn a_birth_time_the_filesystem_does_not_keep_stays_the_kernel_s_word_for_it() {
 
 #[test]
 fn a_touch_with_an_explicit_time_reads_back_what_the_program_set() {
-    // Setting the clock anchors it at a genuine reading with nanoseconds of its own, so the
-    // distance between the two clocks is no whole number of seconds or microseconds, and a rate
-    // other than one keeps changing it. Up to a rate of one every fake nanosecond is shown for
-    // some genuine one, so each setter reads back exactly what it named. A faster clock skips fake
-    // nanoseconds, and a set reads back at the first one shown at or after the instant, fewer
-    // than the rate past it.
+    // Up to a rate of one every fake nanosecond is shown for some genuine one, so each setter reads
+    // back exactly what it named. A faster clock skips fake nanoseconds, and a set reads back at
+    // the first one shown at or after the instant, fewer than the rate past it.
     for (env, past) in [
         (vec![("LIBTIMEWARP_SHIFT", "-2h")], 0),
         (vec![("LIBTIMEWARP_TIME", "2001-09-09T01:46:40Z")], 0),
@@ -388,8 +370,7 @@ fn the_flags_that_name_no_instant_pass_through() {
     assert_eq!(report.nanos("flags.rc"), 0);
     // UTIME_OMIT asked for no change, so the modification time is still the round trip before it.
     assert_near("flags.mtime", report.nanos("flags.mtime"), TARGET, SECOND);
-    // UTIME_NOW asked for the current time, which is the clock's own now and not the instant the
-    // file was carrying.
+    // UTIME_NOW asked for the current time, which is the clock's own now.
     let low = report.nanos("flags.before") - SECOND;
     let high = report.nanos("flags.after") + SECOND;
     let atime = report.nanos("flags.atime");
@@ -405,10 +386,7 @@ fn a_clock_far_in_the_past_clamps_a_timestamp_at_zero() {
     let report = stamps(dir.path(), &[("LIBTIMEWARP_SHIFT", "-1000000h")]);
 
     // A million hours is a hundred and fourteen years, which puts the wall clock well before the
-    // epoch, so a file written just now carries an instant the clock counts below zero. The epoch
-    // itself would not: a clock starting there reads a shade past it by the time the file is
-    // written, and what the timestamp needs is a clock that is still behind it then. None of them
-    // reads below zero.
+    // epoch, so a file written just now carries an instant below zero, which reads as zero.
     for key in every_reading(&report) {
         assert_eq!(report.nanos(&key), 0, "{key} was not clamped at zero");
     }
@@ -426,9 +404,8 @@ fn a_date_before_1970_or_past_the_range_of_a_clock_reads_back_as_it_does_without
     let faked = stamps(dir.path(), &[("LIBTIMEWARP_SHIFT", "-2h")]);
 
     // A whole number of hours converts every instant inside the range exactly, and one outside it
-    // passes through both ways, so a date the filesystem keeps as asked reads back as asked. A
-    // filesystem that keeps another date in its place may put it inside the range, where it shows
-    // two hours back like any other, so only the dates kept as asked are compared.
+    // passes through both ways. A filesystem that keeps another date in its place may put it inside
+    // the range, where it shows two hours back, so only the dates kept as asked are compared.
     let mut kept = Vec::new();
     for edge in ["before_epoch", "far_past", "far_future"] {
         for setter in ["utimensat", "utimes"] {
@@ -548,8 +525,7 @@ fn both_instant_kinds_reach_the_hook_with_their_own_func() {
         assert_eq!(report.nanos("statx.available"), 1);
         expected.push(("statx", 404, 1));
     }
-    // FreeBSD's libc builds `utime` out of the `utimes` above, so there the call arrives under that
-    // name; the other two keep one of their own and catch it.
+    // FreeBSD's libc builds `utime` out of `utimes`, so there the call arrives under that name.
     if !cfg!(target_os = "freebsd") {
         expected.push(("utime", 405, 2));
     }

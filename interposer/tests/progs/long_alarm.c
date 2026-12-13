@@ -1,9 +1,7 @@
-/* The longest alarm an unsigned count of seconds names: more seconds than the interval timer under
-   `alarm` takes on a platform whose kernel caps them, which refuses the arm there.
+/* Arms `alarm(UINT_MAX)`: more seconds than the interval timer under `alarm` accepts on a platform
+   whose kernel caps them. Preloaded, so the same program runs without the library.
 
-   Preloaded rather than linked against the library, so the same program runs without it.
-
-   `alarm` is what the arm answered, and `left` what cancelling the alarm then said it had left. */
+   `alarm` is the arm's return value, and `left` the return value of the `alarm(0)` that cancels. */
 #include <limits.h>
 #include <stdio.h>
 #include <unistd.h>

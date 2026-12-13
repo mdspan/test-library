@@ -1,9 +1,8 @@
-/* A process of a faked tree for the tool to find: it carries the session path in its environment,
-   writes "up" once its own code runs, and does nothing else until the case that started it kills
-   it.
+/* A process of a faked tree for the tool to find. It carries the session path in its environment,
+   writes "up" once its code runs, and then sleeps until the case that started it kills it.
 
-   Built by the suite: macOS withholds the environment of a protected system binary from other
-   processes. */
+   Built by the suite, because macOS withholds the environment of a protected system binary from
+   other processes. */
 #include <unistd.h>
 
 int main(void) {

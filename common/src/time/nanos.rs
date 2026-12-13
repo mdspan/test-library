@@ -1,14 +1,12 @@
 //! Instants and durations, signed 64-bit nanoseconds throughout.
 
-/// The microseconds of a `timeval`, in whatever width the platform gives the field: `suseconds_t`
-/// is 64 bits on Linux and FreeBSD and 32 on macOS. `split` leaves its argument in `0..1e9`, so the
-/// result always fits.
+/// The microseconds of a `timeval`, in the field's width: `suseconds_t` is 64 bits on Linux and
+/// FreeBSD and 32 on macOS. `split` leaves its argument in `0..1e9`, so the result always fits.
 fn micros<T: TryFrom<i64> + Default>(nanos: i64) -> T {
     T::try_from(nanos / 1_000).unwrap_or_default()
 }
 
-/// The other direction: the nanoseconds a `timeval`'s microseconds field holds, in whatever width
-/// the platform gives that field.
+/// The nanoseconds a `timeval`'s microseconds field holds.
 fn nanos_of<T: Into<i64>>(micros: T) -> i64 {
     micros.into().saturating_mul(1_000)
 }

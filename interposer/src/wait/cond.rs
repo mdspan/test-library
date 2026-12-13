@@ -1,27 +1,21 @@
-//! Which clock a condition variable reads its deadlines on.
+//! Which clock a condition variable reads its deadlines on, recorded at `pthread_cond_init` and
+//! removed at `pthread_cond_destroy`.
 //!
-//! `pthread_cond_timedwait` names no clock: the deadline is read on whichever clock the variable
-//! was built with. So the clock is learned where it is chosen, at `pthread_cond_init`, and
-//! forgotten at `pthread_cond_destroy`. Neither call reads the time.
-//!
-//! [`crate::clocks`] holds the table and the rule that a variable built with `CLOCK_REALTIME` is
-//! one we need not keep: that is the default, and it is what a variable built from
-//! `PTHREAD_COND_INITIALIZER` has without ever reaching `pthread_cond_init`. A variable with
-//! nothing kept may also be one another process built, in memory the two share, on any clock it
-//! liked, or one the table had no room for, so its clock is unknown.
+//! A variable on `CLOCK_REALTIME` is not kept: that is the default, which a variable built from
+//! `PTHREAD_COND_INITIALIZER` has without reaching `pthread_cond_init`. A variable with nothing
+//! kept may also be one another process built in shared memory, or one the table had no room
+//! for, so its clock is unknown.
 
 use crate::clocks::Table;
 
 /// Every variable this process remembers.
 static TABLE: Table = Table::new();
 
-/// The key a variable's address is.
 fn key_of(cond: *const libc::pthread_cond_t) -> usize {
     cond.addr()
 }
 
-/// Remembers that `cond` reads its deadlines on `clock`, or forgets it when that is the default an
-/// unknown variable already reads.
+/// Records that `cond` reads its deadlines on `clock`, or clears the record for the default clock.
 pub(crate) fn remember(cond: *const libc::pthread_cond_t, clock: libc::clockid_t) {
     TABLE.record(key_of(cond), clock);
 }
@@ -31,8 +25,7 @@ pub(crate) fn forget(cond: *const libc::pthread_cond_t) {
     TABLE.forget(key_of(cond));
 }
 
-/// The clock `cond` reads its deadlines on, where this process built it on one other than the
-/// default, and `None` where nothing was kept, which leaves its clock unknown.
+/// The clock kept for `cond`, or `None` where nothing was kept, which leaves its clock unknown.
 pub(crate) fn clock_of(cond: *const libc::pthread_cond_t) -> Option<libc::clockid_t> {
     TABLE.kept(key_of(cond))
 }

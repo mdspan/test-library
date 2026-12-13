@@ -1,14 +1,13 @@
-/* What `timespec_get` answers for the wall clock's base, for each base C23 adds beside it, and for
-   one no libc defines, each beside a reading of the clock the base stands for.
+/* What `timespec_get` answers for the wall clock's base, for each base C23 adds, and for one no
+   libc defines, each beside a reading of the clock the base stands for.
 
-   The bases are spelled by number, because a libc that does not define one has no name for it:
-   2 is `TIME_MONOTONIC`, 3 `TIME_ACTIVE` and 4 `TIME_THREAD_ACTIVE`.
+   The bases are spelled by number, because a libc that lacks one has no name for it: 2 is
+   `TIME_MONOTONIC`, 3 `TIME_ACTIVE` and 4 `TIME_THREAD_ACTIVE`.
 
-   Preloaded rather than linked against the library, so the same program runs without it.
+   Preloaded, so the same program runs without the library.
 
-   `<name>.rc` is what the call answered, which is the base where libc defines it and 0 where it
-   does not, and `<name>.ahead` how many nanoseconds the clock, read straight afterwards, was
-   ahead of what the base read. */
+   `<name>.rc` is the return value: the base where libc defines it, 0 otherwise. `<name>.ahead` is
+   how many nanoseconds the clock, read straight afterwards, was ahead of the base's reading. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <string.h>

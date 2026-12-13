@@ -1,14 +1,13 @@
-// Reads the clocks a Go program reads. The runtime skips libc for all of them, so nothing here is
-// caught by interposing a symbol: `time.Now` reads the clock the runtime's own way, and `os.Stat`
-// and the kernel side of a sleep are raw system calls.
+// Reads the clocks a Go program reads. The runtime skips libc for all of them: `time.Now` reads
+// the clock the runtime's own way, and `os.Stat` and the kernel side of a sleep are raw system
+// calls.
 //
-// argv[1] picks what to do. `now` reports the wall clock and a monotonic span; `stat <dir>` writes
-// a file and reports the timestamp it reads back beside the clock; `sleep <ms>` sleeps and reports
-// what the runtime made of the span; `rates <ms>` reports how far the wall clock and the monotonic
-// clock each move across one faked span, which differ when the two families run at rates of their
-// own; `threads <n> <reads>` reads the clock on n threads at once and reports the range of the
-// wall readings and how often a thread's monotonic clock stepped back; `signals <reads>` reads the
-// wall clock that many times while the process signals itself without pause.
+// argv[1] picks the mode: `now` reports the wall clock and a monotonic span; `stat <dir>` the
+// timestamp read back from a file just written; `sleep <ms>` the span the runtime measured across
+// a sleep; `rates <ms>` how far the wall clock and the monotonic clock each move across one faked
+// span; `threads <n> <reads>` the range of wall readings on n threads at once and how often a
+// thread's monotonic clock stepped back; `signals <reads>` reads the wall clock that many times
+// while the process signals itself without pause.
 package main
 
 import (
@@ -24,9 +23,9 @@ import (
 	"time"
 )
 
-// The signals mode reads on the main thread, which is the thread the kernel hands a signal sent to
-// the process whenever that thread is running and not blocking it. A goroutine is only certain to
-// run there when it is locked before main starts.
+// The signals mode reads on the main thread, which receives a signal sent to the process whenever
+// it is running and not blocking the signal. A goroutine is certain to run there only when locked
+// before main starts.
 func init() {
 	if len(os.Args) > 1 && os.Args[1] == "signals" {
 		runtime.LockOSThread()
@@ -34,10 +33,9 @@ func init() {
 }
 
 func main() {
-	// A profiling run turns on CPU profiling for the whole program. SIGPROF then fires about a
-	// hundred times a second and the runtime's handler reads the clock, so a sample taken during
-	// an in-flight read exercises the shim's reentrancy guard. The profile is discarded; running
-	// under it is the point.
+	// A profiling run turns on CPU profiling. SIGPROF then fires about a hundred times a second and
+	// the runtime's handler reads the clock, so a sample taken during a read exercises the shim's
+	// reentrancy guard. The profile is discarded.
 	if os.Getenv("TIMEWARP_TEST_GO_PROFILE") != "" {
 		if pprof.StartCPUProfile(io.Discard) == nil {
 			defer pprof.StopCPUProfile()
@@ -111,11 +109,9 @@ func stat(dir string) {
 	fmt.Printf("go.stat=%d\n", info.ModTime().UnixNano())
 }
 
-// How far the wall clock and the runtime's own monotonic clock each move across one faked span.
-// The loop runs until the monotonic clock shows the span elapsed, so the wall clock covers the
-// same genuine interval; with the two families on rates of their own, the distances differ by the
-// ratio of those rates. Both clocks skip libc: `time.Now` for the wall reading and the monotonic
-// reading `time.Since` subtracts both reach the runtime's clock fallback.
+// How far the wall clock and the runtime's monotonic clock each move across one faked span. The
+// loop runs until the monotonic clock shows the span elapsed, so both cover the same genuine
+// interval, and the distances differ by the ratio of the two families' rates.
 func rates(milliseconds string) {
 	span := time.Duration(number(milliseconds)) * time.Millisecond
 	start := time.Now()
@@ -136,10 +132,9 @@ func sleep(milliseconds string) {
 	fmt.Printf("go.now=%d\n", time.Now().UnixNano())
 }
 
-// The clock read on many threads at once: each goroutine is locked to a thread of its own, and
-// they all start reading together. Reports the earliest and latest wall reading any of them took,
-// and how many times a reading came before the one its thread took just ahead of it on the
-// monotonic clock.
+// The clock read on many threads at once, each goroutine locked to its own thread. Reports the
+// earliest and latest wall reading, and how many times a thread's monotonic reading came before
+// its previous one.
 func threads(count, reads string) {
 	n, r := number(count), number(reads)
 	runtime.GOMAXPROCS(n)
@@ -181,9 +176,9 @@ func threads(count, reads string) {
 	fmt.Printf("go.threads.back=%d\n", back)
 }
 
-// The wall clock read again and again while another goroutine sends the process SIGURG without
-// pause, so signals arrive in the middle of reads. SIGURG is the runtime's own preemption signal,
-// which it handles on every thread and otherwise ignores.
+// The wall clock read repeatedly while another goroutine sends the process SIGURG without pause,
+// so signals arrive during reads. SIGURG is the runtime's preemption signal, which it handles on
+// every thread and otherwise ignores.
 func signals(count string) {
 	reads := number(count)
 	done := make(chan struct{})

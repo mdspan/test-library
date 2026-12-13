@@ -17,9 +17,8 @@ pub struct Line {
 impl Line {
     /// What the family shows for a genuine timebase reading.
     ///
-    /// The clamp covers a reading older than the anchor it is paired with: a drifted sample, a
-    /// preempted reader, a skewed or stepped timebase. Such a reading contributes nothing rather
-    /// than pulling the clock backwards.
+    /// A reading older than the anchor (a drifted sample, a preempted reader, a skewed or stepped
+    /// timebase) counts as zero elapsed time, so it never moves the clock backwards.
     #[must_use]
     pub fn project(&self, timebase_now: Nanos) -> Nanos {
         let elapsed = timebase_now.saturating_sub(self.timebase_anchor).0.max(0);
@@ -31,11 +30,10 @@ impl Line {
     /// timebase, against `timebase_now` and `clock_now`: readings of the timebase and of that clock
     /// taken together.
     ///
-    /// The instant lies `instant - clock_now` past the pair, which [`Line::project`] places the
-    /// elapsed time past the anchor, and the whole distance from the anchor is scaled in one step,
-    /// rounding toward negative infinity. With a single rounding the answer depends on the
-    /// instant alone for as long as the two clocks advance together, so it is the same at every
-    /// moment it is asked, and [`Line::earliest_showing`] inverts it exactly.
+    /// The whole distance from the anchor, the clamped elapsed time plus `instant - clock_now`, is
+    /// scaled in one step, rounding toward negative infinity. With a single rounding the result
+    /// depends on the instant alone while the two clocks advance together, and
+    /// [`Line::earliest_showing`] inverts it exactly.
     #[must_use]
     pub fn show_instant(&self, timebase_now: Nanos, clock_now: Nanos, instant: Nanos) -> Nanos {
         // Under 2^66 either way: an instant can lie further from the anchor than an `i64` spans.
@@ -53,9 +51,8 @@ impl Line {
     /// The earliest genuine instant [`Line::show_instant`] shows at `fake` or past it, against the
     /// same two readings, or `None` on a frozen line, which shows its anchor for every instant.
     ///
-    /// At a rate of one or below every fake nanosecond is shown for some genuine one, so the
-    /// instant shows `fake` itself. A faster line skips fake nanoseconds, and the instant shows the
-    /// first one it reaches, less than a rate's worth of them past `fake`.
+    /// At a rate of one or below the instant shows `fake` itself. A faster line skips fake
+    /// nanoseconds, and the instant shows less than a rate's worth of them past `fake`.
     #[must_use]
     pub fn earliest_showing(
         &self,
@@ -74,8 +71,7 @@ impl Line {
         ))
     }
 
-    /// How far past the anchor a timebase reading lies, clamped the way [`Line::project`] clamps
-    /// it.
+    /// How far past the anchor a timebase reading lies, clamped at zero.
     fn elapsed(&self, timebase_now: Nanos) -> i128 {
         i128::from(timebase_now.saturating_sub(self.timebase_anchor).0.max(0))
     }

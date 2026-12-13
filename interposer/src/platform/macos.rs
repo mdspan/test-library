@@ -1,75 +1,58 @@
-//! macOS: dyld binds each call to the library that exports the name, two-level, so a second
-//! definition of a libc name here would never be reached. What puts us in front of the program is
-//! the `__DATA,__interpose` section instead: a table of pairs, replacement and replacee, that dyld
-//! applies to every image in the process but the one the table came from.
+//! macOS: dyld binds each call to the library that exports the name, so this library reaches the
+//! program through the `__DATA,__interpose` section: a table of pairs, replacement and replacee,
+//! that dyld applies to every image in the process but the one the table came from.
 //!
-//! Two traps come with the table, and the shape below answers both. A replacement with no row is
-//! never called, so `replacements!` emits the function and its row from one list and neither can
-//! be written without the other. And exporting the libc name would make the pair self-referential,
-//! since the replacee would then resolve to us, so every replacement carries a private name,
-//! `libtimewarp_clock_gettime` and the rest, and the libc name is exported nowhere.
+//! `replacements!` emits each function and its row from one list, because a replacement with no
+//! row is never called. Every replacement has a private name, `libtimewarp_clock_gettime` and the
+//! rest, and no libc name is exported, so each replacee resolves to libSystem.
 //!
-//! Every group is here, the Mach clocks included: those read a hardware counter rather than a
-//! clock id, so a row of one converts through `mach_timebase_info` on the way out and back, and so
-//! does `mach_wait_until`, the one sleep measured in their ticks. `crate::mach` has the rules.
+//! Some names have more than one spelling, chosen by the ABI the program was compiled against. On
+//! `x86_64`, `select` has three (the plain one of 10.4, the conforming `$1050`, and the
+//! `$DARWIN_EXTSN` of the unlimited descriptor sets), `pselect` has rows for the last two, and the
+//! four `stat` names carry the `$INODE64` of the wider buffer. aarch64 has one spelling of each.
+//! Each spelling is a row of its own, because dyld matches a row by address, and `build.rs` asks
+//! the linker which spellings exist. Each row calls the genuine function of its own spelling,
+//! because the spellings differ: the conforming `select` and `pselect` reject more than
+//! `FD_SETSIZE` descriptors, the `$DARWIN_EXTSN` ones take sets of any width, and those of 10.4 on
+//! `x86_64` reject neither and wait at least 10 ms for any shorter nonzero timeout.
 //!
-//! Some names have more than one spelling, and which the program calls is the ABI it was compiled
-//! against: on `x86_64` `select` has three, the plain one of 10.4, the `$1050` of the conforming
-//! semantics and the `$DARWIN_EXTSN` of the unlimited descriptor sets, `pselect` has rows for the
-//! last two of those, which are the two a compiler of 10.5 or later emits, and the four `stat`
-//! names carry the `$INODE64` of the wider buffer. On aarch64 there is one spelling of each. A
-//! spelling is a row of its own, because dyld matches a row by address and two spellings are two
-//! addresses. Whether the image has one at all is asked of the linker in `build.rs` rather than
-//! assumed, so a name that is not there costs a row rather than the build. Each row passes its call
-//! on to the genuine function of its own spelling, because the spellings differ in what they do:
-//! the conforming `select` and `pselect` refuse more than `FD_SETSIZE` descriptors, the
-//! `$DARWIN_EXTSN` ones take sets of any width, and those of 10.4 on `x86_64` refuse neither and
-//! wait at least 10 ms for any shorter timeout that is not zero.
+//! Every row catches the program's own call and any library outside the shared cache. dyld
+//! rewrites pointers only, so a call one library of the cache makes into another reaches a row
+//! when it goes through a pointer. On `x86_64` every such call goes through one. On arm64 the
+//! cache builder turned them into direct branches, except for the names it keeps interposable,
+//! which among ours are `time`, `ftime`, `times`, `poll`, `pthread_cond_timedwait`, `setitimer`,
+//! `getitimer`, `stat`, `fstat`, and `lstat`. A call inside one library is a direct branch on
+//! both. "The cache's own use" below is the calls that reach no row by that rule.
 //!
-//! What each row catches. Every row catches the program's own call and any library outside the
-//! shared cache. dyld rewrites pointers rather than code, so a call one library of the cache makes
-//! into another reaches a row when it goes through a pointer. On `x86_64` every such call does. On
-//! arm64 the cache builder turned them into direct branches, except for the names it keeps
-//! interposable, which among ours are `time`, `ftime`, `times`, `poll`, `pthread_cond_timedwait`,
-//! `setitimer`, `getitimer`, `stat`, `fstat` and `lstat`. A call inside one library is a direct
-//! branch on both. "The cache's own use" below is the calls that reach no row by that rule.
+//! No row catches a call to another name. A row misses the cache's own use of its name and nothing
+//! else, with these exceptions and notes:
 //!
-//! | Row | Also catches | Misses |
-//! | --- | --- | --- |
-//! | `clock_gettime` | Nothing. | The cache's own use of it, and reads inside the cache that reach the commpage without calling it. |
-//! | the four `mach_*_time` names | Nothing. | The cache's own use of them, and a program that reads the counter register or the commpage itself rather than calling any of them. |
-//! | `clock_gettime_nsec_np` | Nothing. | The cache's own use of it. |
-//! | `host_get_clock_service` | Nothing, and it converts nothing either: the port it hands back is a name, and the read on that name is the row below. | The cache's own calls, whose ports this never sees, so a read on one of those passes through. |
-//! | `clock_get_time` | Nothing. | A port no row above handed out, and the `mach_msg` a caller could send the port itself. |
-//! | `gettimeofday`, `time`, `timespec_get`, `ftime` | Nothing. | The cache's own use of them. |
-//! | `clock` | Nothing: the answer is computed here rather than passed on. | Nothing beyond that. |
-//! | `times` | Nothing. | The cache's own use of it. The genuine answer is built from `getrusage` and `gettimeofday` called from this library, so it is scaled once, here. |
-//! | `getrusage` | Nothing. | The cache's own calls. |
-//! | `nanosleep` | Nothing. | The `sleep` and `usleep` libSystem builds out of it, which is why each of those is a row too. |
-//! | `sleep`, `usleep` | Nothing. | Nothing beyond that: each converts and then blocks in the genuine `nanosleep`, but for `usleep` in a Go program, which goes to the genuine `usleep` unconverted. |
-//! | `mach_wait_until` | Nothing. | The cache's own use of it. |
-//! | `poll` | Nothing. | The cache's own use of it. |
-//! | the three `select` names, the two `pselect` names | Nothing. | The cache's own use of them. Each waits in the genuine function of its own spelling, so each refuses what that spelling refuses, a conforming one's more than `FD_SETSIZE` descriptors among it. |
-//! | `kevent`, `kevent64` | Nothing. | The cache's own use of them. |
-//! | `kevent_qos` | Nothing, and it converts nothing either: the call names no deadline. | The timers a caller arms through it as events, libdispatch's among them, which stay genuine. |
-//! | `pthread_cond_timedwait` | Nothing. | The relative form beside it, which belongs to no group. |
-//! | `aio_suspend` | Nothing. | Nothing beyond that. |
-//! | `setitimer`, `getitimer` | Nothing. | The cache's own use of them. |
-//! | `alarm` | Nothing. | Nothing beyond that: it converts and arms through the genuine `setitimer`. |
-//! | the four `stat` names | Nothing. | The cache's own use of them, and the unsuffixed `x86_64` names, which fill a buffer of another shape and so have no row. |
-//! | `utime` | Nothing. | Nothing beyond that: the pair converts here and is set through the genuine `utimensat`, or where that fails through the genuine `utimes`, the call libSystem builds `utime` out of. |
-//! | `lutimes` | Nothing. | Nothing beyond that: the pair converts here and is set through the genuine `utimensat`, or where that fails through the genuine `utimes`, or `setattrlist` on a link, the calls libSystem builds `lutimes` out of. |
-//! | `utimes`, `futimes`, `utimensat`, `futimens` | Nothing. | The cache's own use of them. |
-//! | `settimeofday`, `clock_settime`, `adjtime` | Nothing. | The cache's own use of them. |
+//! - `clock_gettime` also misses reads inside the cache that reach the commpage without calling it.
+//! - The four `mach_*_time` names also miss a program that reads the counter register or the
+//!   commpage itself.
+//! - `host_get_clock_service` converts nothing: the port it returns is a name, and the read on
+//!   that name is the `clock_get_time` row. A read on a port from one of the cache's own calls
+//!   passes through.
+//! - `clock_get_time` misses a port no row handed out, and the `mach_msg` a caller could send the
+//!   port itself.
+//! - `times` is scaled once: its genuine answer is built from `getrusage` and `gettimeofday`
+//!   called from this library.
+//! - `nanosleep` misses the `sleep` and `usleep` libSystem builds out of it, which is why each of
+//!   those is a row too.
+//! - `kevent_qos` converts nothing, because the call names no deadline. The timers a caller arms
+//!   through it as events, libdispatch's among them, stay genuine.
+//! - `pthread_cond_timedwait` misses the relative form beside it, which belongs to no group.
+//! - The four `stat` names also miss the unsuffixed `x86_64` names, which fill a buffer of another
+//!   shape and so have no row.
+//! - `clock`, `sleep`, `usleep`, `aio_suspend`, `alarm`, `utime`, and `lutimes` miss nothing.
 //!
-//! None of those misses costs a group anything. Every row answers from the session rather than by
-//! calling another row, and a genuine call of ours is a call through this library's own import of
-//! the name, which dyld binds past the table. Where libSystem builds a genuine function out of
-//! another name the table carries, `utime` and `lutimes` out of `utimes`, the counter clocks out
-//! of the `mach_*_time` names, and the remainder of a cut-short `nanosleep` out of
-//! `clock_get_time` among them, the genuine side is built here through this library's own imports
-//! instead, since on `x86_64` libSystem's own inner call would come back through a row. So nothing
-//! here is converted twice or converted back.
+//! Nothing is converted twice or converted back. No row calls another row: each answers from the
+//! session, and a genuine call goes through this library's own import of the name, which dyld
+//! binds past the table. Where libSystem builds a genuine function out of another name the table
+//! carries (`utime` and `lutimes` out of `utimes`, the counter clocks out of the `mach_*_time`
+//! names, the remainder of a cut-short `nanosleep` out of `clock_get_time`), the genuine side is
+//! built here through this library's own imports, because on `x86_64` libSystem's inner call
+//! would reach a row.
 
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,8 +66,7 @@ static GO_PROGRAM: AtomicBool = AtomicBool::new(false);
 const GO_BUILD_INFO_MAGIC: &[u8] = b"\xff Go buildinf:";
 
 unsafe extern "C" {
-    /// The main executable's Mach-O header, mapped for the life of the process. Opaque here:
-    /// nothing reads it but the call below.
+    /// The main executable's Mach-O header, mapped for the life of the process.
     fn _NSGetMachExecuteHeader() -> *const c_void;
     /// Where the section `segment,section` of the image at `header` is mapped, with its length in
     /// `size`, or null for a section the image does not have.
@@ -124,11 +106,10 @@ pub(crate) fn recognise_go() {
 
 /// Whether the program is Go's.
 ///
-/// Its runtime makes its own pauses through `usleep` here, a yield and the backoff of its scheduler
-/// and its locks, where on Linux and FreeBSD it makes them without libc, and Go code sleeps on the
-/// runtime's timers rather than through `usleep`. So in a Go program the row for `usleep` leaves
-/// every call genuine: converted, those pauses would stretch with the rate, and a frozen clock
-/// would leave a thread of the scheduler waiting for good.
+/// The Go runtime makes its own pauses through `usleep` here (a yield, and the backoff of its
+/// scheduler and its locks), and Go code sleeps on the runtime's timers. So in a Go program the
+/// row for `usleep` leaves every call genuine, which keeps those pauses at their genuine length
+/// under any rate and under a frozen clock.
 pub(crate) fn go_program() -> bool {
     GO_PROGRAM.load(Ordering::Relaxed)
 }
@@ -147,14 +128,10 @@ struct Row {
 unsafe impl Sync for Row {}
 
 // The names libc's own bindings do not spell for this platform, spell for one architecture of it,
-// or spell only behind a deprecation. `clock` and `ftime` have been in libSystem for as long as
-// macOS has existed, the second of them obsolete for nearly as long, and `timespec_get` arrived at
-// 10.15. The Mach names are there but deprecated in favour of a crate this workspace does not
-// depend on, and the Mach routines proper are not there at all. The rest are the
-// spellings: the binding for `select` and for the `stat` names is the suffixed one on `x86_64` and
-// the plain one on aarch64, and the plain spelling of a `stat` name on `x86_64` fills a narrower
-// buffer than the one this libc declares. A row has to name the address it means, so each is
-// written out here.
+// or spell only behind a deprecation. The binding for `select` and for the `stat` names is the
+// suffixed one on `x86_64` and the plain one on aarch64, and the plain spelling of a `stat` name
+// on `x86_64` fills a narrower buffer than the one this libc declares. A row has to name the
+// address it means, so each is written out here.
 unsafe extern "C" {
     /// The CPU time this process has consumed, in `CLOCKS_PER_SEC` units.
     fn clock() -> libc::clock_t;
@@ -265,8 +242,7 @@ unsafe extern "C" {
     /// A read on such a port.
     fn clock_get_time(port: libc::mach_port_t, at: *mut mach::MachTimespec) -> libc::kern_return_t;
 
-    /// The `kevent_qos` of the same family, a name Apple keeps private and the SDK may not let
-    /// us reach at all.
+    /// `kevent_qos`, a name Apple keeps private and the SDK may not expose.
     #[cfg(darwin_kevent_qos)]
     fn kevent_qos(
         kq: libc::c_int,
@@ -280,11 +256,10 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-/// Declares a replacement: the function the program reaches, and the row that puts it there.
+/// Declares the replacements: each function the program reaches, and the row that puts it there.
 ///
-/// One list, because a replacement with no row in the table is simply never called, and a
-/// compiler that is happy proves nothing about that. The row is what a test checks back out of
-/// the built library.
+/// One list emits both, because a replacement with no row is never called and still compiles. A
+/// test reads the rows back out of the built library.
 macro_rules! replacements {
     ($(
         $(#[doc = $doc:expr])*
@@ -302,15 +277,11 @@ macro_rules! replacements {
             pub(super) unsafe extern "C" fn $name($($arg: $ty),*) -> $ret $body
         )*
 
-        /// How many rows the table has, which is one per replacement above that this build has a
-        /// name for.
+        /// The number of rows: one per replacement above that this build has a name for.
         const ROWS: usize = [$( $(#[cfg($on)])? stringify!($name) ),*].len();
 
-        /// The table itself. dyld reads this section at load and applies every row in it to every
-        /// image in the process but ours.
-        ///
-        /// `#[used]` because nothing in this library ever reads it: the linker strips what nothing
-        /// keeps, and a stripped table is a library that changes nothing at all.
+        /// The table dyld reads at load and applies to every image in the process but ours.
+        /// `#[used]` keeps the linker from stripping it, because nothing in this library reads it.
         #[used]
         #[unsafe(link_section = "__DATA,__interpose")]
         #[expect(
@@ -384,9 +355,7 @@ replacements! {
         unsafe { interpose::getrusage(who, usage) }
     }
 
-    // The Mach clocks. Each reads a counter rather than a clock id, so the family's nanoseconds
-    // convert back into ticks on the way out; `mach` has the rules. Which family a counter belongs
-    // to is whether it stops while the machine sleeps.
+    // The Mach clocks, which count in ticks; `mach` has the rules.
 
     /// Ticks of the counter that stops while the machine sleeps, which is the Monotonic family's.
     replaces mach_absolute_time;
@@ -442,8 +411,7 @@ replacements! {
         unsafe { mach::clock_get_time(port, at) }
     }
 
-    // The sleeps and the timeouts. Each converts the duration or the deadline the program asked
-    // for and blocks in the genuine function; `wait` has the rules.
+    // The sleeps and the timeouts; `wait` has the rules.
 
     /// A sleep of a relative duration, which every other sleep here converts through.
     replaces libc::nanosleep;
@@ -472,8 +440,7 @@ replacements! {
         }
     }
 
-    /// A sleep to an absolute deadline in ticks of the counter above, which converts through the
-    /// timebase on both ends and is otherwise the sleep every other one here is.
+    /// A sleep to an absolute deadline in ticks, which converts through the timebase on both ends.
     replaces mach_wait_until;
     fn libtimewarp_mach_wait_until(deadline: u64) -> libc::kern_return_t {
         mach::mach_wait_until(deadline)
@@ -503,8 +470,7 @@ replacements! {
         unsafe { wait::select(genuine::select, nfds, readfds, writefds, exceptfds, timeout) }
     }
 
-    /// The same wait in the conforming spelling of 10.5, which is a second address and so a second
-    /// row. Only `x86_64` has one; aarch64 keeps the single name above.
+    /// The same wait in the conforming spelling of 10.5, which exists only on `x86_64`.
     #[cfg(darwin_select_1050)]
     replaces select_1050;
     fn libtimewarp_select_1050(
@@ -590,8 +556,8 @@ replacements! {
         unsafe { wait::kevent64(kq, changelist, nchanges, eventlist, nevents, flags, timeout) }
     }
 
-    /// The form that carries a quality-of-service class, which converts nothing because it names
-    /// no deadline. The row is here so the call is caught rather than missed by omission.
+    /// The form that carries a quality-of-service class. It names no deadline, so the row converts
+    /// nothing.
     #[cfg(darwin_kevent_qos)]
     replaces kevent_qos;
     fn libtimewarp_kevent_qos(
@@ -641,9 +607,7 @@ replacements! {
         unsafe { wait::aio_suspend(list, nent, timeout) }
     }
 
-    // The timers. The arm converts the duration the program asked for, and the query converts the
-    // genuine remaining back into the program's own units; `timer` has the rules. These three are
-    // the whole group here: this platform has no POSIX timers and no timerfd.
+    // The timers; `timer` has the rules. This platform has no POSIX timers and no timerfd.
 
     /// An interval timer armed, which follows Realtime or Cpu by the timer it names.
     replaces libc::setitimer;
@@ -672,9 +636,8 @@ replacements! {
         timer::alarm(seconds)
     }
 
-    // The file timestamps. A read converts the buffer the genuine call filled, and a set converts
-    // a copy of what the program asked for; `stamp` has the rules. The buffer here carries a birth
-    // time besides the three POSIX names, which is faked with the rest.
+    // The file timestamps; `stamp` has the rules. The buffer here also carries a birth time, which
+    // is faked with the rest.
 
     /// A file's timestamps by path.
     replaces wide_stat;
@@ -746,8 +709,7 @@ replacements! {
         unsafe { stamp::lutimes(path, times) }
     }
 
-    /// A set in nanoseconds, relative to a directory, which is the one that carries `UTIME_NOW`
-    /// and `UTIME_OMIT`.
+    /// A set in nanoseconds, relative to a directory, which takes `UTIME_NOW` and `UTIME_OMIT`.
     replaces libc::utimensat;
     fn libtimewarp_utimensat(
         dirfd: libc::c_int,
@@ -769,8 +731,7 @@ replacements! {
         unsafe { stamp::futimens(fd, times) }
     }
 
-    // The setters. Each runs a one-operation transaction on the Realtime family where this process
-    // may set the clock, and refuses the way the kernel would otherwise; `setter` has the rules.
+    // The setters; `setter` has the rules.
 
     /// The wall clock set from a `timeval`.
     replaces libc::settimeofday;

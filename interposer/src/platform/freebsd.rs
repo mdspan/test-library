@@ -1,23 +1,12 @@
-//! FreeBSD: `LD_PRELOAD` puts us ahead of libc, so defining the name is the whole mechanism, as
-//! on Linux.
+//! FreeBSD: `LD_PRELOAD` puts us ahead of libc, so defining the name is the whole mechanism.
 //!
-//! Every group is here. A handful of the names Linux exports are not, because this platform has no
-//! such call to catch: `ftime` and glibc's internal aliases are glibc's own, `syscall()` is Linux's
-//! way of asking for a call by number, `epoll` and the timerfd have no counterpart, `statx` and the
-//! `64` spellings of `stat` are Linux's too, and the `clockwait` pair arrived with glibc. `kevent`
-//! and `_umtx_op` are the two names here that Linux has no counterpart for: the second is the call
-//! a program waits in here where a Linux program waits on a futex.
+//! This libc implements `utime`, `recvmmsg`, `thrd_sleep`, `cnd_timedwait`, and `mtx_timedlock`
+//! as wrappers that call, through the loader, `utimes`, `ppoll`, `nanosleep`,
+//! `pthread_cond_timedwait`, and `pthread_mutex_timedlock` respectively. Each is converted exactly
+//! once, at the call it delegates to, so the outer names have no definition here.
 //!
-//! Five more are left out for a different reason. This libc keeps `utime`, `recvmmsg`,
-//! `thrd_sleep`, `cnd_timedwait` and `mtx_timedlock` as thin wrappers that call, through the
-//! loader, a function we already take over: `utimes`, `ppoll`, `nanosleep`,
-//! `pthread_cond_timedwait` and `pthread_mutex_timedlock` respectively. Defining the outer name
-//! as well would convert the call on the way in and again on the way down, so each is taken over
-//! at the call it delegates to, which converts it exactly once. glibc reaches the same five
-//! through internal names no loader can reach, which is why the Linux arm defines them itself.
-//!
-//! Five names are defined under a symbol version: `stat`, `fstat`, `lstat`, `fstatat` and
-//! `kevent`, which this libc keeps in two shapes; `versioned!` has the reason.
+//! `stat`, `fstat`, `lstat`, `fstatat`, and `kevent` are defined under a symbol version;
+//! `versioned!` has the reason.
 //!
 //! A Go runtime that skips libc is caught by [`crate::go_shim`] and [`crate::go_locate`].
 
@@ -33,19 +22,17 @@ use crate::wait;
 /// Defines each function named as `name@@FBSD_1.5`, the version this libc gives the name's current
 /// shape. Every other function here is defined under its bare name.
 ///
-/// libc keeps these five names twice. FreeBSD 12 widened `struct stat` and `struct kevent`, gave
-/// the functions that take them the version `FBSD_1.5`, and kept the functions of the narrower
-/// structs for the programs built before it, as `stat@FBSD_1.0`, `fstat@FBSD_1.0`,
-/// `lstat@FBSD_1.0`, `fstatat@FBSD_1.1` and `kevent@FBSD_1.0`. A Rust program built with a `libc`
-/// crate older than 0.2.176 is such a program, whatever release it was built on. The loader binds
-/// a reference of any version to a definition that has no version, and a reference to `FBSD_1.5`
-/// alone to a definition under `FBSD_1.5`. So each function here answers the callers that pass
-/// the current structs, and a reference to an older version goes on to libc, whose function of
-/// that version fills in the narrower struct its caller holds.
+/// FreeBSD 12 widened `struct stat` and `struct kevent`, gave the functions that take them the
+/// version `FBSD_1.5`, and kept the functions of the narrower structs as `stat@FBSD_1.0`,
+/// `fstat@FBSD_1.0`, `lstat@FBSD_1.0`, `fstatat@FBSD_1.1`, and `kevent@FBSD_1.0`. A Rust program
+/// built with a `libc` crate older than 0.2.176 references those. The loader binds a reference of
+/// any version to a definition that has no version, and only a reference to `FBSD_1.5` to a
+/// definition under `FBSD_1.5`. So each function here takes the callers that pass the current
+/// structs, and a reference to an older version binds to libc's function of that version.
 ///
-/// A symbol version is set in assembly, with `.symver`, and only on a symbol the same assembly
-/// defines. So each name gets a one-instruction function that jumps to the Rust body, renamed to
-/// the versioned name. The build names `FBSD_1.5` to the linker as a version node.
+/// `.symver` sets a version only on a symbol the same assembly defines, so each name gets a
+/// one-instruction function that jumps to the Rust body. The build names `FBSD_1.5` to the linker
+/// as a version node.
 macro_rules! versioned {
     ($($name:ident),* $(,)?) => {
         $(
@@ -190,8 +177,7 @@ pub(super) unsafe extern "C" fn adjtime(
     unsafe { setter::adjtime(delta, olddelta) }
 }
 
-// The sleeps and the timeouts. Each converts the duration or the deadline the program asked for
-// and blocks in the genuine function; `wait` has the rules.
+// The sleeps and the timeouts; `wait` has the rules.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -471,8 +457,7 @@ pub(super) unsafe extern "C" fn mq_timedreceive(
     unsafe { wait::mq_timedreceive(mqdes, msg, len, priority, abstime) }
 }
 
-// The timers. Each arm converts the duration or the expiry the program asked for, and each query
-// converts the genuine remaining back into the program's own units; `timer` has the rules.
+// The timers; `timer` has the rules.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.
@@ -547,9 +532,8 @@ pub(super) extern "C" fn timer_delete(timerid: libc::timer_t) -> libc::c_int {
     timer::timer_delete(timerid)
 }
 
-// The file timestamps. A read converts the buffer the genuine call filled, and a set converts a
-// copy of what the program asked for; `stamp` has the rules. The buffer here carries a birth time
-// besides the three POSIX names, which is faked with the rest.
+// The file timestamps; `stamp` has the rules. The buffer here also carries a birth time, which is
+// faked with the rest.
 
 /// # Safety
 /// Called by the program with libc's contract for this function.

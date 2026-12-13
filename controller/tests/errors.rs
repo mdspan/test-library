@@ -1,5 +1,4 @@
-//! The seven codes a controller call answers with, each raised where the chapter says it is, and
-//! each carrying a message.
+//! The seven codes a controller call answers with: one case raises each and checks its message.
 //!
 //! Creating a session reads a genuine clock and the system's randomness, so these cases need a
 //! filled-in platform arm.
@@ -30,8 +29,7 @@ use controller::{Code, Controller, Error};
 
 use fixture::{SECOND, fixture, fixture_on, one_at_a_time};
 
-/// Every code, with the message beside it, so a case naming one has also shown that it is a code
-/// of ours rather than a number.
+/// Asserts that `err` carries `code` and a non-empty message.
 #[track_caller]
 fn refusal(err: &Error, code: Code) {
     assert_eq!(err.code(), code, "{err}");
@@ -93,9 +91,8 @@ fn io_names_a_step_the_operating_system_refused() {
     let _one = one_at_a_time();
     let fixture = fixture();
 
-    // A planted symlink: the open carries `O_NOFOLLOW`, so the kernel refuses the path itself.
-    // That says nothing about any contents, which is what leaves it here rather than under
-    // `BadSessionFile`.
+    // A planted symlink: the open carries `O_NOFOLLOW`, so the kernel fails the open of the path.
+    // No contents are read, so the code is `Io`.
     let link = fixture.dir().join("pid-5-link.session");
     std::os::unix::fs::symlink(fixture.path(), &link).unwrap();
 

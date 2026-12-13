@@ -1,17 +1,12 @@
 //! The environment the program started with: the array of `name=value` strings the kernel laid
 //! out on the initial stack.
 //!
-//! libc reads the environment through a pointer of its own, which `setenv` moves to a copy as soon
-//! as it adds a variable, and on FreeBSD whatever it changes. Some readers keep to the array the
-//! kernel laid out all the same: the Go runtime copies its environment from there when it starts,
-//! after every constructor has run, and `main`'s third argument is that array on musl, FreeBSD,
-//! and macOS. A session named through `setenv` alone never reaches the programs those start.
-//!
-//! The array has no spare slot, and what follows it is not ours to move: the auxiliary vector on
-//! Linux and FreeBSD, which libc and this library keep pointers into, and the strings dyld hands
-//! `main` after it on macOS. So the session's name goes in by taking the place of an entry: the
-//! session's own variable wherever the array has one, and otherwise the first variable that only
-//! a process creating a session reads.
+//! `setenv` moves libc's environment pointer to a copy once it adds a variable, and on FreeBSD on
+//! any change. The Go runtime copies its environment from the kernel's array, after every
+//! constructor has run, and `main`'s third argument is that array on musl, FreeBSD, and macOS, so
+//! the session is named in the array too. The array has no spare slot and other data follows it,
+//! so the session's name replaces an entry: the session's own variable where the array has one,
+//! and otherwise the first variable that only a process creating a session reads.
 
 use std::ffi::{CStr, CString, c_char};
 use std::os::unix::ffi::OsStrExt;
@@ -28,8 +23,7 @@ use common::config::{
 use common::log::Level;
 
 /// The setup variables only a process creating a session reads: every one but the session
-/// directory and the fail-closed switch. A process joining a session takes it as its header says
-/// and reads none of these, so a child loses nothing by missing one.
+/// directory and the fail-closed switch. A process joining a session reads none of these.
 const CREATOR_ONLY: [&str; 16] = [
     ENV_TIME,
     ENV_SHIFT,
@@ -52,17 +46,14 @@ const CREATOR_ONLY: [&str; 16] = [
 /// The array, or null when the constructor could not tell which array it is.
 static ARRAY: AtomicPtr<*mut c_char> = AtomicPtr::new(ptr::null_mut());
 
-/// Finds the array, before anything of ours or of the program's can move libc's pointer off it.
-///
-/// Called once, from the constructor, ahead of everything that touches the environment. Relaxed,
-/// because the constructor is the whole of this process at the time.
+/// Finds the array. Called once, from the constructor, before anything can move libc's pointer
+/// off the array. Relaxed: the constructor is the only thread at the time.
 pub(crate) fn prime() {
     ARRAY.store(find(), Ordering::Relaxed);
 }
 
-/// libc's own pointer, which points at the array when the constructor runs unless an earlier
-/// constructor's `setenv` has moved it. Only the array the kernel laid out has the auxiliary vector
-/// behind it.
+/// libc's own pointer, or null when an earlier constructor's `setenv` has moved it: only the
+/// array the kernel laid out has the auxiliary vector behind it.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn find() -> *mut *mut c_char {
     unsafe extern "C" {
@@ -71,8 +62,7 @@ fn find() -> *mut *mut c_char {
     }
     // A raw pointer, because libc may replace what it points at.
     let held = &raw const environ;
-    // Safety: `environ` is libc's own pointer to the environment, which it keeps for the life of
-    // the process.
+    // Safety: `environ` is libc's pointer to the environment, kept for the life of the process.
     let strings = unsafe { ptr::read(held) };
     if strings.is_null() {
         return ptr::null_mut();
@@ -117,9 +107,8 @@ fn find() -> *mut *mut c_char {
 
 /// Names the session at `path` in the array, so a child started with it attaches to the session.
 ///
-/// Called once `setenv` has named the session in libc's own environment. When the array had no
-/// entry for it, that `setenv` moved libc to a copy, so libc and everything reading the environment
-/// through it keep every variable this takes the place of.
+/// Called after `setenv` has named the session in libc's environment. Where the array had no entry
+/// for the session, that `setenv` moved libc to a copy, which keeps the variable this replaces.
 pub(crate) fn name_session(path: &Path) {
     let array = ARRAY.load(Ordering::Relaxed);
     if array.is_null() {
@@ -150,8 +139,7 @@ pub(crate) fn name_session(path: &Path) {
 }
 
 /// Points every entry of `name` in the array at `name=value`, so a child started with the array
-/// reads `value` for it. An entry that already reads that is left alone, and an array with no such
-/// entry gets none: this replaces, and never adds.
+/// reads `value` for it. Replaces only: an array with no such entry is left unchanged.
 pub(crate) fn rename(name: &str, value: &std::ffi::OsStr) {
     let array = ARRAY.load(Ordering::Relaxed);
     if array.is_null() {

@@ -87,9 +87,8 @@ impl Remembered {
 }
 
 /// `LIBTIMEWARP_STATE_DIR`, else `$XDG_STATE_HOME/libtimewarp`, else
-/// `~/.local/state/libtimewarp`. Empty values count as unset, and so does a relative
-/// `XDG_STATE_HOME`, which the XDG specification says to ignore: the rates it holds would
-/// otherwise depend on the directory the tool runs in. `None` with none of the three.
+/// `~/.local/state/libtimewarp`, else `None`. An empty value counts as unset. A relative
+/// `XDG_STATE_HOME` is ignored, per the XDG specification.
 pub(crate) fn state_dir(env: &impl EnvLookup) -> Option<PathBuf> {
     if let Some(named) = env.nonempty("LIBTIMEWARP_STATE_DIR") {
         return Some(named.into());
@@ -143,9 +142,8 @@ impl StateFile {
         }
     }
 
-    /// Replaces the file with `remembered`, or removes it when nothing is left. The new text is
-    /// written under a temporary name and renamed into place, so a reader finds the old file or
-    /// the new one, whole. The directory is created on first use.
+    /// Replaces the file with `remembered`, or removes it when nothing is left. Writes under a
+    /// temporary name and renames into place, so a reader finds the old file or the new one, whole.
     pub(crate) fn store(&self, remembered: &Remembered) -> Result<(), Failure> {
         if remembered.is_empty() {
             return match std::fs::remove_file(&self.path) {

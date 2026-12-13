@@ -1,6 +1,5 @@
-/* Every clock of every family, faked and genuine, read twice with real time passing between.
-   Linked against the library rather than preloading it, so the genuine reading of the same clock
-   comes from the library's own symbol and the two can be compared inside one process. */
+/* Every clock of every family, faked and genuine, read twice with time passing between. Linked
+   against the library, so the genuine reading comes from the library's own symbol. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -8,9 +7,8 @@
 
 extern int libtimewarp_genuine_clock_gettime(clockid_t clock, struct timespec *ts);
 
-/* Each platform's own column of the family table, under keys the cases name. Which family a clock
-   belongs to is not spelled here: every id is reported beside its readings, and the case groups
-   them by asking the library's own table, which on FreeBSD depends on the running kernel. */
+/* Each platform's clocks, under keys the cases name. A case groups them into families by looking
+   up the reported ids in the library's own table, which on FreeBSD depends on the kernel. */
 static const struct {
     const char *name;
     clockid_t id;
@@ -20,9 +18,8 @@ static const struct {
     {"realtime_precise", CLOCK_REALTIME_PRECISE},
     {"realtime_fast", CLOCK_REALTIME_FAST},
     {"second", CLOCK_SECOND},
-    /* The first clock of each elapsed family goes by the family's name, as it does elsewhere. The
-       names crossed over at 15.0, where the headers began spelling CLOCK_BOOTTIME as
-       CLOCK_MONOTONIC rather than CLOCK_UPTIME, so the alias says which clock is which. */
+    /* The first clock of each elapsed family goes by the family's name. The headers define
+       CLOCK_BOOTTIME as CLOCK_UPTIME before 15.0 and as CLOCK_MONOTONIC from 15.0. */
     {"monotonic", CLOCK_BOOTTIME == CLOCK_MONOTONIC ? CLOCK_UPTIME : CLOCK_MONOTONIC},
     {"boottime", CLOCK_BOOTTIME},
     {"monotonic_precise", CLOCK_MONOTONIC_PRECISE},
@@ -125,17 +122,15 @@ int main(void) {
     burn(50000000);
     round_of("a");
 
-    /* Time passing between the two rounds. The library converts this sleep like any other, so what
-       passes is the pause divided by the Monotonic family's rate; every reading below is compared
-       against its own genuine one, so the amount does not matter. */
+    /* The library converts this sleep, so the genuine pause is divided by the Monotonic family's
+       rate. Each reading is compared against its own genuine one, so the amount does not matter. */
     nanosleep(&pause, NULL);
     burn(50000000);
     round_of("b");
 
 #ifndef __APPLE__
-    /* An id from `clock_getcpuclockid` is a reading about a process rather than a clock this
-       process consumes, so it stays genuine even for our own pid. macOS hands out no such id: a
-       CPU clock is asked for through Mach there. */
+    /* An id from `clock_getcpuclockid` is a reading about a process, so it stays genuine even for
+       our own pid. macOS has no such id. */
     if (clock_getcpuclockid(getpid(), &own) == 0) {
         printf("own_cpuclockid=%lld\n", faked(own));
         printf("own_cpuclockid.genuine=%lld\n", genuine(own));

@@ -1,8 +1,7 @@
 /*
- * A hook that declines every call after spinning with x28 overwritten, as compiled C may leave
- * it at any instruction. The Go runtime keeps its goroutine pointer there on aarch64, and its
- * signal handler takes the pointer from that register, so a signal handled while the spin runs on
- * a Go thread sees the value below in its place. On other architectures the hook only spins.
+ * Declines every call after spinning with x28 overwritten, as compiled C may leave it. On aarch64
+ * the Go runtime keeps its goroutine pointer in x28 and its signal handler reads it from there, so
+ * a signal handled during the spin on a Go thread reads the value below. Elsewhere it only spins.
  */
 #include <stdint.h>
 

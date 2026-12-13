@@ -2,10 +2,7 @@
 //!
 //! A target that reads the clock without calling libc finds the object the auxiliary vector names
 //! and calls into it. These cases run two such targets: one in C that walks the object by hand the
-//! way the Go runtime does, so the mechanism can be checked step by step, and one in Go, so what a
-//! real runtime does with it is checked too.
-//!
-//! The synthetic vDSO is Linux's, so these cases only apply there.
+//! way the Go runtime walks it, and one in Go.
 #![cfg(target_os = "linux")]
 #![expect(
     clippy::unwrap_used,
@@ -122,8 +119,7 @@ fn the_entries_that_pass_through_answer_what_the_kernel_answers() {
         assert_eq!(faked.get(key), genuine.get(key), "{key}");
     }
     assert_eq!(faked.get("vdso.getres"), genuine.get("vdso.getres"));
-    // aarch64's kernel vDSO has no `getcpu`, so ours has none to forward and there is no answer
-    // either object gives; the pair above is what says so.
+    // aarch64's kernel vDSO has no `getcpu`, so the synthetic one has none to forward.
     if faked.get("vdso.getcpu.found") == "1" {
         assert_eq!(faked.get("vdso.getcpu"), "0", "getcpu refused");
     }
@@ -212,8 +208,7 @@ fn an_attacher_follows_the_session_rather_than_its_own_environment() {
     on.assert_wall_clock("vdso", -2 * HOUR);
 }
 
-/// A wrapper that execs the target with one more variable set, for a case where what the target's
-/// own environment says has to lose to what the session recorded.
+/// A wrapper that execs the target with one more variable set.
 fn sets(variable: &str) -> Vec<String> {
     vec!["/usr/bin/env".to_owned(), variable.to_owned()]
 }
@@ -239,8 +234,7 @@ fn a_live_change_reaches_the_vdso_reader_and_the_libc_reader_together() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // Handed over as it is printed, so the program keeps reading the clock instead of blocking on
-    // a full pipe, and the change below waits for readings taken before it.
+    // Handed over as it is printed, so the program never blocks on a full pipe.
     let printing = BufReader::new(child.stdout.take().unwrap());
     let mut child = Reaped(child);
     let (sender, printed) = mpsc::channel();
@@ -330,8 +324,7 @@ fn a_build_without_the_feature_says_so_and_fakes_everything_else() {
     );
     assert_eq!(line.lines().count(), 1, "more than one line: {line}");
 
-    // The hook answers the clock, which is the whole of what such a build promises: everything but
-    // the vDSO works as it always does.
+    // The hook answers the clock: everything but the vDSO works in such a build.
     assert_eq!(report.nanos("libc.time"), 1_577_836_800);
     assert_eq!(report.get("vdso.kernels_own"), "1");
     // And the target still reads genuine time through the object the kernel left it.
@@ -399,9 +392,8 @@ fn a_go_program_sees_the_faked_clock_through_the_vdso() {
     assert!(since >= 1_000_000, "time.Since measured {since} ns");
 }
 
-/// A Go program whose runtime has no cgo points every thread's thread pointer at storage of its
-/// own, so a read through the synthetic vDSO that falls back past a writer stuck in its section
-/// has to probe the lock and write its log line without libc.
+/// A Go runtime without cgo points every thread pointer at storage of its own, so a read that
+/// falls back past a writer stuck in its section probes the lock and logs its line without libc.
 #[test]
 fn a_go_program_reads_past_a_writer_that_died_inside_its_section() {
     let Some(program) = harness::go_program("go_clocks") else {
@@ -478,8 +470,7 @@ fn a_go_program_under_a_build_without_the_feature_reads_genuine_time() {
     );
 }
 
-/// File timestamps stay genuine for Go: `os.Stat` is a raw `fstatat`, which interposition never
-/// sees. The documented behaviour, pinned rather than worked around.
+/// File timestamps stay genuine for Go: `os.Stat` is a raw `fstatat`, which is not interposed.
 #[test]
 fn a_go_program_reads_genuine_timestamps_off_files() {
     let Some(program) = harness::go_program("go_clocks") else {
@@ -508,9 +499,8 @@ fn a_go_program_reads_genuine_timestamps_off_files() {
 }
 
 /// The kernel side of a Go wait stays genuine: the runtime hands the remaining fake duration to the
-/// kernel unscaled. Under a rate above one a sleep therefore takes about as long in genuine time as
-/// it asked for, and the runtime's own clock says the whole faked span passed. The documented
-/// behaviour, pinned rather than worked around.
+/// kernel unscaled. Under a rate above one a sleep takes about the genuine time it asked for, and
+/// the runtime's own clock measures the whole faked span.
 #[test]
 fn a_go_sleep_blocks_for_the_genuine_duration_it_asked_for() {
     let Some(program) = harness::go_program("go_clocks") else {
@@ -574,8 +564,7 @@ fn a_go_wall_clock_read_reaches_a_hook_as_the_clock_gettime_it_makes() {
     let Some(program) = harness::go_program("go_clocks") else {
         return;
     };
-    // The runtime reads the wall clock through the object's `clock_gettime` entry, and through
-    // nothing else.
+    // The runtime reads the wall clock through the object's `clock_gettime` entry only.
     assert_eq!(
         harness::wall_clock_funcs(&program, &["now"]),
         1 << (Func::ClockGettime as u32),

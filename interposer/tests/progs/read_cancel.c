@@ -1,17 +1,14 @@
-/* A thread with a cancellation pending reads the clock three ways, through `clock_gettime`,
-   `gettimeofday` and `time`. None of the three is a cancellation point, however the read comes by
-   its answer, so the thread runs past all of them, and is cancelled at the `pthread_testcancel`
-   after them.
+/* A thread with a cancellation pending reads the clock through `clock_gettime`, `gettimeofday`,
+   and `time`. None is a cancellation point, however the read is answered, so the thread runs past
+   all three and is cancelled at the `pthread_testcancel` after them.
 
    `read.reached=1` says the thread ran past the reads, and `read.canceled=1` that the cancellation
-   then landed. `read.now` is what `clock_gettime` answered, in nanoseconds, or -1 where the thread
-   never came back from it. The main thread reads no clock of its own until the thread has read
-   one.
+   then landed. `read.now` is the `clock_gettime` reading in nanoseconds, or -1 where the thread
+   never returned from it. The main thread reads no clock until the thread has read one.
 
-   The thread is cancelled while it spins with cancellation let in, and reads the clock only once
-   the main thread says the request is made. A request made of a thread that holds cancellation
-   off is one macOS never tells its kernel about, and it is the kernel there that ends a thread
-   inside `open`. */
+   The thread is cancelled while it spins with cancellation enabled, and reads the clock only once
+   the main thread says the request is made. On macOS a request made of a thread that holds
+   cancellation off never reaches the kernel, and there the kernel ends a thread inside `open`. */
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>

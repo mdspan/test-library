@@ -1,5 +1,5 @@
-//! Transactions against a live session: what staging writes, which is nothing; what a commit
-//! publishes, which is one section for the whole transaction; and what each family refuses.
+//! Transactions against a live session: staging writes nothing, a commit publishes one section
+//! for the whole transaction, and each family rejects the operations it does not allow.
 //!
 //! Creating a session reads a genuine clock and the system's randomness, so these cases need a
 //! filled-in platform arm.
@@ -31,10 +31,6 @@ use fixture::{HOUR, SECOND, fixture, fixture_on, genuine, one_at_a_time, timebas
 
 /// Runs `body` with a thread reading the parameters through the seqlock the whole time, and
 /// asserts that every copy it read was `expected`.
-///
-/// What a reader must never see is any part of a section that wrote nothing: an abort leaves the
-/// live words untouched and the shadow-complete flag clear, which to a reader is a writer that
-/// died between **W3** and **W7**.
 #[track_caller]
 fn while_reading<T>(header: &Header, expected: ParamsValue, body: impl FnOnce() -> T) -> T {
     /// The reads the reader makes before the section opens.
@@ -50,8 +46,7 @@ fn while_reading<T>(header: &Header, expected: ParamsValue, body: impl FnOnce() 
             }
             whole
         });
-        // The section is a few tens of microseconds, which is shorter than starting a thread, so
-        // the reader has to be reading before the section opens for it to span one.
+        // A section is shorter than a thread start, so the reader must be reading before it opens.
         while reads.load(Ordering::Relaxed) < BEFORE && !reader.is_finished() {
             std::hint::spin_loop();
         }
@@ -111,8 +106,7 @@ fn begin_takes_the_lock_and_leaves_everything_else_alone() {
     let counter = fixture.counter();
 
     let transaction = fixture.controller.begin().unwrap();
-    // The counter stays even, so readers keep reading the old parameters, and it has not moved at
-    // all, so nothing has been published either.
+    // The counter is even and unmoved: readers read the old parameters and nothing was published.
     assert_eq!(fixture.counter(), counter);
     assert_eq!(counter % 2, 0);
     assert_eq!(fixture.live(), before);
@@ -153,8 +147,7 @@ fn a_transaction_touching_three_families_samples_each_timebase_inside_the_one_se
     let _one = one_at_a_time();
     let fixture = fixture();
     let counter = fixture.counter();
-    // Each family tracks a timebase of its own in a plain session, so the anchors below are three
-    // different clocks read inside one section.
+    // A plain session gives each family its own timebase, so the anchors below are three clocks.
     let live = fixture.live();
     assert_eq!(live.realtime.timebase, clock::REALTIME);
     assert_eq!(live.monotonic.timebase, timebase_of(Family::Monotonic));
@@ -217,8 +210,7 @@ fn the_staged_operations_apply_in_order_against_the_anchor() {
     transaction.commit().unwrap();
     let after = genuine(clock::REALTIME);
 
-    // The second shift lands on what the first one left, so the family moved by the sum, and the
-    // rate change in between neither moved the value nor was undone by the shift after it.
+    // The shifts add up, and the rate change between them neither moves the value nor is undone.
     let live = fixture.live();
     within(live.realtime.line.fake_anchor, (before, after), 15 * SECOND);
     assert_eq!(live.realtime.line.rate, Rate::from_f64(2.0).unwrap());
@@ -291,8 +283,8 @@ fn a_move_backwards_is_measured_against_what_readers_were_shown() {
         (Family::Monotonic, timebase_of(Family::Monotonic)),
         (Family::Boottime, timebase_of(Family::Boottime)),
     ] {
-        // Half an hour on from what the family shows lies below where the shift before it leaves
-        // the family, which nobody is shown before the commit, and above everything readers were.
+        // Half an hour past `shown` is below where the staged shift leaves the family, which
+        // nobody is shown before the commit, and above everything readers were shown.
         let shown = fixture.showing(clock);
         let mut transaction = fixture.controller.begin().unwrap();
         transaction.shift(family, Nanos(HOUR)).unwrap();
@@ -330,20 +322,18 @@ fn a_refused_operation_aborts_the_whole_transaction_with_nothing_written() {
     let mut transaction = fixture.controller.begin().unwrap();
     transaction.shift(Family::Realtime, Nanos(HOUR)).unwrap();
     transaction.shift(Family::Monotonic, Nanos(-1)).unwrap();
-    // The readers spinning through the aborted section are the point: an abort has to look to them
-    // like a writer that died between W3 and W7, which is a writer that published nothing.
+    // Readers spin through the aborted section, which must publish nothing: the state a writer
+    // that died between W3 and W7 leaves.
     let refused = while_reading(fixture.header(), before, || transaction.commit());
     assert!(matches!(
         refused,
         Err(Error::WouldGoBackwards(Family::Monotonic))
     ));
 
-    // The Realtime shift staged before the refused one is gone with it, and so is everything the
-    // section would have written: W6 through W9 never ran.
+    // The Realtime shift staged before the rejected one is discarded: W6 through W9 never ran.
     assert_eq!(fixture.live(), before);
     assert_eq!(fixture.header().shadow.load(), shadow);
-    // The section opened and closed all the same, which is what makes the abort look to a reader
-    // exactly like a writer that died between W3 and W7.
+    // The section still opened and closed, so the counter moved by two.
     assert_eq!(fixture.counter(), counter + 2);
     assert_eq!(
         fixture
@@ -360,8 +350,7 @@ fn realtime_takes_any_value_inside_its_range() {
     let _one = one_at_a_time();
     let fixture = fixture();
 
-    // The wall clock may be set to a value it has already shown; only the nondecreasing families
-    // refuse that.
+    // The wall clock may be set to a value it has already shown.
     let mut transaction = fixture.controller.begin().unwrap();
     transaction.set_time(Family::Realtime, Nanos(0)).unwrap();
     transaction.commit().unwrap();
@@ -391,8 +380,7 @@ fn cpu_refuses_every_operation() {
     let before = fixture.live();
     let mut transaction = fixture.controller.begin().unwrap();
 
-    // Its rate is fixed at creation, because a writer in another process cannot read the target
-    // thread's own CPU clock, and it has no single value to set either.
+    // Its rate is fixed at creation, and it has no single value to set.
     assert!(matches!(
         transaction.set_rate(Family::Cpu, 2.0),
         Err(Error::BadArgument(_))
@@ -430,8 +418,7 @@ fn a_rate_crosses_the_edge_as_a_double() {
         );
     }
 
-    // And what is taken converts to the fixed point at this edge, exactly as the conversion the
-    // environment's own rates go through.
+    // An accepted rate converts to the fixed point by the conversion the environment's rates use.
     transaction.set_rate(Family::Realtime, 2.5).unwrap();
     transaction.set_rate(Family::Monotonic, 0.0).unwrap();
     transaction.commit().unwrap();
@@ -464,8 +451,7 @@ fn a_transaction_opens_over_a_session_the_caller_already_holds_mapped() {
     let lock_path = naming::lock_path(fixture.session.path());
     let before = fixture.counter();
 
-    // The same W1 a controller takes, over a header somebody else mapped, which is how a target
-    // that sets the clock becomes a writer without opening a second view of its own session.
+    // The W1 a controller takes, over a header the caller mapped: the entry a target's setter uses.
     let mut transaction = Transaction::begin(fixture.header(), &lock_path).unwrap();
     assert_eq!(fixture.counter(), before, "begin publishes nothing");
     transaction.shift(Family::Realtime, Nanos(HOUR)).unwrap();
@@ -575,8 +561,7 @@ fn a_child_forked_inside_a_transaction_leaves_the_lock_with_its_parent() {
 
     let mut transaction = fixture.controller.begin().unwrap();
     transaction.shift(Family::Realtime, Nanos(HOUR)).unwrap();
-    // A child that keeps running past the commit, as a forked worker would, for far longer than
-    // the next transaction should take to begin.
+    // A child that outlives the commit by far longer than the next `begin` should take.
     let child = fork_child(|| {
         running.ring();
         leave.rang_within(5_000);
@@ -585,8 +570,7 @@ fn a_child_forked_inside_a_transaction_leaves_the_lock_with_its_parent() {
     running.wait();
     transaction.commit().unwrap();
 
-    // The commit released the lock, so the next transaction takes it at once rather than once
-    // the child is gone.
+    // The commit released the lock, so the next transaction takes it while the child still runs.
     let started = std::time::Instant::now();
     let next = fixture.controller.begin().unwrap();
     let waited = started.elapsed();
@@ -611,8 +595,7 @@ fn a_transaction_a_forked_child_inherits_commits_nothing() {
     transaction.shift(Family::Realtime, Nanos(HOUR)).unwrap();
     let inherited = std::cell::Cell::new(Some(transaction));
     let child = fork_child(|| {
-        // The child holds a copy of the transaction and none of the lock, so a commit would be a
-        // second writer inside the parent's turn.
+        // The child holds a copy of the transaction and none of the lock, so its commit must fail.
         let refused = inherited.take().map(Transaction::commit);
         let code = match refused {
             Some(Err(Error::Io(_))) if fixture.counter() == counter => 0,

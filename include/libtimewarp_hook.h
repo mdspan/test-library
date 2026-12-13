@@ -1,20 +1,17 @@
 /*
- * libtimewarp_hook.h -- the ABI a hook library implements.
+ * libtimewarp_hook.h: the ABI a hook library implements.
  *
- * A hook library sits in front of the timekeeper. libtimewarp interposes the
- * program's calls, carries the session, and hands every call to the fixed
- * symbol libtimewarp_hook, which answers it or declines it. A declined call
- * gets the keeper's answer, so a hook implements what it cares about and
- * leaves the rest alone.
+ * libtimewarp passes every interposed call to the fixed symbol
+ * libtimewarp_hook, which answers it or declines it. The keeper answers a
+ * declined call.
  *
- * Build one with, for example:
+ * Build and load one with, for example:
  *
  *     cc -shared -fPIC -o myhook.so myhook.c
  *     LIBTIMEWARP_HOOK=/path/to/myhook.so@4096 LD_PRELOAD=libtimewarp.so ./prog
  *
- * The number after @ is the size of the arena, a page-aligned block of shared
- * memory every process of the session sees at the same contents. It defaults
- * to 0, which means no arena at all.
+ * The number after @ is the size of the arena, a page-aligned block of memory
+ * shared by every process of the session. It defaults to 0: no arena.
  */
 
 #ifndef LIBTIMEWARP_HOOK_H
@@ -29,12 +26,9 @@ extern "C" {
 #endif
 
 /*
- * What libtimewarp_hook returns. Status is a separate return and never a
- * sentinel, because every int64_t is a legal answer.
- *
- * DECLINED is zero, so a hook that answers nothing, or one whose switch falls
- * through, leaves the keeper's answer standing rather than handing the program
- * whatever *out happened to hold.
+ * What libtimewarp_hook returns. The status is separate from *out because
+ * every int64_t is a legal answer. DECLINED is zero, so a hook that falls
+ * through without answering leaves the call to the keeper.
  */
 enum libtimewarp_status {
     /* Let the keeper answer this call. *out is ignored. */
@@ -45,7 +39,7 @@ enum libtimewarp_status {
 
 /*
  * Which conversion this call is. Four kinds cover every interposed function,
- * so a hook can ignore func and switch on the shape alone.
+ * so a hook can switch on the kind alone and ignore func.
  */
 enum libtimewarp_kind {
     /* Reserved: a zeroed call names no kind. */
@@ -55,8 +49,8 @@ enum libtimewarp_kind {
     /* A fake instant becomes the genuine one: timestamp sets, clock sets. */
     LIBTIMEWARP_INSTANT_TO_GENUINE = 2,
     /* A fake duration becomes the genuine one: sleeps, timeouts, timer arms.
-       A timer arm answered with 0 or less fires at once rather than being
-       disarmed, and a sleep or timeout answered with less than 0 returns at
+       A timer arm answered with 0 or less fires at once; it does not disarm
+       the timer. A sleep or timeout answered with less than 0 returns at
        once. */
     LIBTIMEWARP_DURATION_TO_GENUINE = 3,
     /* A genuine remaining becomes the fake one: timer queries. */
@@ -67,11 +61,9 @@ enum libtimewarp_kind {
  * Which interposed function this call answers.
  *
  * The enumeration covers every function libtimewarp takes over on any
- * platform, so a hook built once runs against every one of them. A value is
- * fixed for good: a new function takes a new number rather than renumbering
- * its neighbours. A call that stands for one of these functions reports that
- * function, so syscall(SYS_clock_gettime) arrives as
- * LIBTIMEWARP_FUNC_CLOCK_GETTIME.
+ * platform. Values never change: a new function takes a new number. A call
+ * that stands for one of these functions reports that function, so
+ * syscall(SYS_clock_gettime) arrives as LIBTIMEWARP_FUNC_CLOCK_GETTIME.
  */
 enum libtimewarp_func {
     /* Reserved: a zeroed call names no function. */
@@ -163,8 +155,8 @@ enum libtimewarp_func {
 };
 
 /*
- * One interposed call. It travels by pointer, so a field added later is no
- * break: read the fields you know and ignore the rest.
+ * One interposed call. It is passed by pointer, so a later version may add
+ * fields: read the fields you know and ignore the rest.
  */
 struct libtimewarp_call {
     uint32_t func;    /* which interposed function, from enum libtimewarp_func */
@@ -181,47 +173,42 @@ struct libtimewarp_call {
  * Required. Runs on every interposed call, in every process of the session.
  *
  * Returns LIBTIMEWARP_HANDLED after writing *out, which the program then sees,
- * or LIBTIMEWARP_DECLINED to let the keeper answer. A handled setter is one
- * exception: the program wants success rather than a number, so *out is
- * ignored there. A wait answered below 0 and a timer arm answered with 0 or
- * less are the others, as enum libtimewarp_kind says, and an answer rounds up
- * to the unit its call counts in.
+ * or LIBTIMEWARP_DECLINED to let the keeper answer. Exceptions: *out is
+ * ignored for a handled setter, which reports success to the program, and a
+ * wait answered below 0 or a timer arm answered with 0 or less acts as enum
+ * libtimewarp_kind says. An answer rounds up to the unit its call counts in.
  *
- * This runs wherever its process reads the clock, which can include signal
- * handlers and borrowed stacks such as the Go runtime's. A hook meant to hold
- * up there stays async-signal-safe, keeps its frames small, and allocates
- * nothing. A hook that wants a monotonic clock to stay monotonic returns
- * values that never decrease, across every thread and every process of the
- * session. libtimewarp checks neither; both are the hook's to choose.
+ * The hook runs wherever its process reads the clock, which can include
+ * signal handlers and borrowed stacks such as the Go runtime's. A hook that
+ * runs there must be async-signal-safe, keep its frames small, and allocate
+ * nothing. For a monotonic clock to stay monotonic, the hook must return
+ * values that never decrease across every thread and process of the session.
+ * libtimewarp checks neither.
  *
- * A nested clock read from inside a hook skips the hook and returns the
- * keeper's answer, so a hook can read the faked value of another clock. The
- * genuine value of any clock comes from libtimewarp_genuine_clock_gettime
- * below. Leave by returning: a longjmp out keeps the reentrancy gate held for
+ * A clock read from inside the hook skips the hook and returns the keeper's
+ * answer, so a hook can read the faked value of another clock. The genuine
+ * value of any clock comes from libtimewarp_genuine_clock_gettime below.
+ * Leave by returning: after a longjmp out, the reentrancy gate stays held for
  * that thread, which runs the keeper alone from then on.
  */
 int32_t libtimewarp_hook(const struct libtimewarp_call *call, int64_t *out);
 
 /*
  * Optional. Runs once, in the process that creates the session, before any
- * process can see the arena, and so before any call reaches libtimewarp_hook.
- * The clock reads genuine here: the session is not published yet.
+ * process can see the arena and before any call reaches libtimewarp_hook.
+ * The session is not published yet, so the clock reads genuine here.
  *
- * A return of 0 lets the session publish. Anything else is a bad value:
- * libtimewarp logs it, records a fault in the session, and the process runs on
- * genuine time.
+ * A return of 0 lets the session publish. On any other value libtimewarp logs
+ * it, records a fault in the session, and the process runs on genuine time.
  */
 int32_t libtimewarp_hook_init(void *arena, uint64_t size);
 
 /*
- * Exported by libtimewarp, for a hook that wants a reading the library has not
- * touched. Every other clock in the process is faked, so this is the only way
- * back to what the operating system says. libc's convention: 0, or -1 with
- * errno set.
+ * Exported by libtimewarp: the genuine reading of a clock, which nothing else
+ * in a faked process returns. libc's convention: 0, or -1 with errno set.
  *
- * struct timespec is named first because <time.h> declares it only from C11
- * or POSIX on, and <sys/types.h> is where clockid_t comes from under a strict
- * ISO C standard.
+ * struct timespec is declared first because <time.h> declares it only from
+ * C11 or POSIX on. clockid_t comes from <sys/types.h> under strict ISO C.
  */
 struct timespec;
 int libtimewarp_genuine_clock_gettime(clockid_t clock, struct timespec *ts);

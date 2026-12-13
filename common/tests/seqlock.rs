@@ -1,10 +1,9 @@
 //! The seqlock across processes: readers spinning on the clock while a writer changes the rate
 //! underneath them, and writers killed inside a section.
 //!
-//! Every reader is a process of its own, forked from the one that made the session, so the
-//! parameters they read really do live in shared memory and the writer they race really can be
-//! killed. Children never panic and never allocate on the checking path: they return an exit code
-//! and leave through `_exit`, since the test harness around them is the parent's, not theirs.
+//! Every reader is a process forked from the one that made the session. Children never panic and
+//! never allocate on the checking path: they return an exit code and leave through `_exit`,
+//! because the test harness belongs to the parent.
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -17,9 +16,7 @@ use common::session::{self, Session, SessionError, Setup, clock_now, naming};
 use common::sync::{WriteLock, begin, lock_request, probe_held, read};
 use common::time::{Family, Nanos, Rate};
 
-/// The clock a family tracks by default here. FreeBSD picks between two columns of the family
-/// table by the running kernel's version, so a case that names a family's clock asks for it rather
-/// than spelling it.
+/// The clock a family tracks by default here, which on FreeBSD depends on the kernel's version.
 fn timebase_of(family: Family) -> libc::clockid_t {
     default_timebase(family).unwrap_or(clock::REALTIME)
 }
@@ -47,10 +44,9 @@ mod verdict {
     pub(crate) const WRONG_VALUE: i32 = 6;
 }
 
-/// The cases here fork children that go on to run library code, which needs no lock to be held by
-/// a thread the child does not have, and their readers spin on every core they can get. Taken for
-/// the length of every case here, poison and all: a case that already failed should not turn the
-/// next one into a second failure.
+/// Serializes the cases: they fork children that run library code, which requires that no lock
+/// is held by a thread the child lacks, and their readers spin on every core. Taken even when
+/// poisoned, so a case that failed does not fail the next one.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn one_at_a_time() -> MutexGuard<'static, ()> {
@@ -186,8 +182,7 @@ fn spawn_readers(header: &Header, until: Nanos, expected: Option<ParamsValue>) -
         .collect()
 }
 
-/// A pipe the child says "I am inside the section" down, so the kill lands where the test means it
-/// to rather than wherever the scheduler happened to leave it.
+/// A pipe the child writes to once it is inside the section, so the kill lands there.
 struct Doorbell {
     read_end: libc::c_int,
     write_end: libc::c_int,
@@ -379,9 +374,8 @@ fn a_writer_killed_with_its_shadow_whole_hands_everyone_the_value_it_meant_to_pu
     let fixture = fixture().unwrap();
     let header = fixture.header();
     let lock_path = fixture.lock_path();
-    // Anchored at an instant taken here rather than inside a section, which is safe only because
-    // this is the value a dead writer is about to be given credit for and the rate goes up, so no
-    // reader sees the clock retreat.
+    // Anchored at an instant taken outside a section, which is safe only because a dead writer is
+    // credited with this value and the rate goes up, so no reader sees the clock retreat.
     let intended = at_rate(
         genuine_nanos,
         header.live.load(),
@@ -391,10 +385,9 @@ fn a_writer_killed_with_its_shadow_whole_hands_everyone_the_value_it_meant_to_pu
     // legitimately return; what none of them may return is a mix of the two.
     let readers = spawn_readers(header, deadline(RUN_NS), None);
 
-    // The aftermath of a death midway through W9, written out by hand: the shadow is whole, the
-    // flag is up, and the live words are half old and half new. `publish` passes through this
-    // state in a few nanoseconds, which no kill can be aimed at, so the child holds the write lock
-    // and puts the seqlock in it by the same steps in the same order.
+    // The state a death midway through W9 leaves, written by hand: the shadow is whole, the flag
+    // is set, and the live words are half old and half new. `publish` passes through this state
+    // in a few nanoseconds, too briefly for a kill to land in it.
     let doorbell = Doorbell::new();
     let writer = fork_child(|| {
         let _lock = begin(header, &lock_path).unwrap();
@@ -551,9 +544,8 @@ fn a_child_forked_while_this_thread_holds_the_write_lock_starts_with_none_of_it(
         if probe_held(header) != Some(true) {
             return forked::PROBE_WRONG;
         }
-        // The fork handler closed the inherited descriptor, so its number is free to be handed out
-        // again, and dropping the copy leaves whatever has it now alone. Each `open` takes the
-        // lowest free number, so enough of them take that one too.
+        // The fork handler closed the inherited descriptor, and each `open` takes the lowest free
+        // number, so one of these reuses it. Dropping the copy must leave that file open.
         let others: Vec<libc::c_int> = (0..64)
             // Safety: the path is a live NUL-terminated string.
             .map(|_| unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) })

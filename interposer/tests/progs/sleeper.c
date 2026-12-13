@@ -1,10 +1,9 @@
-/* Sleeps one fake duration and reports the genuine time it actually blocked, so a suite case can
-   change the session while the sleep is already under way.
+/* Sleeps one fake duration and reports the genuine time it blocked, so a suite case can change the
+   session while the sleep is under way.
 
-   Linked against the library rather than preloading it, so the genuine clock comes from the
-   library's own symbol. argv[1] is the fake duration in milliseconds. `sleeping=1` goes out before
-   the call, so it says only that the sleep is imminent, not that it has converted yet; a case that
-   needs the conversion itself waits on the hook. */
+   Linked against the library, so the genuine clock comes from the library's own symbol. argv[1] is
+   the fake duration in milliseconds. `sleeping=1` is written before the call, so it shows only
+   that the sleep is imminent; a case that depends on the conversion waits on the hook. */
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>

@@ -107,8 +107,7 @@ pub(crate) fn touched(steps: &[Step]) -> Vec<Touched> {
     all
 }
 
-/// What a well-formed duration or time too far out to count in nanoseconds is refused with, the
-/// way the controller refuses a move that would leave the same range.
+/// Message for a well-formed duration or time too far out to count in nanoseconds.
 const OUT_OF_RANGE: &str =
     "the value is outside the range an instant can hold, which runs from about 1678 to 2262";
 

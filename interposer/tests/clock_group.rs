@@ -1,8 +1,7 @@
 //! The rest of the clock group: every remaining way a program can ask what time it is, checked
 //! against the family it belongs to, and the calls that must stay genuine.
 //!
-//! The target is linked against the library rather than preloading it, which is how it reaches the
-//! genuine-clock symbol in the same process.
+//! The target links against the library, which gives it the genuine-clock symbol.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -31,7 +30,6 @@ const WALL_CLOCK_READS: &[&str] = &[
     "sys_gettimeofday",
 ];
 
-/// The same for macOS, which keeps `ftime`, and whose `syscall()` the library does not take over.
 #[cfg(target_os = "macos")]
 const WALL_CLOCK_READS: &[&str] = &[
     "clock_gettime",
@@ -41,13 +39,10 @@ const WALL_CLOCK_READS: &[&str] = &[
     "ftime",
 ];
 
-/// The same for FreeBSD, whose libc has neither `ftime` nor the aliases, and whose `syscall()` the
-/// library does not take over either.
 #[cfg(target_os = "freebsd")]
 const WALL_CLOCK_READS: &[&str] = &["clock_gettime", "gettimeofday", "time", "timespec_get"];
 
-/// A second, which is the slack every wall-clock comparison here allows: the coarsest of these
-/// functions answers in whole seconds.
+/// The slack of every wall-clock comparison: the coarsest function answers in whole seconds.
 const SECOND: i64 = 1_000_000_000;
 
 /// A file of two pages, the second filled with `B`, for the six-argument `mmap` the target makes.
@@ -460,8 +455,7 @@ fn every_function_of_the_group_reaches_the_hook_with_its_own_func_and_kind() {
     assert!(!seen.is_empty(), "the hook was never reached");
 
     // Every function of the clock group, with the clock it names. A call that names no clock reads
-    // CLOCK_REALTIME; `times` is two answers from two families, and `getrusage` names the thread
-    // when the program asked about the thread.
+    // CLOCK_REALTIME, and `times` is two answers from two families.
     let realtime = i64::from(clock::REALTIME);
     let process_cpu = i64::from(clock::PROCESS_CPUTIME);
     let thread_cpu = i64::from(clock::THREAD_CPUTIME);
@@ -500,9 +494,8 @@ fn every_function_of_the_group_reaches_the_hook_with_its_own_func_and_kind() {
         );
     }
 
-    // Nothing else read a clock: every call of the group is a reading coming towards the program.
-    // The one other function this program reaches is the `nanosleep` it pauses in, which is a
-    // duration going the other way and belongs to the sleeps.
+    // Nothing else read a clock. The one other function this program reaches is the `nanosleep` it
+    // pauses in, which converts a fake duration to a genuine one.
     for call in &seen {
         if call.func == 100 {
             assert_eq!(

@@ -1,8 +1,7 @@
 //! The read flow: **R1** through **R10**.
 //!
-//! The ordinary path is three loads and a fence around whatever the caller computes. The fallback
-//! is what a reader takes when the counter has sat odd for far longer than any write section, and
-//! it turns a writer's death into a value rather than a hang.
+//! The ordinary path is three loads and a fence around what the caller computes. The fallback
+//! returns a value when the counter has sat odd for far longer than any write section.
 
 use std::hint;
 use std::sync::atomic::{Ordering, fence};
@@ -13,28 +12,23 @@ use crate::session::layout::{Header, Params, WriterState};
 use crate::sync::lock;
 use crate::time::Nanos;
 
-/// How long the counter must sit odd and unchanged before a reader suspects the writer died.
-///
-/// Far longer than a write section, which is a few tens of microseconds: a reader that spins is
-/// back well inside this nearly always, and one that is not has a writer that stopped.
+/// How long the counter must sit odd and unchanged before a reader takes the fallback. Far longer
+/// than a write section, which is a few tens of microseconds.
 pub const READ_PATIENCE_NS: i64 = 1_000_000;
 
-/// Spins between genuine clock readings while waiting. A short wait, which is every wait a healthy
-/// session has, then costs no syscall at all.
+/// Spins between genuine clock readings while waiting, so a short wait costs no syscall.
 const SPINS_PER_READING: u32 = 64;
 
-/// The spin's own bound, for a clock that will not read. Without it a reader whose genuine clock
-/// fails would wait on a deadline it can never reach.
+/// The spin's own bound, for a reader whose genuine clock cannot be read.
 const SPINS_WITHOUT_A_CLOCK: u32 = 1 << 20;
 
 /// Reads the parameters through the seqlock, returning what `compute` made of a whole copy.
 ///
 /// `compute` is called on the live parameters, or on the shadow when a dead writer left that copy
-/// as the whole one. It may see torn words: the validation after it is what decides whether the
-/// value survives, so the arithmetic inside it must hold for any bit pattern.
+/// as the whole one. It may see torn words. The validation after it discards such a value, so the
+/// arithmetic inside it must hold for any bit pattern.
 ///
-/// Nothing here writes shared memory, allocates, or takes a lock, so a clock read is safe wherever
-/// the program can make one, signal handlers included.
+/// Async-signal-safe: nothing here writes shared memory, allocates, or takes a lock.
 #[inline]
 pub fn read<T>(header: &Header, compute: impl Fn(&Params) -> T) -> T {
     let mut patience = Patience::new();
@@ -49,9 +43,8 @@ pub fn read<T>(header: &Header, compute: impl Fn(&Params) -> T) -> T {
             continue;
         }
         // R2 and R3. The sample sits inside `compute`, after the word naming the clock to take it
-        // from, which is the only order those two can go in. Nothing rests on their order: a
-        // timestamp instruction carries no ordering wherever it sits, and the settle a writer
-        // spins out is what covers a sample that drifts.
+        // from. Nothing rests on their order: a timestamp instruction carries no ordering, and the
+        // writer's settle covers a sample that drifts.
         let value = compute(&header.live);
         fence(Ordering::Acquire); // R4 fence
         if header.seqlock.sequence.load(Ordering::Relaxed) == counter {
@@ -63,11 +56,10 @@ pub fn read<T>(header: &Header, compute: impl Fn(&Params) -> T) -> T {
 
 /// **R5** through **R10**: the fallback, for a section whose writer may have died.
 ///
-/// `None` sends the reader back to spinning, which is what every answer here that is not a whole
-/// value means: whoever moved the words is making progress.
+/// `None` sends the reader back to spinning: whoever moved the words is making progress.
 ///
-/// With signals held back, since the probe calls into libc and the report formats a log line,
-/// and either may use x28 on a Go thread inside a synthetic vDSO entry; see
+/// Runs with signals held back, because the probe calls into libc and the report formats a log
+/// line, and either may use x28 on a Go thread inside a synthetic vDSO entry; see
 /// [`platform::hold_signals`].
 #[cold]
 fn recover<T>(header: &Header, counter: u64, compute: &impl Fn(&Params) -> T) -> Option<T> {
@@ -78,8 +70,7 @@ fn recover<T>(header: &Header, counter: u64, compute: &impl Fn(&Params) -> T) ->
 fn recover_held<T>(header: &Header, counter: u64, compute: &impl Fn(&Params) -> T) -> Option<T> {
     let seq = &header.seqlock;
     let state = seq.writer_state.load(Ordering::Acquire); // R5
-    // A lock we cannot ask about is one that might be held, which is the answer that keeps the
-    // reader spinning rather than the one that lets it return.
+    // An unanswered probe counts as held, so the reader keeps spinning.
     if lock::probe_held(header).unwrap_or(true) {
         // R6
         hint::spin_loop();
@@ -112,14 +103,11 @@ fn recover_held<T>(header: &Header, counter: u64, compute: &impl Fn(&Params) -> 
     Some(value)
 }
 
-/// The incident this process has already reported, so a section every clock read runs into writes
-/// one line rather than flooding the log.
+/// The incident this process has already reported, so a stuck section is logged once.
 static SUSPECTED: OncePerIncident = OncePerIncident::new();
 
-/// One `warn` line per process per stuck section, from whichever thread wins the claim.
-///
-/// The reader that returns a value for a suspected death writes it, and so does the writer that
-/// repairs one, since a process that does both saw one incident and not two.
+/// Logs one `warn` line per process per stuck section, from whichever thread wins the claim: a
+/// reader that returns a value for a suspected death, or the writer that repairs one.
 pub(super) fn report_death(counter: u64, pid: u32) {
     if log::enabled(Level::Warn) && SUSPECTED.claim(counter) {
         log::write_line(
@@ -148,12 +136,11 @@ impl Patience {
         }
     }
 
-    /// Spins once, and says whether this counter has now sat unchanged for longer than any write
-    /// section takes. A counter that moved resets the wait: the writer is alive and working.
+    /// Spins once, and returns whether this counter has now sat unchanged for longer than any
+    /// write section takes. A counter that moved resets the wait.
     ///
-    /// True comes back once every [`SPINS_PER_READING`] spins rather than on every call, so a
-    /// writer that is alive and stopped, which readers wait out for as long as it takes, costs one
-    /// probe per that many spins instead of one per spin.
+    /// Returns true at most once every [`SPINS_PER_READING`] spins, so a writer that is alive and
+    /// stopped, which readers wait out, costs one probe per that many spins.
     fn spent(&mut self, counter: u64) -> bool {
         if counter != self.counter {
             *self = Self {
@@ -162,9 +149,7 @@ impl Patience {
             };
         }
         hint::spin_loop();
-        // Wrapping, not saturating: the count is only ever read against the interval below, and a
-        // count pinned at a value that is not a multiple of it would strand the reader short of
-        // the fallback forever.
+        // Wrapping, so the count keeps reaching multiples of the interval below.
         self.spins = self.spins.wrapping_add(1);
         if !self.spins.is_multiple_of(SPINS_PER_READING) {
             return false;

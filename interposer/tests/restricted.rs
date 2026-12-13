@@ -1,16 +1,8 @@
-//! The limit System Integrity Protection puts on us, pinned so that it is documented rather than
-//! surprising.
+//! The limit System Integrity Protection sets: a system binary such as `/bin/sh` is a restricted
+//! process, so dyld ignores `DYLD_INSERT_LIBRARIES` for it and deletes every `DYLD_` variable from
+//! its environment, and the subtree below it runs on genuine time.
 //!
-//! While it is on, every system binary is a *restricted* process. dyld ignores
-//! `DYLD_INSERT_LIBRARIES` for one, so the library never loads, and it deletes every `DYLD_`
-//! variable from that process's environment before `main` runs, so nothing below it gets the
-//! library either. `/bin/sh` is restricted, which means `system()`, `popen()` and any `/bin/sh -c`
-//! in a faked program lose the session for that whole subtree. The two ways around it are the ones
-//! libfaketime has: run targets directly, or copy the shell and the tools a target spawns somewhere
-//! unprotected and point the target at the copies.
-//!
-//! A machine with the protection turned off restricts nothing, so there the shell passes the
-//! variables on and these cases have no limit to pin.
+//! With the protection off, the shell passes the variables on and the cases return early.
 #![cfg(target_os = "macos")]
 #![expect(
     clippy::unwrap_used,
@@ -32,10 +24,8 @@ use std::process::Command;
 
 use harness::{HOUR, Run, session_files};
 
-/// Whether this machine makes the shell a restricted process, asked the way the limit shows
-/// itself: a `DYLD_` variable handed to a restricted shell is gone before the shell reads it.
-///
-/// dyld acts on no variable of that name, so asking loads nothing into the shell.
+/// Whether the shell is a restricted process here: a restricted shell loses a `DYLD_` variable
+/// before reading it. dyld acts on no variable of the probe's name, so nothing is loaded.
 fn the_shell_is_restricted() -> bool {
     let output = Command::new("/bin/sh")
         .args(["-c", "printf %s \"${DYLD_TIMEWARP_PROBE-}\""])
@@ -89,8 +79,7 @@ fn a_target_below_bin_sh_reads_the_genuine_clock() {
         "",
         "the shell was faked after all, so this limit has gone away"
     );
-    // The shell made no session and neither did the target below it, so the one file in the
-    // directory is the direct run's.
+    // The only session file is the direct run's: neither the shell nor the target made one.
     assert_eq!(session_files(dir.path()).len(), 1);
 }
 
@@ -113,8 +102,7 @@ fn the_session_a_parent_named_survives_and_nothing_below_reads_it() {
         .through(&shell())
         .run();
 
-    // Only `DYLD_` variables are pruned, so the target still sees the path of the session it was
-    // meant to join; without the library loaded nothing reads it.
+    // Only `DYLD_` variables are pruned, so the session path survives, but nothing reads it.
     assert_eq!(through.get("probe.shared"), session);
     through.assert_wall_clock("probe", 0);
     assert_eq!(session_files(dir.path()).len(), 1);

@@ -1,26 +1,20 @@
-/* Every timer the library takes over, each armed for one fake duration and each measured against
-   the genuine time it actually took to fire, plus what a query reports while it is armed.
+/* Every timer the library takes over. Each is armed for one fake duration and measured against the
+   genuine clock, and a query reports what an armed timer has left. A timer the platform lacks is
+   not reported.
 
-   The timerfd is Linux's alone and the POSIX timers are Linux's and FreeBSD's, so a platform
-   without them reports none of their keys and the suite's own list for that platform does not name
-   them. macOS has the three interval timers and nothing else.
+   Linked against the library, so the genuine clock comes from the library's own symbol.
 
-   Linked against the library rather than preloading it, so the genuine clock comes from the
-   library's own symbol and the measurement is not the one under test.
+   argv[1] is the fake duration in milliseconds every timer that fires is armed for. `alarm` takes
+   whole seconds, so it is armed for one; the CPU timers are armed for a fixed amount of
+   consumption. argv[2] is `cpu` to run the timer that burns that consumption to fire.
 
-   argv[1] is the fake duration, in milliseconds, every timer that fires is armed for. `alarm` takes
-   whole seconds and so always asks for one; the CPU timers ask for a fixed amount of consumption.
-   argv[2] is `cpu` to run the timer that has to burn that consumption to fire, and anything else to
-   leave it out, because only the runs that measure it are worth the CPU.
+   Each timer reports `<key>.fake`, the nanoseconds of faketime it was armed for, `<key>.genuine`,
+   the nanoseconds of genuine time it took to fire, and `<key>.rc`, what the arm answered. A query
+   reports `<key>.fake` and `<key>.remaining`, the nanoseconds the timer reported as left. A timer
+   this system lacks reports `<key>.available=0`.
 
-   Each timer reports three facts: `<key>.fake`, the nanoseconds of faketime it was armed for,
-   `<key>.genuine`, the nanoseconds of genuine time it took to fire, and `<key>.rc`, what the arm
-   answered. A query reports `<key>.fake` and `<key>.remaining`, the nanoseconds the timer said it
-   had left. A timer this system does not have reports `<key>.available=0` instead.
-
-   Each line goes straight to the descriptor. libSystem's own calls reach the library's rows as the
-   program's do, and a buffered stream stats its descriptor before its first write, which the hook
-   case would count as a call of this target's. */
+   Lines are written straight to the descriptor: a buffered stream stats its descriptor before
+   its first write, which the hook case would count as a call of this target's. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
@@ -43,9 +37,8 @@ extern int libtimewarp_genuine_clock_gettime(clockid_t clock, struct timespec *t
 /* The fake duration every timer that fires is armed for, from argv[1]. */
 static long long base_ns;
 
-/* The fake duration a timer is armed for when it is only queried, and re-armed before it can fire.
-   Long, so that at any rate a case sets the timer is still far from running out when a slow
-   machine gets to the query. */
+/* The fake duration of a timer that is only queried and re-armed before it can fire. Long, so the
+   timer is far from expiry at the query at any rate a case sets, even on a slow machine. */
 #define QUERY_NS (10 * NS_PER_S)
 
 /* The fake consumption the CPU timers are armed for. Fixed, because the Cpu family has a rate of
@@ -63,7 +56,7 @@ static long long micros(const struct timeval *tv) {
     return (long long)tv->tv_sec * NS_PER_S + (long long)tv->tv_usec * 1000LL;
 }
 
-/* The genuine monotonic clock, which is what every elapsed measurement here is made against. */
+/* The genuine monotonic clock. */
 static long long genuine_mono(void) {
     struct timespec ts;
     if (libtimewarp_genuine_clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
@@ -81,7 +74,7 @@ static long long genuine_cpu(void) {
     return nanos(&ts);
 }
 
-/* A clock as the program sees it, which is where an absolute expiry is measured from. */
+/* A clock as the program sees it. */
 static long long faked(clockid_t id) {
     struct timespec ts;
     if (clock_gettime(id, &ts) != 0) {
@@ -152,8 +145,7 @@ static void queried(const char *key, long long fake, long long remaining) {
 
 static void skipped(const char *key) { say("%s.available=0\n", key); }
 
-/* Waits for one of the timer signals, which main blocks so that it is caught here rather than
-   killing the process. macOS has no `sigwaitinfo`, and `sigwait` answers the same question. */
+/* Waits for one of the timer signals, which main blocks. macOS has no `sigwaitinfo`. */
 static void wait_for(int signo) {
     sigset_t set;
     sigemptyset(&set);
@@ -203,9 +195,8 @@ static void interval_timers(void) {
     queried("disarmed_real", 0, micros(&current.it_value));
 }
 
-/* The two interval timers that count consumption rather than elapsed time. `ITIMER_VIRTUAL` counts
-   user-mode execution, so this burns it; `ITIMER_PROF` is armed and disarmed, because the family it
-   follows is what matters and the two follow the same one. */
+/* The two interval timers that count consumption. `ITIMER_VIRTUAL` counts user-mode execution, so
+   this burns it; `ITIMER_PROF` follows the same family and is only armed and disarmed. */
 static void cpu_timers(int burn) {
     struct itimerval new_value;
     sigset_t pending;
@@ -365,11 +356,9 @@ static void timerfds(void) {
     timerfd_settime(steady, TFD_TIMER_ABSTIME, &new_value, NULL);
     done("timerfd_absolute", base_ns, expired(steady));
 
-    /* A repeating timer: the interval converts when the timer is armed, like the expiry, so the
-       gap between the first firing and the second is the same fake duration. The kernel counts
-       the second from the first firing itself, two periods after the arm, and this process may
-       read the first one late. So the period is taken as half the time from the arm to the
-       second firing, which a late read of the first leaves as it is. */
+    /* A repeating timer: the interval converts at the arm, like the expiry. The kernel counts the
+       second firing from the first firing itself, and this process may read the first one late,
+       so the period is taken as half the time from the arm to the second firing. */
     memset(&new_value, 0, sizeof new_value);
     new_value.it_value = spec_of(base_ns);
     new_value.it_interval = spec_of(base_ns);
@@ -397,9 +386,7 @@ static void timerfds(void) {
 }
 #endif
 
-/* A sleep and a timer armed for the same fake duration at the same moment, which the design says
-   must still fire together. A timerfd where there is one, a POSIX timer where there is not, and
-   the wall-clock interval timer on macOS, which has neither. */
+/* A sleep and a timer armed together for the same fake duration, which must fire together. */
 static void sleep_and_timer(void) {
     struct timespec request = spec_of(base_ns);
     long long start, woke, fired;
@@ -477,8 +464,7 @@ int main(int argc, char **argv) {
     }
     base_ns = atoll(argv[1]) * 1000000LL;
 
-    /* Every signal a timer here fires with, blocked so it stays pending rather than reaching a
-       handler. */
+    /* Every signal a timer here fires, blocked so it stays pending. */
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGALRM);
     sigaddset(&blocked, SIGUSR1);

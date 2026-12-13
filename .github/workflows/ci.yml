@@ -1,11 +1,9 @@
 name: CI
 
 # Every job runs on every trigger: each pull request, each push to main or a release tag, the
-# weekly run, and the Run workflow button. Hosted runners are free for a public repository, macOS
-# and the FreeBSD VMs included, so no platform waits for a label or a schedule.
+# weekly run, and the Run workflow button.
 #
-# A branch without a pull request runs nothing: `push` is narrowed to main and tags so a branch
-# that has one open does not run twice for the same commit.
+# `push` is narrowed to main and tags, so a branch with an open pull request runs once per commit.
 
 on:
   push:
@@ -13,8 +11,7 @@ on:
     tags: ["v*"]
   pull_request:
   schedule:
-    # Sunday, 03:00 UTC, for what changes under an unchanged commit: the runner images, and the
-    # packages the FreeBSD VMs install.
+    # Sunday, 03:00 UTC, to catch changes in the runner images and in the FreeBSD VM packages.
     - cron: "0 3 * * 0"
   workflow_dispatch:
 
@@ -27,7 +24,7 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  # Everything the suite has, on both architectures we support.
+  # The whole suite, on both supported architectures.
   linux:
     name: linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -42,12 +39,12 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       PLATFORM: linux ${{ matrix.arch }}
-      # Named, so a Go case that cannot build its program fails rather than skipping.
+      # When set, a Go case that cannot build its program fails; unset, it is skipped.
       GO: go
       # The cases that set the clock take CAP_SYS_TIME through passwordless sudo and setpriv, for a
-      # target that runs as this user behind a seccomp filter refusing every genuine set, and make
-      # a user namespace for one that holds every capability but that one. Set, so a case that
-      # cannot have its target fails rather than checking the refusal instead.
+      # target behind a seccomp filter that rejects every genuine set, and make a user namespace
+      # for a target that holds every capability but that one. `require` makes a case that cannot
+      # have its target fail.
       TIMEWARP_TEST_SETTERS: require
     steps:
       - uses: actions/checkout@v4
@@ -55,17 +52,14 @@ jobs:
       - name: Install the toolchain rust-toolchain.toml pins
         run: rustup toolchain install
 
-      # The Go cases run a real Go runtime against the synthetic vDSO, which is the target the
-      # whole mechanism exists for, and cross-compile the FreeBSD runtime whose clock fallback
-      # routines the library matches by their bytes.
+      # The Go cases run a Go runtime against the synthetic vDSO, and cross-compile the FreeBSD
+      # runtime whose clock fallback routines the library matches by their bytes.
       - uses: actions/setup-go@v5
         with:
           go-version: stable
 
-      # One case that sets the clock checks that root of a user namespace of its own, holding every
-      # capability there, may still not set it, which takes an ordinary user making a namespace.
-      # Ubuntu 24.04 restricts unprivileged namespaces by default; without this that case cannot
-      # run. Older images have no such knob, and need none.
+      # One case that sets the clock runs as root of its own user namespace, which an ordinary
+      # user must be able to make. Ubuntu 24.04 restricts that by default.
       - name: Let an unprivileged user take a namespace of their own
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
@@ -78,8 +72,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-      # The arm that says the vDSO is not in this build is the one no other job compiles, since
-      # every other one turns every feature on.
+      # No other job compiles the arm for a build without the vDSO.
       - name: Clippy without the vdso feature
         run: cargo clippy --locked -p interposer --no-default-features --all-targets -- -D warnings
 
@@ -90,12 +83,11 @@ jobs:
           cargo test --locked --workspace --all-features --no-fail-fast 2>&1 \
             | tee "$RUNNER_TEMP/test.log"
 
-      # The library finds the FreeBSD Go runtime's clock fallback routines by their bytes, which
-      # the Go assembler has encoded differently from one release to another. Each release the
-      # FreeBSD sweep pins, at its latest patch, is cross-compiled here for both FreeBSD
-      # architectures and checked against the encodings the library carries, with no FreeBSD
-      # machine needed; go1.21.0 stands for the arm64 encoding 1.21.7 changed. Every encoding has
-      # to come out of some release here. The step above checks the stable release the same way.
+      # The library finds the FreeBSD Go runtime's clock fallback routines by their bytes, whose
+      # encoding differs between Go releases. Each release the FreeBSD sweep pins is cross-compiled
+      # here for both FreeBSD architectures and checked against the encodings the library carries;
+      # go1.21.0 stands for the arm64 encoding 1.21.7 changed. Every encoding must come out of
+      # some release here. The step above checks the stable release the same way.
       - name: The Go fallback encodings of every pinned Go release
         if: matrix.arch == 'x86_64'
         shell: bash
@@ -120,27 +112,22 @@ jobs:
           path: ${{ runner.temp }}/test.log
           retention-days: 7
 
-  # What a Mac and a FreeBSD box are needed for is linking and running. Type-checking and linting
-  # their code needs neither, so both happen here on a Linux runner, which reports a platform's
-  # compile error well before that platform's own job finishes.
+  # Type-checks and lints the macOS, FreeBSD, and musl code on a Linux runner, which reports a
+  # compile error well before the platform's own job finishes. Link errors and run-time behavior
+  # are left to the jobs on real machines below.
   #
-  # What it cannot catch is a link error or a wrong answer at run time, which is what the jobs on
-  # real machines below are for. FreeBSD aarch64 is missing here too, since that target has no
-  # prebuilt standard library to check against; the emulated VM in the FreeBSD sweep is its only
-  # cover.
-  #
-  # Linux on musl is checked here as well. No job runs it, and the `libc` crate declares some names
-  # differently there, so code that is clean against glibc can still warn against musl.
+  # FreeBSD aarch64 has no prebuilt standard library to check against, so the emulated VM in the
+  # FreeBSD sweep is its only cover. No job runs musl, where the `libc` crate declares some names
+  # differently.
   cross:
     name: cross-check macos, freebsd and musl
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       PLATFORM: cross-check
-      # Which spellings libSystem has is asked of the linker at build time, and a machine with no
-      # SDK gets no for every one of them. So the rows behind those probes are compiled twice: once
-      # as this machine answers them, and once with all of them forced on, which is the table a
-      # real SDK produces. Neither pass on its own compiles every row.
+      # The build asks the linker which spellings libSystem has, and a machine with no SDK finds
+      # none. So the rows behind those probes are compiled twice: as this machine probes them, and
+      # with all of them forced on, which is the table an SDK produces.
       DARWIN_CFGS: >-
         --cfg darwin_inode64 --cfg darwin_select_1050 --cfg darwin_select_extsn
         --cfg darwin_pselect_extsn --cfg darwin_kevent_qos --cfg darwin_mach_approximate_time
@@ -166,8 +153,8 @@ jobs:
             echo "::endgroup::"
           done
 
-      # The FreeBSD build without the Go fallback interposition, which the step above never
-      # compiles since it turns every feature on.
+      # The FreeBSD build without the Go fallback interposition, which the step above does not
+      # compile.
       - name: Clippy for FreeBSD without the vdso feature
         run: >-
           cargo clippy --locked -p interposer --no-default-features --all-targets
@@ -182,19 +169,14 @@ jobs:
             echo "::endgroup::"
           done
 
-  # Both macOS architectures. Apple silicon carries the 125:3 timebase and Intel the 1:1, and the
-  # Mach conversion has to be right at both; a job on one of them leaves the other's arithmetic
-  # unexecuted.
+  # Both macOS architectures: Apple silicon has the 125:3 timebase and Intel the 1:1, and the Mach
+  # conversion must be right at both.
   #
-  # The two entries are of different releases on purpose: a pair that differs in both the
-  # architecture and the release covers more of what a program meets than a pair that differs in
-  # one, since what the rows here interpose is libSystem, which is a different library on each
-  # release. `macos-26` is the current one and `macos-15` the one before.
+  # The two entries also differ in release, because the rows interpose libSystem, which differs
+  # per release. `macos-26` is the current release and `macos-15` the one before.
   #
-  # `macos-15-intel` goes away in August 2027, and x86_64 goes with it. When it does, the x86_64
-  # rows and the 1:1 ratio lose their runtime coverage and the cross-build step below becomes the
-  # only thing standing behind them. `macos-26-intel` is the newer x86_64 image if this one should
-  # move forward before then.
+  # `macos-15-intel` goes away in August 2027. From then the cross-build step below is the only
+  # cover for the x86_64 rows and the 1:1 ratio, unless `macos-26-intel` takes its place.
   macos:
     name: macos ${{ matrix.arch }} ${{ matrix.release }}
     runs-on: ${{ matrix.runner }}
@@ -213,12 +195,11 @@ jobs:
             other: aarch64-apple-darwin
     env:
       PLATFORM: macos ${{ matrix.arch }} ${{ matrix.release }}
-      # Named, so a Go case that cannot build its program fails rather than skipping, as on Linux.
+      # When set, a Go case that cannot build its program fails; unset, it is skipped.
       GO: go
       # The cases that set the clock run a target as root through passwordless sudo, inside a
-      # sandbox that denies setting the time, which a check through the same command confirms
-      # before any case relies on it. Set, so a case that cannot have that target fails rather than
-      # checking the refusal instead.
+      # sandbox that denies setting the time. `require` makes a case that cannot have that target
+      # fail.
       TIMEWARP_TEST_SETTERS: require
     steps:
       - uses: actions/checkout@v4
@@ -241,23 +222,21 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-      # Which spellings libSystem has is asked of the linker at build time, and the answer differs
-      # between the two architectures. Building for the other one links every row this runner does
-      # not carry against the SDK, which is what says those names are the ones libSystem has.
+      # The build asks the linker which spellings libSystem has, and the result differs between
+      # the two architectures. Building for the other one links the rows this runner lacks against
+      # the SDK.
       - name: The rows the other architecture carries
         run: |
           rustup target add ${{ matrix.other }}
           cargo build --locked --target ${{ matrix.other }} -p interposer
 
-      # A replacement with no row in `__DATA,__interpose` is never called, so the table is read back
-      # out of the library that was just built before anything is run against it. This is the one
-      # check a compiler that is happy cannot stand in for.
+      # A replacement with no row in `__DATA,__interpose` is never called, so the table is read
+      # back out of the built library before anything runs against it.
       - name: The interpose table
         run: cargo test --locked -p interposer --test interpose
 
-      # The one group this platform has that neither of the others does, and the one whose
-      # conversion depends on the ratio of the machine it runs on. Named on its own so a failure
-      # here is a line of its own rather than a line in the whole suite's log.
+      # A step of its own, so that a failure shows on its own line. The Mach conversion depends on
+      # the timebase ratio of the machine it runs on.
       - name: The Mach clocks
         run: cargo test --locked -p interposer --test mach_clocks
 
@@ -283,18 +262,14 @@ jobs:
 
   # Every FreeBSD release the family table distinguishes, and the architecture no other job builds.
   #
-  # The releases matter because the running kernel picks between the table's two FreeBSD columns:
-  # 13.x and 14.x are where nothing counts suspended time, and 15.x is where `CLOCK_MONOTONIC` and
-  # `CLOCK_BOOTTIME` do. The aarch64 entry matters because the raw system call path and the shim
-  # that fakes Go are both hand-written assembly per architecture, and the aarch64 arm of each is
-  # compiled and run by nothing else here.
+  # The running kernel picks between the table's two FreeBSD columns: on 13.x and 14.x nothing
+  # counts suspended time, and on 15.x `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` count it. The
+  # aarch64 entry is the only job that compiles and runs the aarch64 assembly of the raw system
+  # call path and of the shim that fakes Go.
   #
-  # Each row pins a different Go release so the sweep spans Go 1.21 through 1.27, whose fallback
-  # routines the library matches in each encoding the Go assembler has given them; the Linux job
-  # checks those encodings against every one of these releases on each pull request, and these
-  # rows run them. Two further rows stress how the rewrite lands rather than which release runs
-  # it: a kernel that forbids write-and-execute at once, and a target that samples itself through
-  # SIGPROF.
+  # Each row pins a different Go release, spanning Go 1.21 through 1.27, whose fallback routines
+  # the library matches in each encoding. Two further rows stress how the rewrite lands: a kernel
+  # that forbids write-and-execute at once, and a target that samples itself through SIGPROF.
   #
   # The aarch64 row runs 15.1 because its Rust comes from the package repository, whose FreeBSD 15
   # packages are built on 15.1 and link against libc symbols that 15.0 lacks.
@@ -303,8 +278,7 @@ jobs:
     name: >-
       freebsd ${{ matrix.arch }} ${{ matrix.release }} ${{ matrix.go }}${{ matrix.allow_wx && ' no-wx' || '' }}${{ matrix.profiling && ' profiling' || '' }}
     runs-on: ubuntu-24.04
-    # The aarch64 VM is emulated rather than accelerated, so it runs several times slower than the
-    # others and carries the longer bound.
+    # The aarch64 VM is emulated, so it runs several times slower and has the longer bound.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
@@ -348,8 +322,8 @@ jobs:
             go: go1.27.2
             go_sha256: 3baf61eec549b0c3f638d82636388e36abf94aa14814a011f011d2648ad1eded
             timeout: 60
-          # A kernel that refuses a page writable and executable at once, so the rewrite takes its
-          # anonymous copy-patch-remap fallback rather than an in-place mprotect.
+          # A kernel that rejects a page writable and executable at once, so the rewrite takes its
+          # anonymous copy-patch-remap fallback.
           - release: "15.1"
             arch: x86_64
             go: go1.27.2
@@ -376,42 +350,39 @@ jobs:
           release: ${{ matrix.release }}
           arch: ${{ matrix.arch }}
           usesh: true
-          # Nothing the VM builds is read on the host. The one file that is, a failing run's
-          # test log, is read out of the VM by the last step.
+          # The host reads nothing the VM builds. The last step reads a failing run's test log out
+          # of the VM.
           copyback: false
           prepare: |
-            # The base system carries no root certificates, so cargo cannot reach crates.io
-            # until this package drops a bundle at /etc/ssl/cert.pem.
+            # The base system has no root certificates, without which cargo cannot reach crates.io.
             pkg install -y ca_root_nss
             if [ "${{ matrix.arch }}" = aarch64 ]; then
-              # aarch64 FreeBSD is a tier 3 Rust target, with no host toolchain for rustup to
-              # install, so this row builds with whatever Rust the package repository carries.
+              # aarch64 FreeBSD is a tier 3 Rust target with no rustup toolchain, so this row
+              # builds with the Rust the package repository carries.
               pkg install -y rust
             else
-              # rustup's own build, pinned: this one links against no libc symbol that 13.5, the
-              # oldest release here, lacks. Self-update is off so that it stays this one.
+              # A pinned rustup build, which links against no libc symbol that 13.5, the oldest
+              # release here, lacks. Self-update is off to keep it.
               fetch -o /tmp/rustup-init \
                 https://static.rust-lang.org/rustup/archive/1.29.1/x86_64-unknown-freebsd/rustup-init
               sha256 -c af29791be32fd2f926865a983edc97f452078e6d1b4a6037d12ca2f8e67ffa3d \
                 /tmp/rustup-init
               chmod +x /tmp/rustup-init
-              # rustup and cargo link an OpenSSL that, as the program starts, dlopen()s the
-              # program's own file. rtld refuses a PIE there and frees the path it built twice;
-              # where ASLR puts rtld's heap decides whether the second free faults, which on 13.5
-              # is about one start in 170, with nothing on stderr. Without ASLR the layout is
-              # fixed and the second free is ignored. Children such as rustc keep ASLR.
-              # Marked here, the note is in the installed rustup and so in every proxy.
+              # rustup and cargo link an OpenSSL that dlopen()s the program's own file at start.
+              # rtld rejects a PIE there and frees the path it built twice, and under ASLR the
+              # second free faults about one start in 170 on 13.5, with nothing on stderr. Without
+              # ASLR the second free is ignored. The mark is in the installed rustup and so in
+              # every proxy. Children such as rustc keep ASLR.
               elfctl -e +noaslr /tmp/rustup-init
               /tmp/rustup-init -y --no-modify-path --default-toolchain none
               "$HOME/.cargo/bin/rustup" set auto-self-update disable
             fi
-            # The POSIX message queues live behind a module. Without it `mq_open` fails and the
-            # two timed message queue waits report themselves unexercised instead of running.
+            # The POSIX message queues are in a module. Without it the two timed message queue
+            # waits report themselves unexercised.
             kldload mqueuefs || true
             # The pinned Go builds the program whose runtime reads the clock through the fallback
-            # routines the library interposes. Installed on every arch, the emulated one included,
-            # since the aarch64 shim is built and run by nothing else. `uname -m` names the
-            # architecture the way Go's archives do: amd64 or arm64.
+            # routines the library interposes. `uname -m` names the architecture as Go's archives
+            # do: amd64 or arm64.
             fetch -o /tmp/go.tar.gz "https://go.dev/dl/${{ matrix.go }}.freebsd-$(uname -m).tar.gz"
             sha256 -c ${{ matrix.go_sha256 }} /tmp/go.tar.gz
             tar -C /usr/local -xzf /tmp/go.tar.gz
@@ -426,14 +397,13 @@ jobs:
               # The toolchain's cargo carries the same OpenSSL as rustup.
               elfctl -e +noaslr "$(rustup which cargo)"
             fi
-            # The pinned Go, named for the harness the way CC names the C compiler.
+            # The pinned Go, for the harness.
             export GO=/usr/local/go/bin/go
-            # The VM runs everything as root, and FreeBSD has nothing that would refuse a genuine
-            # set from a target holding root's privilege, so the cases that set the clock run their
-            # targets in a jail, whose root may not set it. Set, so a jail that cannot be made fails
-            # those cases rather than skipping them.
+            # The VM runs everything as root, which may set the clock, so the cases that set it run
+            # their targets in a jail, whose root may not set it. `require` makes those cases fail
+            # when the jail cannot be made.
             export TIMEWARP_TEST_SETTERS=require
-            # A hardened kernel refuses a page writable and executable at once, which sends the
+            # A hardened kernel rejects a page writable and executable at once, which sends the
             # rewrite down its anonymous-page fallback.
             if [ -n "${{ matrix.allow_wx }}" ]; then
               sysctl kern.elf64.allow_wx=${{ matrix.allow_wx }}
@@ -443,25 +413,22 @@ jobs:
               export TIMEWARP_TEST_GO_PROFILE=${{ matrix.profiling }}
             fi
             cargo build --locked --workspace --all-targets --all-features
-            # Clippy's lints change from one Rust release to the next, so only the pinned
-            # toolchain is held to them; aarch64, which builds with another, compiles instead.
-            # --no-default-features is the build with no Go faking: it drops the fallback
-            # interposition, which no other command here compiles.
+            # Clippy's lints change between Rust releases, so only the pinned toolchain runs it;
+            # aarch64, which builds with another toolchain, compiles only. --no-default-features is
+            # the build with no Go faking, which no other command here compiles.
             if [ "${{ matrix.arch }}" = x86_64 ]; then
               cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
               cargo clippy --locked -p interposer --no-default-features --all-targets -- -D warnings
             else
               cargo check --locked -p interposer --no-default-features --all-targets
             fi
-            # The action runs this script under `set -e`, so a failing suite is caught with `||`,
-            # and the exit at the end reports it once the summary has run.
-            # Streamed, so a run that hangs still shows how far it got; pipefail carries cargo's
-            # status past tee.
+            # The action runs this script under `set -e`, so a failing suite is caught with `||`
+            # and reported by the exit at the end. pipefail carries cargo's status past tee.
             set -o pipefail
             status=0
-            # The aarch64 guest is emulated, ten to a hundred times slower than the others, and a
-            # wait there wakes late by as much as the threads around it keep the guest busy. Two
-            # test threads keep that within the windows the timing cases allow.
+            # The aarch64 guest is emulated and far slower, and a wait there wakes late by as much
+            # as the other threads keep the guest busy. Two test threads keep that within the
+            # windows the timing cases allow.
             threads=
             if [ "${{ matrix.arch }}" = aarch64 ]; then
               threads="--test-threads=2"
@@ -474,8 +441,8 @@ jobs:
             fi
             exit $status
 
-      # A failing run copies nothing back, but the VM is still up until the job ends, so the log
-      # is read out of it, where the workspace sits at the same path as on the host.
+      # A failing run copies nothing back, but the VM stays up until the job ends, so the log is
+      # read out of it. The workspace is at the same path there as on the host.
       - name: Name what failed
         if: failure()
         shell: bash
@@ -484,9 +451,8 @@ jobs:
           ssh freebsd cat "${{ github.workspace }}/test.log" >test.log || true
           .github/report-failure.sh "$PLATFORM" test.log
 
-  # The cases that can disagree with themselves between one run and the next: the seqlock the
-  # readers and a writer share, and the clock group racing against a write. Running them many times
-  # on a real machine is what stands in for a model checker here.
+  # The cases whose outcome can differ between runs: the seqlock the readers and a writer share,
+  # and the clock group racing against a write. Each is repeated many times.
   stress:
     name: linux stress
     runs-on: ubuntu-24.04
@@ -502,8 +468,7 @@ jobs:
       - name: Build the cases once
         run: cargo build --locked --workspace --all-targets --all-features
 
-      # A single failing round is the whole point, so the loop stops at the first one and says
-      # which round it was. Repeats are cheap next to the build that precedes them.
+      # The loop stops at the first failing round and names it.
       - name: Repeat the racy cases
         shell: bash
         run: |
@@ -530,7 +495,7 @@ jobs:
         shell: bash
         run: .github/report-failure.sh "$PLATFORM" "$RUNNER_TEMP/test.log"
 
-  # One check to point branch protection at, passing only when every job above has.
+  # One check for branch protection, passing only when every job above passes.
   gate:
     name: gate
     needs: [linux, cross, macos, freebsd, stress]

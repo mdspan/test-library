@@ -1,14 +1,12 @@
 //! Building the synthetic vDSO: one page carrying an ELF object whose clock entries are ours.
 //!
-//! The object is written so that the load bias every reader computes for it is zero: the load
-//! segment claims the address the page landed at, so a symbol's value is the address of the
-//! function itself. That is what lets the entries live in this library, where the read path is,
-//! rather than in the page.
+//! The load segment claims the address the page landed at, so the load bias every reader computes
+//! is zero and a symbol's value is the address of the function itself. The entries can therefore
+//! live in this library, beside the read path.
 //!
 //! Three clock reads are exported, under the names this architecture's vDSO gives them, pointing
 //! at [`crate::vdso::entries`]. `clock_getres` and `getcpu` point straight at the genuine vDSO's
-//! own code wherever the genuine one has them: the cheapest forwarding there is, and it leaves them
-//! answering exactly what they answered before.
+//! own code wherever the genuine one has them.
 
 use common::elf::{
     self, CLASS_64, DATA_LSB, DT_HASH, DT_NULL, DT_SONAME, DT_STRSZ, DT_STRTAB, DT_SYMENT,
@@ -23,8 +21,7 @@ use super::entries;
 /// The name the object gives itself, which is the name the kernel's vDSO gives itself too.
 const SONAME: &[u8] = b"linux-vdso.so.1";
 
-// The version the entries are defined under, and the names they are defined by: each architecture
-// spells them the way the kernel's own vDSO on it does, which is what a target looks for.
+// The version and the names of the entries, as each architecture's kernel vDSO spells them.
 
 /// What `x86_64` calls them.
 #[cfg(target_arch = "x86_64")]
@@ -43,8 +40,7 @@ mod names {
     pub(super) const GETCPU: &[u8] = b"__vdso_getcpu";
 }
 
-/// What `aarch64` calls them, where the whole group carries the `__kernel_` prefix under a version
-/// of its own.
+/// What `aarch64` calls them: the `__kernel_` prefix, under a version of its own.
 #[cfg(not(target_arch = "x86_64"))]
 mod names {
     /// The version a reader asks for the entries under.
@@ -68,8 +64,7 @@ const DYNAMIC_ENTRIES: usize = 10;
 /// defined under.
 const VERSION_DEFINITIONS: usize = 2;
 
-/// The index a symbol's version word carries for [`names::VERSION`]. One is the object's own name,
-/// so the version the entries are defined under is the next.
+/// The index a symbol's version word carries for [`names::VERSION`]; 1 is the object's own name.
 const VERSION_INDEX: u16 = 2;
 
 /// How far apart two version definitions sit: the definition and the one name it carries.
@@ -86,8 +81,7 @@ struct Export {
 
 /// Builds the object and answers where it was mapped, or `None` when it could not be built.
 ///
-/// `genuine` is where the kernel mapped its own vDSO, which is both what the forwarded entries
-/// point into and what says which of them this architecture has.
+/// `genuine` is where the kernel mapped its own vDSO, which the forwarded entries point into.
 pub(super) fn build(genuine: usize) -> Option<usize> {
     let exports = exports(genuine);
     let len = page_size();
@@ -161,10 +155,8 @@ struct Tables {
     strtab: usize,
 }
 
-/// Lays the whole object out in the page at `base` and fills it in.
-///
-/// Every piece is reserved before any is written, because the fixed-size tables carry each other's
-/// addresses and the strings they name are written last.
+/// Lays the whole object out in the page at `base` and fills it in. Every table is reserved
+/// before any is written, because the tables carry each other's addresses.
 fn write(base: usize, len: usize, exports: &[Export]) -> Option<()> {
     let symbols = exports.len().checked_add(1)?;
     let buckets = symbols;
@@ -203,8 +195,7 @@ fn write(base: usize, len: usize, exports: &[Export]) -> Option<()> {
     write_versions(&page, tables.verdef, strings.soname, strings.version)
 }
 
-/// The ELF header and the two program headers: what the object is, and where a reader finds the
-/// dynamic array.
+/// Writes the ELF header and the two program headers, where a reader finds the dynamic array.
 fn write_header(page: &Page, tables: &Tables, base: usize, len: usize) -> Option<()> {
     page.put(
         tables.ehdr,
@@ -226,8 +217,7 @@ fn write_header(page: &Page, tables: &Tables, base: usize, len: usize) -> Option
         },
     )?;
 
-    // The load segment claims the address the page landed at, so the bias every reader works out
-    // for this object is zero and a symbol's value is the address of the function itself.
+    // The load segment claims the address the page landed at, which makes the load bias zero.
     page.put(
         tables.phdr,
         Phdr {
@@ -347,8 +337,7 @@ fn write_symbols(page: &Page, symtab: usize, exports: &[Export], named: &[usize]
         },
     )?;
     for (index, (export, &name)) in exports.iter().zip(named).enumerate() {
-        // A value is what a reader adds the bias to, and the bias is zero, so it is the address of
-        // the function as it stands: ours here in this library, or the genuine vDSO's own.
+        // The bias is zero, so the value is the function's address: ours, or the genuine vDSO's.
         page.put(
             symtab.checked_add(index.checked_add(1)?.checked_mul(size_of::<Sym>())?)?,
             Sym {
@@ -509,9 +498,8 @@ impl Page {
         Self { base, len, at: 0 }
     }
 
-    /// Reserves room for `count` values of `T`, aligned the way `T` wants, and answers where they
-    /// start. `None` when the page has no room left, which is what keeps every write below inside
-    /// it.
+    /// Reserves room for `count` values of `T` at `T`'s alignment and returns where they start, or
+    /// `None` when the page has no room left.
     fn reserve<T>(&mut self, count: usize) -> Option<usize> {
         let start = round_up(self.at, align_of::<T>());
         let end = start.checked_add(count.checked_mul(size_of::<T>())?)?;
@@ -586,8 +574,7 @@ fn map(len: usize) -> Option<usize> {
     Some(mapped.expose_provenance())
 }
 
-/// Takes the write permission away, so the object is what every other mapped object is: read-only
-/// to the program it was built for.
+/// Takes the write permission away, so the object is read-only to the program.
 fn protect(base: usize, len: usize) -> Option<()> {
     // Safety: the mapping is this process's own, made just above.
     let changed = unsafe {

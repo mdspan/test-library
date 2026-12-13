@@ -1,17 +1,13 @@
 //! The Mach clocks: the counter `mach_absolute_time` reads, the sleep measured in its ticks, and
 //! the clock ports `host_get_clock_service` hands out.
 //!
-//! A tick is not a nanosecond. `mach_timebase_info` gives the ratio a program converts with, one
-//! nanosecond a tick on Intel and 125 nanoseconds every 3 ticks on Apple silicon, and we convert
-//! with the same one in both directions: the ticks a call carries become nanoseconds, the keeper
-//! answers in nanoseconds, and its answer becomes ticks again.
+//! `mach_timebase_info` gives the ratio a program converts ticks with: one nanosecond a tick on
+//! Intel and 125 nanoseconds every 3 ticks on Apple silicon. [`Ratio`] converts with it in both
+//! directions and is built and tested on every platform. Every product is taken in 128 bits,
+//! because a count of ticks near the end of its range, which is how a wait forever is written,
+//! times a numerator of 125 exceeds 64 bits.
 //!
-//! [`Ratio`] is that conversion and nothing else, which is why it is built and tested wherever the
-//! suite runs rather than on the one platform that has a counter to convert. Every product below
-//! is taken in 128 bits: a count of ticks near the end of its range times a numerator of 125 is
-//! past what 64 hold, and a wait forever is written as exactly such a count.
-//!
-//! The bodies beside it are macOS's, in [`entries`].
+//! The macOS bodies are in [`entries`].
 
 #[cfg(target_os = "macos")]
 mod entries;
@@ -23,9 +19,8 @@ use common::time::Nanos;
 
 /// The buffer `clock_get_time` fills: Mach's own pair, narrower than a `timespec`.
 ///
-/// The seconds are unsigned and 32 bits wide, so a reading this carries cannot name an instant
-/// before 1970 or after 2106 whatever the session shows. A faked clock outside that range reads as
-/// the end of the range nearest it, which is the same wall this call has without us.
+/// The seconds are unsigned and 32 bits wide, so the pair holds only 1970 through 2106. A faked
+/// clock outside that range reads as the end of the range nearest it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub(crate) struct MachTimespec {
@@ -48,9 +43,8 @@ impl MachTimespec {
         tv_nsec: 999_999_999,
     };
 
-    /// The instant `now` in the pair this carries, or the end of the pair's range nearest it. The
-    /// whole instant stops at an end, its fraction included, so a clock running up to either one
-    /// never reads later than it does on arriving there.
+    /// The instant `now` as the pair, or the end of the pair's range nearest it. The fraction is
+    /// clamped with the seconds, so a clock running across either end stays monotonic.
     pub(crate) fn of(now: Nanos) -> Self {
         let seconds = now.seconds();
         if seconds < 0 {
@@ -79,14 +73,10 @@ pub(crate) struct Ratio {
 }
 
 impl Ratio {
-    /// One nanosecond a tick, which is Intel's counter and the answer a kernel that says nothing
-    /// is read as.
+    /// One nanosecond a tick: Intel's counter, and the fallback when the kernel answers nothing.
     pub(crate) const IDENTITY: Self = Self { numer: 1, denom: 1 };
 
     /// The ratio the two halves name, or [`Ratio::IDENTITY`] when either is zero.
-    ///
-    /// A zero half is a kernel that filled nothing, and a tick a nanosecond is the reading that is
-    /// wrong by the least; a zero denominator is besides a division nothing may make.
     pub(crate) fn new(numer: u32, denom: u32) -> Self {
         if numer == 0 || denom == 0 {
             return Self::IDENTITY;
@@ -114,10 +104,7 @@ impl Ratio {
     /// The nanoseconds `ticks` of the counter stand for, truncated the way the program's own
     /// conversion truncates it.
     ///
-    /// The library never makes this conversion: every count of ticks it hands out it wrote itself,
-    /// from nanoseconds. It is here because it is what the program will make of one, so it is what
-    /// the cases below hold the other three to, and it is what [`Ratio::nanos_at`] is the rounded
-    /// form of.
+    /// Only the tests call this, as the reference the other three conversions are tested against.
     #[cfg_attr(
         not(test),
         expect(
@@ -132,9 +119,8 @@ impl Ratio {
 
     /// The first instant at which the counter reads `ticks`.
     ///
-    /// A deadline in ticks is a promise about a reading, and a reading truncates, so the instant
-    /// the promise comes due is the first nanosecond whose reading is `ticks` rather than the one
-    /// `ticks` itself truncates from.
+    /// A reading truncates, so a deadline in ticks comes due at the first nanosecond whose reading
+    /// is `ticks`.
     pub(crate) fn nanos_at(self, ticks: u64) -> Nanos {
         Self::instant((u128::from(ticks) * u128::from(self.numer)).div_ceil(u128::from(self.denom)))
     }
@@ -265,8 +251,7 @@ mod tests {
 
     #[test]
     fn a_count_that_would_overflow_a_64_bit_product_still_converts() {
-        // Two hundred million million ticks: times a numerator of 125 that is past what 64 bits
-        // hold, and the answer is an instant well inside what one holds.
+        // This count times a numerator of 125 exceeds 64 bits, and the answer fits in an instant.
         let ticks = 200_000_000_000_000_000u64;
         assert_eq!(APPLE.nanos(ticks), Nanos(8_333_333_333_333_333_333));
         // And the other way: the widest instant times a denominator of 3 is past 64 bits too.
@@ -307,8 +292,7 @@ mod tests {
                 );
             }
         }
-        // The one tick of Apple silicon that a truncating conversion would have lost: 125/3 is 41
-        // nanoseconds and a third, so the counter reads it at 42 and not at 41.
+        // 125/3 is 41 nanoseconds and a third, so the counter reads tick 1 at 42 and not at 41.
         assert_eq!(APPLE.nanos(1), Nanos(41));
         assert_eq!(APPLE.nanos_at(1), Nanos(42));
         assert_eq!(APPLE.ticks(Nanos(41)), 0);
@@ -334,9 +318,8 @@ mod tests {
 
     #[test]
     fn a_round_trip_never_runs_the_clock_forward() {
-        // The truncating pair is the one a reading goes through, so neither direction may come
-        // back larger than it went in: a clock that gained a tick per read would not be monotone
-        // against itself.
+        // A reading goes through the truncating pair, so neither direction may come back larger
+        // than it went in.
         for ratio in [INTEL, APPLE, Ratio::new(1_000_000_000, 24_000_000)] {
             for uptime in [
                 0i64,
@@ -360,9 +343,8 @@ mod tests {
 
     #[test]
     fn a_days_uptime_agrees_with_itself_at_both_ratios() {
-        // What a clock read actually converts: a family's nanoseconds out to ticks and back, at a
-        // magnitude a machine really reaches. A day of it may lose the tick it truncates and
-        // nothing more.
+        // A family's nanoseconds out to ticks and back, at a magnitude a machine reaches. A day may
+        // lose the tick it truncates and nothing more.
         let day = Nanos(86_400 * 1_000_000_000);
         for ratio in [INTEL, APPLE] {
             let there = ratio.nanos(ratio.ticks(day));

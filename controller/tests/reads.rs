@@ -25,8 +25,8 @@ use controller::{Code, Controller, Error};
 
 use fixture::{HOUR, SECOND, fixture, fixture_on, genuine, one_at_a_time, timebase_of};
 
-/// How far apart two readings of the same clock taken a few instructions apart may be before the
-/// answer is something other than "now". Generous: the budget is what a failure runs out of.
+/// The widest gap allowed between two readings of one clock taken a few instructions apart.
+/// Generous, so that only a failure exceeds it.
 const A_MOMENT: i64 = SECOND;
 
 #[track_caller]
@@ -151,8 +151,7 @@ fn a_null_session_reads_and_reports_and_takes_no_change() {
     let _one = one_at_a_time();
     let fixture = fixture_on(Keeper::Null);
 
-    // Reads work, and answer the genuine clock, which is what the null keeper hands its own
-    // processes.
+    // Reads work, and answer with the genuine clock.
     for (family, clock) in [
         (Family::Realtime, clock::REALTIME),
         (Family::Monotonic, timebase_of(Family::Monotonic)),

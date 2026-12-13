@@ -1,21 +1,17 @@
 //! The clock entries of the synthetic vDSO: the functions a target calls when it finds our object
 //! instead of the kernel's.
 //!
-//! Each one answers in the kernel's convention rather than libc's: zero, or the negative of what
-//! the call was refused with, and `errno` untouched. That is what a vDSO's caller expects, and it
-//! is also what keeps these safe on a thread the target's own runtime made. Such a thread may have
-//! no thread-local storage set up the way libc expects, so an entry that wrote `errno` would write
-//! somewhere nobody owns.
+//! Each answers in the kernel's convention: zero, or the negative of what the call was refused
+//! with, and `errno` untouched. A thread the target's own runtime made may have no thread-local
+//! storage set up the way libc lays it out, so an entry never writes `errno`.
 //!
-//! Everything else is the read path the interposed libc names run: the same hook, the same keeper,
-//! the same seqlock read flow. That is what makes a target reading through the vDSO and a library
-//! reading through libc agree, in one process, on one clock.
+//! Everything else is the read path the interposed libc names run (the same hook, keeper, and
+//! seqlock read flow), so the vDSO and libc show the same clock in one process.
 //!
 //! The one difference is the hook, which runs with signals held back. A Go runtime built without
-//! cgo keeps its goroutine pointer in x28 on aarch64 and its signal handler takes it from there, so
-//! x28 has to hold that pointer at every instruction a signal can be handled at. The library's own
-//! read path leaves x28 alone, which a test checks against the release build's code; a hook is
-//! compiled by somebody else and may not.
+//! cgo keeps its goroutine pointer in x28 on aarch64 and its signal handler takes it from there.
+//! The library's own read path leaves x28 alone, which a test checks against the release build's
+//! code; a hook is compiled by somebody else and may change x28.
 
 use common::hook::Func;
 use common::platform::{clock, hold_signals, kernel_clock_gettime, kernel_gettimeofday};
@@ -68,8 +64,7 @@ pub(super) unsafe extern "C" fn gettimeofday(
         return unsafe { kernel_gettimeofday(tv, tz) };
     };
     if !tz.is_null() {
-        // The timezone is the kernel's own to answer: no session keeps one. With no `timeval` to
-        // fill, the call writes the timezone and nothing else.
+        // No session keeps a timezone, so the kernel writes it, and with a null `tv` nothing else.
         // Safety: a null `tv` is one the kernel skips, and `tz` is the caller's, passed on
         // unchanged.
         let refused = unsafe { kernel_gettimeofday(std::ptr::null_mut(), tz) };

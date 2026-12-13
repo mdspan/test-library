@@ -1,9 +1,8 @@
 /* Two processes in one session: one sets the wall clock, the other watches it move on its next
    read. argv[1] is the instant the setter asks for, in nanoseconds.
 
-   The child inherits the mapped session from the fork, so both processes compute from the same
-   parameters. Two pipes order the three steps: the observer reads before the set, the setter sets,
-   the observer reads again. */
+   The child inherits the mapped session from the fork. Two pipes order the three steps: the
+   observer reads, the setter sets, the observer reads again. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>

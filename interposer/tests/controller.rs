@@ -1,7 +1,6 @@
 //! A controller changing a session while the processes in it read the clock: every reader sees all
-//! of a transaction or none of it, on its next read, and never a step the spec forbids. And a
+//! of a transaction or none of it, on its next read, and its clocks never step back. And a
 //! controller reading one: what a target left in the session, including what went wrong with it.
-//!
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -73,8 +72,7 @@ fn a_program_reading_its_clocks_follows_every_transaction_and_never_steps_back()
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    // Drained as it is printed, so the program keeps reading the clock instead of blocking on a
-    // full pipe while the transactions below run.
+    // Drained as it is printed, so the program never blocks on a full pipe.
     let mut printing = child.stdout.take().unwrap();
     let drained = std::thread::spawn(move || {
         let mut text = String::new();
@@ -93,8 +91,7 @@ fn a_program_reading_its_clocks_follows_every_transaction_and_never_steps_back()
     transaction.commit().unwrap();
     settle();
 
-    // A shift of each, the wall clock by an hour and the two nondecreasing families by ten
-    // seconds, which is a move forward and so one they take.
+    // A shift of each. The two nondecreasing families accept theirs because it moves forward.
     let mut transaction = controller.begin().unwrap();
     transaction.shift(Family::Realtime, Nanos(HOUR)).unwrap();
     transaction
@@ -147,9 +144,8 @@ fn a_program_reading_its_clocks_follows_every_transaction_and_never_steps_back()
     assert!(last[1] - first[1] >= 10 * SECOND, "Monotonic never moved");
     assert!(last[2] - first[2] >= 10 * SECOND, "Boottime never moved");
 
-    // Two deliberate steps of an hour or more reached the program: the shift and the set_time.
-    // Everything else it saw was the clock running, which at five times speed over a wait of a
-    // fifth of a millisecond is a millisecond at a time.
+    // Two steps of an hour or more reached the program: the shift and the set_time. Every other
+    // advance was the clock running, about a millisecond per reading at five times speed.
     let steps = ticks
         .windows(2)
         .filter(|pair| pair[1][0] - pair[0][0] >= HOUR)
@@ -157,9 +153,8 @@ fn a_program_reading_its_clocks_follows_every_transaction_and_never_steps_back()
     assert!(steps >= 2, "{steps} steps of an hour or more, wanted two");
 }
 
-/// The rates one transaction gives the three families, alternating between the two. Every family
-/// takes a different one, and no rate appears in both, so a copy mixing two transactions disagrees
-/// with each of them.
+/// The rates successive transactions give the three families, alternating. No rate repeats, so a
+/// copy mixing two transactions equals neither.
 const GENERATIONS: [[f64; 3]; 2] = [[2.0, 3.0, 4.0], [5.0, 6.0, 7.0]];
 
 /// Readers per case, enough to have several in flight at once on any machine that runs the tests.
@@ -319,9 +314,8 @@ fn deadline(after: i64) -> Nanos {
 fn a_controller_reads_the_fault_out_of_a_deliberately_misconfigured_session() {
     let _one = one_at_a_time();
     let dir = tempfile::tempdir().unwrap();
-    // A rate no rate can be. The creator cannot set up what it was asked for, so it publishes a
-    // session on the null keeper with no hook and records the fault in it before any child can
-    // attach.
+    // An invalid rate, so the creator publishes a session on the null keeper with no hook and
+    // records the fault in it.
     let report = harness::Run::prog("probe")
         .session_dir(dir.path())
         .env("LIBTIMEWARP_RATE", "-1")
@@ -333,8 +327,7 @@ fn a_controller_reads_the_fault_out_of_a_deliberately_misconfigured_session() {
     let controller = Controller::attach(&path).unwrap();
     let info = controller.info();
 
-    // What the controller learns is exactly what the chapter says it should: the session fell back
-    // to genuine time, with no hook, and the fault names the process that hit it.
+    // The session runs on genuine time with no hook, and the fault names the process that hit it.
     assert_eq!(info.keeper, Keeper::Null);
     assert_eq!(info.hook, None);
     let fault = info.fault.expect("the creator recorded what went wrong");
@@ -413,8 +406,7 @@ fn the_tool_run_by_a_program_of_a_session_changes_and_reads_that_session() {
 }
 
 /// `--pid` of the program that started a session. The library names the session in the
-/// environment that program started with, in place of a variable only a new session reads, and
-/// FreeBSD alone hands that environment out as it is now rather than as it was received.
+/// environment that program started with, and FreeBSD alone reports that environment as it is now.
 #[test]
 fn the_tool_finds_a_session_by_the_pid_of_the_program_that_started_it_on_freebsd_alone() {
     let _one = one_at_a_time();

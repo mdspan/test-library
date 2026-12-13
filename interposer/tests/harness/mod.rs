@@ -30,11 +30,8 @@ pub(crate) fn library() -> PathBuf {
 
 static LIBRARY_WITHOUT_VDSO: OnceLock<PathBuf> = OnceLock::new();
 
-/// The same library, built without the `vdso` feature, so a case can run a target under a build
-/// that cannot pose as the vDSO at all.
-///
-/// A target directory of its own, because the two builds differ only in their features and would
-/// otherwise take turns overwriting one library.
+/// The library built without the `vdso` feature, into a target directory of its own because the
+/// two builds differ only in their features.
 pub(crate) fn library_without_vdso() -> PathBuf {
     LIBRARY_WITHOUT_VDSO
         .get_or_init(|| {
@@ -58,11 +55,8 @@ pub(crate) fn library_without_vdso() -> PathBuf {
 
 static RELEASE_LIBRARY: OnceLock<PathBuf> = OnceLock::new();
 
-/// The library as a release build makes it, which is the code a user loads, for a case whose
-/// question is about that code rather than about what it answers.
-///
-/// The library under test when the suite runs in release, and otherwise a release build in a target
-/// directory of its own.
+/// The library as a release build makes it: the library under test when the suite runs in
+/// release, and otherwise a release build in a target directory of its own.
 pub(crate) fn release_library() -> PathBuf {
     if target_dir().ends_with("release") {
         return library();
@@ -80,8 +74,7 @@ pub(crate) fn release_library() -> PathBuf {
 
 static TOOL: OnceLock<PathBuf> = OnceLock::new();
 
-/// The `libtimewarp` tool, built beside the library under test, for a case that runs it the way a
-/// program of a session would.
+/// The `libtimewarp` tool, built beside the library under test.
 pub(crate) fn tool() -> PathBuf {
     TOOL.get_or_init(|| {
         let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
@@ -101,8 +94,7 @@ pub(crate) fn tool() -> PathBuf {
     .clone()
 }
 
-/// The disassembler a case reads machine code with: binutils' `objdump`, unless `OBJDUMP` names
-/// another, the way `CC` names the C compiler.
+/// The disassembler: binutils' `objdump`, unless `OBJDUMP` names another.
 pub(crate) fn objdump() -> Command {
     Command::new(std::env::var_os("OBJDUMP").unwrap_or_else(|| "objdump".into()))
 }
@@ -130,16 +122,14 @@ fn build_library(extra: &[&str], into: &Path) -> PathBuf {
     path
 }
 
-/// The variable that loads the library ahead of the program: `DYLD_INSERT_LIBRARIES` on macOS,
-/// where dyld reads our interpose table out of it, and `LD_PRELOAD` on the other two.
+/// The variable that loads the library ahead of the program.
 pub(crate) const PRELOAD: &str = if cfg!(target_os = "macos") {
     "DYLD_INSERT_LIBRARIES"
 } else {
     "LD_PRELOAD"
 };
 
-/// Taken around each build. It guards no data, so a build that failed holding it leaves the next
-/// one to go ahead and report its own outcome.
+/// Taken around each build. It guards no data, so poisoning is ignored.
 static COMPILE: Mutex<()> = Mutex::new(());
 
 fn compiling() -> MutexGuard<'static, ()> {
@@ -151,17 +141,16 @@ pub(crate) fn program(name: &str) -> PathBuf {
     compile(name, &[])
 }
 
-/// The same, with the libraries a program needs beyond libc and without the library under test,
-/// so one binary runs preloaded and with no library at all.
+/// The same, linked with `libraries` beyond libc.
 pub(crate) fn program_with(name: &str, libraries: &[&str]) -> PathBuf {
     let extra: Vec<String> = libraries.iter().map(|flag| (*flag).to_owned()).collect();
     compile(name, &extra)
 }
 
-/// The same, linked against the library instead of preloading it. That is how a program reaches
-/// the library's own public symbols, and it interposes just the same: our `DT_NEEDED` entry comes
-/// before libc's, so the loader finds our definitions first, and on macOS dyld applies the
-/// interpose table of every image loaded at launch, linked or inserted alike.
+/// The same as `program`, linked against the library, which gives it the library's public symbols.
+///
+/// The library still interposes: its `DT_NEEDED` entry precedes libc's, and on macOS dyld applies
+/// the interpose table of every image loaded at launch.
 pub(crate) fn program_linked_to_library(name: &str) -> PathBuf {
     let library = library();
     compile(
@@ -173,9 +162,7 @@ pub(crate) fn program_linked_to_library(name: &str) -> PathBuf {
     )
 }
 
-/// The same again, with the extra libraries a program needs beyond libc. glibc folds `librt` and
-/// `libpthread` into libc and older systems do not, so a program using timed message queues,
-/// asynchronous reads, or threads names both.
+/// The same, also linked with `libraries` beyond libc.
 pub(crate) fn program_linked_with(name: &str, libraries: &[&str]) -> PathBuf {
     let library = library();
     let mut extra = vec![
@@ -199,15 +186,13 @@ pub(crate) fn copy_named(source: &Path, name: &str) -> PathBuf {
 /// Compiles `interposer/tests/hooks/<name>.c` into a shared library a session can load, against
 /// the header the library ships for hook authors.
 ///
-/// A hook may call the library's genuine-clock symbol, which is the interposer's and not there at
-/// link time. A loader that binds lazily leaves such a name to the process it lands in; dyld wants
-/// to be told, which is what the last flag does.
+/// A hook may call the library's genuine-clock symbol, which is the interposer's and absent at
+/// link time. On macOS the `-U` flag declares that to the linker.
 pub(crate) fn hook_library(name: &str) -> PathBuf {
     hook_library_from(name, &format!("{name}.so"), &[])
 }
 
-/// The same hook built as strict ISO C of the given standard, `c99` for one, where the compiler
-/// leaves out of the system headers everything that standard does not name.
+/// The same hook built as strict ISO C of `standard`, `c99` for one.
 pub(crate) fn hook_library_in_standard(name: &str, standard: &str) -> PathBuf {
     hook_library_from(
         name,
@@ -261,17 +246,15 @@ fn compile(name: &str, extra: &[String]) -> PathBuf {
 /// Compiles `interposer/tests/progs/<name>.go` into a dynamically linked Go program, or `None` when
 /// this machine has no Go toolchain to build one with.
 ///
-/// A dynamically linked executable with cgo enabled, because that is the Go binary the library
-/// can reach at all: it has an interpreter, so the loader runs and our constructor with it. A
-/// program that calls no C is still linked by Go itself, without the cgo runtime. The runtime
-/// inside still skips libc for every clock it reads, which is the point of running one.
+/// Dynamically linked with cgo enabled, so that the loader runs and the library's constructor
+/// with it. A program that calls no C is still linked by Go itself, without the cgo runtime. The
+/// runtime reads every clock without libc.
 pub(crate) fn go_program(name: &str) -> Option<PathBuf> {
     go_build(name, false)
 }
 
-/// The same, linked by the system linker, which links the cgo runtime in whether or not the
-/// program calls C: the C library starts the program and makes its threads, as in any Go program
-/// that does call C. Built as `<name>-cgo`.
+/// The same, linked by the system linker, which links the cgo runtime in: the C library starts
+/// the program and makes its threads. Built as `<name>-cgo`.
 pub(crate) fn go_program_with_cgo(name: &str) -> Option<PathBuf> {
     go_build(name, true)
 }
@@ -299,8 +282,7 @@ fn go_build(name: &str, external: bool) -> Option<PathBuf> {
     if fresh {
         return Some(binary);
     }
-    // A CI row pinning a Go release names its binary here, the way the C compiler is named with
-    // `CC`; the default is whatever `go` is in the path.
+    // `GO` names the Go binary, for a CI row pinning a release; the default is `go` in the path.
     let named = std::env::var_os("GO");
     let go = named.as_deref().unwrap_or_else(|| "go".as_ref());
     let mut command = Command::new(go);
@@ -321,8 +303,7 @@ fn go_build(name: &str, external: bool) -> Option<PathBuf> {
         .env("CGO_ENABLED", "1")
         .env("GOCACHE", out_dir.join("gocache"))
         .status();
-    // A machine with no Go checks nothing here rather than failing the suite. With `GO` set the
-    // cases are required, so a build that fails fails them.
+    // With `GO` set the cases are required, so a build that fails fails them.
     if named.is_none() && !built.as_ref().is_ok_and(std::process::ExitStatus::success) {
         eprintln!("no working go on this machine, so the Go cases went unexercised");
         return None;
@@ -348,9 +329,7 @@ fn build(source: &Path, binary: &Path, extra: &[String]) -> PathBuf {
     if !fresh {
         let mut command = Command::new(std::env::var("CC").as_deref().unwrap_or("cc"));
         command.arg("-O0").arg("-o").arg(binary).arg(source);
-        // macOS keeps part of its own surface behind this macro, the open-file-description locks
-        // and the calls it kept from before POSIX withdrew them among them, so a C file of ours
-        // asks for all of it rather than for whatever the default happens to be.
+        // macOS keeps part of its API behind this macro, the open-file-description locks included.
         if cfg!(target_os = "macos") {
             command.arg("-D_DARWIN_C_SOURCE");
         }
@@ -360,17 +339,13 @@ fn build(source: &Path, binary: &Path, extra: &[String]) -> PathBuf {
     binary.to_path_buf()
 }
 
-/// What a case sets beside its own environment when it gives one family a rate of its own.
-///
-/// Nothing: independent family rates are accepted on every platform. The cases that build their
-/// own command or reach for the controller name it all the same.
+/// What a case sets beside its own environment when it gives one family a rate of its own:
+/// nothing, because independent family rates are accepted on every platform.
 pub(crate) const fn separate_family_rates() -> &'static [(&'static str, &'static str)] {
     &[]
 }
 
-/// Whether a name in the session directory is a session file. The lock file beside each one is
-/// not: it carries no data, and what the cases counting these want is how many sessions a run
-/// made.
+/// Whether a name in the session directory is a session file, as distinct from a lock file.
 pub(crate) fn is_session_file(name: &std::ffi::OsStr) -> bool {
     Path::new(name)
         .extension()
@@ -538,34 +513,30 @@ impl Run {
         self
     }
 
-    /// Runs the target through a command that execs it, which is how a case gives the target
-    /// something this process does not have to hand it directly.
+    /// Runs the target through a command that execs it.
     ///
-    /// The wrapper is the first process under the library, so it is the one that creates the
-    /// session and the target attaches to it by the inherited path, as any exec does.
+    /// The wrapper is the first process under the library, so it creates the session and the
+    /// target attaches by the inherited path.
     pub(crate) fn through(mut self, wrapper: &[String]) -> Self {
         self.through = wrapper.to_vec();
         self
     }
 
-    /// The same, through a command that runs the target with an environment of its own, `sudo`
-    /// for one. The target's environment goes after the wrapper instead, as the arguments of an
-    /// `env -i` that execs the target, so the target is the first process under the library.
+    /// The same, for a wrapper that resets the environment, such as `sudo`: an `env -i` after the
+    /// wrapper sets the environment, so the target is the first process under the library.
     pub(crate) fn through_resetting(mut self, wrapper: &[String]) -> Self {
         self.through = wrapper.to_vec();
         self.env_after_wrapper = true;
         self
     }
 
-    /// Kills the target and fails the case once `patience` has passed with the target still
-    /// running, for a case whose target would otherwise block the suite for good.
+    /// Kills the target and fails the case if the target is still running after `patience`.
     pub(crate) const fn within(mut self, patience: Duration) -> Self {
         self.patience = Some(patience);
         self
     }
 
-    /// Runs the target and asserts it succeeded, which is what every case but a deliberate
-    /// failure wants.
+    /// Runs the target and asserts it succeeded.
     pub(crate) fn run(self) -> Report {
         let program = self.program.clone();
         let report = self.run_unchecked();
@@ -594,9 +565,8 @@ impl Run {
         for (name, value) in &self.env {
             env.push((name.into(), value.into()));
         }
-        // A profiling CI row asks every Go target to sample itself, which drives SIGPROF through
-        // the shim's reentrancy guard. Forwarded here because the run is otherwise hermetic; a
-        // target that does not read it ignores it.
+        // A profiling CI row sets this so that every Go target samples itself, which drives SIGPROF
+        // through the shim's reentrancy guard. Forwarded because the run is otherwise hermetic.
         if let Some(on) = std::env::var_os("TIMEWARP_TEST_GO_PROFILE") {
             env.push(("TIMEWARP_TEST_GO_PROFILE".into(), on));
         }
@@ -686,8 +656,7 @@ fn output_within(command: &mut Command, program: &Path, patience: Duration) -> O
     output
 }
 
-/// Everything `pipe` carries until it closes, read on a thread of its own so a target filling one
-/// pipe never blocks on it.
+/// Reads `pipe` to its end on a thread of its own, so a target filling one pipe never blocks.
 fn drained(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -746,16 +715,10 @@ impl Report {
 
     /// Asserts that every wall-clock reading under `tag` is the genuine clock plus `shift`.
     ///
-    /// The bound is the run's own genuine window widened by a second, which is what lets the same
-    /// assertion serve a shift of hours and a shift of nothing.
-    ///
-    /// A reader the object under test has no entry for reports nothing, and what was never read
-    /// is not a reading that disagrees: aarch64's kernel vDSO has no `time`, so a target reading
-    /// through that object offers two of the three. Something has to have been read all the same.
-    ///
-    /// A reading in whole seconds names every instant of its second, and only the last of them has
-    /// to reach the window: Linux's genuine `time` reads the clock as of the last tick, which can
-    /// still be in the second before the one the window starts in.
+    /// The bound is the run's genuine window widened by a second. A reader the target did not
+    /// report is skipped (aarch64's kernel vDSO has no `time`), but at least one must be reported.
+    /// A reading in whole seconds passes if the last instant of its second reaches the window,
+    /// because Linux's genuine `time` reads the clock as of the last tick.
     pub(crate) fn assert_wall_clock(&self, tag: &str, shift_nanos: i64) {
         const SLACK: i64 = 1_000_000_000;
         let low = self.before + shift_nanos - SLACK;
@@ -795,13 +758,11 @@ pub(crate) fn genuine_now() -> i64 {
 
 pub(crate) const HOUR: i64 = 3_600 * 1_000_000_000;
 
-/// How far past its deadline the kernel may wake a wait, or fire a timer on elapsed time, in
-/// nanoseconds, without anything being wrong.
+/// How far past its deadline the kernel may wake a wait or fire a timer on elapsed time, in
+/// nanoseconds.
 ///
-/// macOS coalesces those timers, and gives a process it runs in the background up to 100 ms of
-/// leeway on each, the cap xnu sets on Intel and Apple silicon alike. A CI runner can run the
-/// suite that way. Linux defers a timer by 50 µs at most and FreeBSD by 5% of its duration, both
-/// inside the windows the cases already allow.
+/// macOS gives a background process up to 100 ms of leeway on each timer, and a CI runner can run
+/// the suite that way. The deferral on Linux and FreeBSD fits the windows the cases allow.
 pub(crate) const TIMER_LEEWAY: i64 = if cfg!(target_os = "macos") {
     100_000_000
 } else {
@@ -811,14 +772,12 @@ pub(crate) const TIMER_LEEWAY: i64 = if cfg!(target_os = "macos") {
 /// What `clock_objects` arms every timer and waits every wait for, in milliseconds of faketime.
 pub(crate) const OBJECT_MILLIS: i64 = 200;
 
-/// More live objects of one kind than the library keeps the clock of, which is 4096 to a table,
-/// so the last ones a case makes are ones it has to find the clock of with nothing recorded.
+/// More live objects of one kind than the library keeps the clock of, which is 4096 to a table.
 pub(crate) const PAST_THE_TABLE: i64 = 5_000;
 
 /// The settings every `clock_objects` case runs under, each beside the rate the elapsed families
-/// run at in it: genuine time's own pace, which is where a wrong clock shows most plainly, and the
-/// elapsed families four times as fast with the wall clock a day ahead, which tells every family
-/// apart from every other. The wall clock runs at genuine pace in both.
+/// run at in it: genuine pace, and four times as fast with the wall clock a day ahead, which
+/// distinguishes every family from every other. The wall clock runs at genuine pace in both.
 pub(crate) fn object_settings() -> [(i64, Vec<(&'static str, &'static str)>); 2] {
     [
         (1, Vec::new()),
@@ -850,8 +809,7 @@ pub(crate) fn clock_objects(case: &str, count: i64, env: &[(&str, &str)]) -> Rep
 }
 
 /// Asserts that the object under `key` fired, or its wait timed out, after about `expected`
-/// genuine nanoseconds: never at all is a clock read decades off, and at once or late by the rate
-/// is a clock of the wrong family.
+/// genuine nanoseconds.
 #[track_caller]
 pub(crate) fn assert_on_time(report: &Report, key: &str, expected: i64) {
     assert_eq!(

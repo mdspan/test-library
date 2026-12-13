@@ -1,13 +1,10 @@
-//! The write lock: writer against writer.
+//! The write lock, writer against writer: an exclusive kernel lock on `<name>.lock`, owned by the
+//! open file description one `open` call creates.
 //!
-//! An exclusive kernel lock on `<name>.lock`, owned by the open file description one `open` call
-//! creates. That ownership is what makes the lock answer the questions the protocol asks of it: a
-//! holder's death releases it, nobody but the holder can drop it, and the kernel will say whether
-//! it is held without handing out a pid.
-//!
-//! Every acquire opens a description of its own, and descriptions conflict with each other within
-//! one process as across processes, so two threads of a process take turns at one session's lock
-//! with nothing in the process to help, and one thread may hold several sessions' locks at once.
+//! A holder's death releases it, only the holder can drop it, and the kernel reports whether it
+//! is held without naming a pid. Every acquire opens a description of its own, and descriptions
+//! conflict within one process as across processes, so two threads of a process exclude each
+//! other on one session's lock, and one thread may hold several sessions' locks at once.
 
 use std::ffi::CString;
 use std::io;
@@ -32,8 +29,8 @@ static HELD: Registry = Registry {
     forks: AtomicU64::new(0),
 };
 
-/// Whether the fork handlers are in place. Set once they are; threads that race to the first
-/// acquire may each put them in place, which costs a fork a second walk that finds nothing.
+/// Whether the fork handlers are in place. Threads that race to the first acquire may each put
+/// them in place, which costs a fork a second walk that finds nothing.
 static FORKS_HANDLED: AtomicBool = AtomicBool::new(false);
 
 /// Puts the handlers that keep [`HELD`] in step with forks in place, once per process.
@@ -65,9 +62,8 @@ extern "C" fn after_fork_in_parent() {
     HELD.forked();
 }
 
-/// Closes every write lock descriptor the child inherited, which leaves the locks with the parent
-/// and this process holding none. Only exchanges and `close`, so a fork from a signal handler is
-/// covered too.
+/// Closes every write lock descriptor the child inherited, which leaves the locks with the
+/// parent. Only exchanges and `close`, so a fork from a signal handler is covered too.
 extern "C" fn after_fork_in_child() {
     HELD.forked_child(|fd| {
         // Safety: `fd` is a lock descriptor the parent held when it forked, and this process,
@@ -78,9 +74,8 @@ extern "C" fn after_fork_in_child() {
 
 /// One mapped session this process may read, and the lock file a reader of it probes.
 ///
-/// Nodes are pushed onto [`PROBES`] and never unlinked or freed, so the fallback walks the list
-/// with no lock and never meets freed memory. The path is leaked as well: a reader can be inside
-/// `open` with the old pointer while a later mapping at the same address replaces it.
+/// Nodes and paths are leaked, so the fallback walks [`PROBES`] with no lock, and a reader inside
+/// `open` keeps a valid path while a later mapping at the same address replaces it.
 struct Probe {
     /// The address of the mapped header, which is what a reader holds.
     header: usize,
@@ -132,18 +127,15 @@ pub fn unlock_request() -> libc::flock {
     request
 }
 
-/// `fcntl`'s lock kinds and whences live in a `c_short` field, and each platform declares the
-/// constants at whatever width it likes: `c_int` on Linux, `c_short` on the BSDs. Widening to
-/// `i64` first accepts either. Each is a small number everywhere we support, so nothing is lost.
+/// Narrows an `fcntl` lock kind or whence to the `c_short` field that holds it. The constants are
+/// `c_int` on Linux and `c_short` on the BSDs, and all are small, so nothing is lost.
 fn kind<T: Into<i64>>(value: T) -> libc::c_short {
     libc::c_short::try_from(value.into()).unwrap_or(0)
 }
 
 /// Creates a lock file if it is missing, and checks it is one of ours.
 ///
-/// A lock file carries no data, so creating one is a plain `O_CREAT` with nothing to initialize and
-/// no creation race to lose. `0600`, because a wider mode would let another user take a shared lock
-/// on it and block every writer for good.
+/// A lock file carries no data, so a plain `O_CREAT` has nothing to initialize and no race.
 ///
 /// # Errors
 /// [`io::Error`] when the file cannot be created or opened, or is not one of ours.
@@ -154,10 +146,9 @@ pub fn create(path: &Path) -> io::Result<()> {
 
 /// Opens a lock file read-only, creating it if it is missing, and gives back the checked path.
 ///
-/// The mode `open` takes passes through the umask, which may take the owner's own write bit and
-/// leave a file no writer could open, so a file of ours with another mode is given `0600` again.
-/// Only then: a file that already has it is left alone, so a process that attaches to a session on
-/// a read-only filesystem is not refused a change it does not need.
+/// The umask may clear the owner's write bit at creation, so a file of ours with another mode is
+/// set to `0600`. A file that already has `0600` gets no `fchmod`, which would fail on a
+/// read-only filesystem.
 fn open_checked(path: &Path) -> io::Result<CString> {
     let c_path = c_path(path)?;
     // Safety: `c_path` is a live NUL-terminated path.
@@ -185,16 +176,10 @@ const MODE: libc::mode_t = 0o600;
 /// Names the lock file a reader of the session mapped at `header` probes, creating it if it is
 /// missing.
 ///
-/// A relative `path` is taken against the working directory of this call, so the probe still finds
-/// the file after the process changes directory.
-///
-/// Called once per mapping by whoever creates or attaches to the session, which is also where the
-/// file's half of the session's security checks happens: a reader's probe is three syscalls and no
-/// more, so the file it will open is vetted here instead, once.
-///
-/// The name belongs to the mapping, so a process holding several sessions probes, for each read,
-/// the lock of the session that read is of. A mapping placed where an earlier one was replaces the
-/// earlier one's name.
+/// Called once per mapping by whoever creates or attaches to the session. The file is vetted
+/// here, because a reader's probe is three syscalls and no more. A relative `path` is resolved
+/// against the working directory of this call. A mapping placed where an earlier one was replaces
+/// the earlier one's name.
 ///
 /// # Errors
 /// [`io::Error`] when the file cannot be created or opened, or is not one of ours, or when `path`
@@ -220,32 +205,24 @@ pub fn install(header: &Header, path: &Path) -> io::Result<()> {
     }
 }
 
-/// How a reader opens the lock file. `O_NOFOLLOW` refuses a planted symlink and `O_NONBLOCK` keeps
-/// a planted FIFO from blocking us where we stand, which for the probe is wherever a clock read
-/// can happen. No write access, because the question needs none.
+/// How a reader opens the lock file. `O_NOFOLLOW` rejects a planted symlink and `O_NONBLOCK` keeps
+/// a planted FIFO from blocking the open. Read-only, because the probe requires no write access.
 const READ_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 
-/// **R6**: whether the write lock of the session mapped at `header` is held, asked of the kernel
-/// and taking nothing.
+/// **R6**: whether the write lock of the session mapped at `header` is held, as the kernel reports
+/// it. Takes no lock.
 ///
-/// `None` when [`install`] named no lock file for this mapping, or the file cannot be asked about,
-/// which a caller reads as an unanswered question rather than as a released lock.
+/// `None` when [`install`] named no lock file for this mapping or the file cannot be probed, which
+/// a caller must not take for a released lock.
 ///
-/// A process holding the lock asks the kernel too, and hears held: the probe goes through a
-/// description of its own, which the holder's description-owned lock conflicts with on every
-/// platform, FreeBSD's `flock` against its `F_GETLK` included.
+/// The probe opens a description of its own, which the holder's description-owned lock conflicts
+/// with on every platform, FreeBSD's `flock` against its `F_GETLK` included, so a probe from the
+/// process holding the lock also returns held.
 ///
-/// Async-signal-safe: a walk of loads, an `open`, one `fcntl`, and a `close`. None of the three is
-/// a cancellation point and none writes `errno`, so a clock read that probes stays free of both.
-/// On Linux and FreeBSD each is the system call itself, which on Linux also leaves the rest of
-/// libc's thread state alone, since the reader can be a Go thread libc did not make; on macOS
-/// each goes through libSystem with the thread's cancellation held off and `errno` put back. The
-/// file was vetted by [`install`], so nothing here has to. The descriptor is opened here and closed
-/// before returning, so it is never a number the program can see, and a daemon that closes every
-/// descriptor after startup leaves nothing of ours behind. Read-only, because the question needs no
-/// write access, and the answer carries no pid, so pid recycling and pid namespaces cannot make it
-/// wrong.
+/// Async-signal-safe: a walk of loads, an `open`, one `fcntl`, and a `close`, none of which is a
+/// cancellation point or writes `errno`. The descriptor is closed before returning, and the answer
+/// carries no pid, so pid recycling and pid namespaces cannot make it wrong.
 #[must_use]
 pub fn probe_held(header: &Header) -> Option<bool> {
     let path = probe_for(header)?.path.load(Ordering::Acquire);
@@ -266,9 +243,8 @@ pub fn probe_held(header: &Header) -> Option<bool> {
 /// **W1**: the write lock, held across the whole write flow.
 ///
 /// Dropping it is **W12**: the lock is given up on the description that owns it, and the
-/// descriptor closed. A holder that dies is released by the kernel instead, once the last
-/// reference to the description is gone, so a child forked while the lock is held has its copy of
-/// the descriptor closed by the child's fork handler.
+/// descriptor closed. The kernel releases a dead holder's lock once the last reference to the
+/// description is gone, so the fork handler closes a forked child's copy of the descriptor.
 #[derive(Debug)]
 #[clippy::has_significant_drop]
 pub struct WriteLock {
@@ -309,8 +285,7 @@ impl WriteLock {
                 break;
             }
             let err = io::Error::last_os_error();
-            // A signal can interrupt the wait on every platform, including where the
-            // documentation does not say so.
+            // A signal can interrupt the wait on every platform, whatever its documentation says.
             if err.kind() != io::ErrorKind::Interrupted {
                 release(entry);
                 return Err(err);
@@ -348,10 +323,9 @@ impl WriteLock {
 /// Takes `entry` out of [`HELD`], gives up the lock its descriptor owns and closes the descriptor,
 /// unless a fork handler closed it first.
 ///
-/// The lock is given up by name, because a close releases it only with the last reference to the
-/// description, and a child that another thread is forking or spawning holds one until its fork
-/// handler runs or it execs. The release is then over when this returns, whoever else holds a
-/// copy.
+/// The lock is given up explicitly, because a close releases it only with the last reference to
+/// the description, and a child that another thread is forking or spawning holds one until its
+/// fork handler runs or it execs.
 fn release(entry: Entry) {
     if entry.leave() {
         // Safety: the entry was still ours, so the descriptor is open on the lock file.
@@ -366,8 +340,7 @@ pub(super) fn forked_away() -> io::Error {
     io::Error::other("the write lock stayed with the process this one was forked from")
 }
 
-/// Opens the lock file the way a writer must: writable, since a write lock needs a writable
-/// descriptor, and checked to be a regular file of ours.
+/// Opens the lock file writable, as a write lock requires, and checks it is a regular file of ours.
 fn open_for_writing(path: &Path) -> io::Result<libc::c_int> {
     let c_path = c_path(path)?;
     // Safety: `c_path` is a live NUL-terminated path.

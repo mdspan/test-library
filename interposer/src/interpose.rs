@@ -20,9 +20,8 @@ use crate::{genuine, state};
 /// The base C11 gives `timespec_get` for the wall clock, and the one every libc defines.
 const TIME_UTC: libc::c_int = 1;
 
-/// The bases C23 adds beside it, where some libc defines them, each with the clock it stands for:
-/// `TIME_MONOTONIC`, which FreeBSD has from 14.0 and glibc from 2.43, and that glibc's
-/// `TIME_ACTIVE` and `TIME_THREAD_ACTIVE`.
+/// The bases C23 adds beside `TIME_UTC`, each with its clock: `TIME_MONOTONIC`, which FreeBSD has
+/// from 14.0 and glibc from 2.43, and that glibc's `TIME_ACTIVE` and `TIME_THREAD_ACTIVE`.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const OPTIONAL_BASES: &[(libc::c_int, libc::clockid_t)] = &[
     (2, libc::CLOCK_MONOTONIC),
@@ -33,10 +32,7 @@ const OPTIONAL_BASES: &[(libc::c_int, libc::clockid_t)] = &[
 ];
 
 /// Whether the libc past ours defines each of [`OPTIONAL_BASES`], which it is asked once: 0 until
-/// then, and [`DEFINED`] or [`UNDEFINED`] after.
-///
-/// Relaxed both ways: the answer is a fact about the libc this process loaded, so two threads
-/// racing to ask store the same thing.
+/// then, and [`DEFINED`] or [`UNDEFINED`] after. Relaxed: racing threads store the same value.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 static BASES_DEFINED: [AtomicU8; 3] = [AtomicU8::new(0), AtomicU8::new(0), AtomicU8::new(0)];
 
@@ -48,13 +44,11 @@ const UNDEFINED: u8 = 2;
 /// The failure `clock` and `times` report: `(clock_t)-1`, whose sign differs by platform.
 const NO_TICKS: libc::clock_t = !0;
 
-/// What the session shows for `clock`, or `None` when the genuine reading is the answer: this
-/// process runs on genuine time, or the clock is one the family table leaves alone and no hook took
-/// it.
+/// What the session shows for `clock`, or `None` when the genuine reading is the answer: the
+/// process has no session, or the family table excludes the clock and no hook took it.
 ///
 /// The hook goes first and the keeper answers what it declines. `func` is the interposed function
-/// the program called, which a hook may switch on; every clock read is the same conversion, a
-/// genuine reading into a fake one.
+/// the program called, which a hook may switch on.
 #[inline]
 pub(crate) fn faked(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
     let keeper = clock_now(state::session()?, clock);
@@ -64,16 +58,15 @@ pub(crate) fn faked(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
 }
 
 /// A reading of `clock` as the program should see it: faked where the session fakes it, genuine
-/// where it does not. `None` only when the kernel refuses the clock, which every caller reports the
-/// way its own function reports a failure.
+/// otherwise. `None` only when the kernel rejects the clock.
 #[cfg(any(target_os = "freebsd", all(test, target_os = "linux")))]
 #[inline]
 pub(crate) fn reading(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
     faked(func, clock).or_else(|| common::platform::genuine_nanos(clock))
 }
 
-/// The same for a function that reports a failure through `errno`, which a refusal leaves saying
-/// what the kernel refused the clock with.
+/// A reading of `clock` as the program should see it, for a function that reports a failure
+/// through `errno`: `None` leaves `errno` as the kernel set it.
 #[inline]
 fn reading_or_errno(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
     faked(func, clock).or_else(|| {
@@ -90,9 +83,8 @@ fn reading_or_errno(func: Func, clock: libc::clockid_t) -> Option<Nanos> {
 /// What the session shows for an amount of CPU time the program has already consumed, or `None`
 /// when the genuine amount stands.
 ///
-/// The shape `times` and `getrusage` need: the consumption arrives in the call's own fields, so the
-/// number to convert comes from there rather than from a clock read. It is still a reading coming
-/// towards the program, so it is the same kind as one.
+/// For `times` and `getrusage`, whose consumption arrives in the call's own fields. The hook
+/// converts it under the same kind as a clock read.
 #[inline]
 fn faked_cpu(func: Func, clock: libc::clockid_t, genuine: Nanos) -> Option<Nanos> {
     let keeper = cpu_scaled(state::session()?, clock, genuine);
@@ -137,10 +129,10 @@ pub(crate) unsafe fn clock_gettime(clock: libc::clockid_t, ts: *mut libc::timesp
     unsafe { read_timespec(Func::ClockGettime, clock, ts) }
 }
 
-/// C11's own clock read, which answers the base it was given rather than zero.
+/// C11's clock read, which returns `base` on success and zero on failure.
 ///
-/// `TIME_UTC` reads the wall clock. Any other base is a failure unless the libc past ours defines
-/// it, and one it defines reads the clock the base stands for.
+/// `TIME_UTC` reads the wall clock. Any other base fails unless the libc past ours defines it,
+/// and a defined base reads the clock it stands for.
 ///
 /// # Safety
 /// `ts` must be null or valid for writes of a `timespec`.
@@ -217,12 +209,11 @@ pub(crate) unsafe fn gettimeofday(tv: *mut libc::timeval, tz: *mut libc::c_void)
     0
 }
 
-/// Has the platform's own `gettimeofday` answer the obsolete timezone a program handed ours, and
-/// answers what that call did.
+/// Fills the obsolete timezone argument through the platform's own `gettimeofday`, and returns
+/// that call's result.
 ///
-/// No session keeps a timezone, and what a libc leaves in the argument is its own affair: glibc
-/// and FreeBSD's kernel zero it, musl leaves it as it found it, and libSystem works the local
-/// zone's offset out of the zone's rules. The genuine reading that comes with it goes unused.
+/// Each libc fills it differently: glibc and FreeBSD's kernel zero it, musl leaves it unchanged,
+/// and libSystem computes the local zone's offset. The genuine reading the call returns is unused.
 ///
 /// # Safety
 /// `tz` must be non-null and valid for writes of a `timezone`.
@@ -236,9 +227,8 @@ unsafe fn timezone(tz: *mut libc::c_void) -> libc::c_int {
     if let Some(answered) = unsafe { genuine::gettimeofday(&raw mut unused, tz) } {
         return answered;
     }
-    // A libc with no call of its own has nothing to say about the zone, so both of the two `int`s
-    // a `timezone` is read zero. The libc crate declares the struct with no fields, which is why
-    // its shape is spelled here.
+    // With no genuine `gettimeofday`, both `int`s of the `timezone` are zeroed. The libc crate
+    // declares the struct with no fields, so its shape is spelled here.
     // Safety: `tz` is non-null and the caller guarantees it for a write of a `timezone`.
     unsafe { tz.cast::<[libc::c_int; 2]>().write_unaligned([0, 0]) };
     0
@@ -259,9 +249,8 @@ pub(crate) unsafe fn time(t: *mut crate::TimeT) -> crate::TimeT {
     seconds
 }
 
-/// The buffer `ftime` fills. glibc dropped `<sys/timeb.h>` at 2.33 and kept the symbol, so a
-/// program built against an older one still calls it, and macOS keeps both the header and the
-/// function as the obsolete things they are.
+/// The buffer `ftime` fills. glibc dropped `<sys/timeb.h>` at 2.33 and kept the symbol, and macOS
+/// keeps both the header and the function.
 #[derive(Debug)]
 #[repr(C)]
 pub(crate) struct Timeb {
@@ -269,8 +258,7 @@ pub(crate) struct Timeb {
     time: crate::TimeT,
     /// Milliseconds past that second.
     millitm: libc::c_ushort,
-    /// Minutes west of UTC: zero from glibc and musl, and from libSystem the local zone's, which
-    /// its `gettimeofday` works out.
+    /// Minutes west of UTC: zero on glibc and musl, and from libSystem's `gettimeofday` on macOS.
     timezone: libc::c_short,
     /// Whether daylight saving applies, from the same place.
     dstflag: libc::c_short,
@@ -313,8 +301,7 @@ pub(crate) unsafe fn ftime(tp: *mut Timeb) -> libc::c_int {
     0
 }
 
-/// The CPU time this process has consumed, in the units `CLOCKS_PER_SEC` names rather than
-/// nanoseconds.
+/// The CPU time this process has consumed, in the units `CLOCKS_PER_SEC` names.
 #[inline]
 pub(crate) fn clock() -> libc::clock_t {
     let Some(cpu) = reading_or_errno(Func::Clock, clock::PROCESS_CPUTIME) else {
@@ -333,8 +320,7 @@ pub(crate) fn clock() -> libc::clock_t {
 /// `buf` must be null or valid for writes of a `tms`.
 #[inline]
 pub(crate) unsafe fn times(buf: *mut libc::tms) -> libc::clock_t {
-    // The genuine reading first: its CPU times are what there is to scale, and nothing else knows
-    // what the children of this process have consumed.
+    // The genuine reading first: it is the only source of the CPU times, the children's included.
     let Some(mut read) = genuine_times() else {
         return NO_TICKS;
     };
@@ -385,7 +371,7 @@ pub(crate) unsafe fn getrusage(who: libc::c_int, usage: *mut libc::rusage) -> li
 }
 
 /// Which Cpu clock a `getrusage` target names: the whole process for itself and its children, the
-/// calling thread for anything else, which is the target a platform that has one spells this way.
+/// calling thread for anything else, which is `RUSAGE_THREAD` on a platform that has it.
 const fn rusage_clock(who: libc::c_int) -> libc::clockid_t {
     if who == libc::RUSAGE_SELF || who == libc::RUSAGE_CHILDREN {
         clock::PROCESS_CPUTIME

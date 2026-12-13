@@ -6,13 +6,12 @@ use std::fmt;
 /// How long a line may get, newline included. A longer message is cut at a character boundary.
 pub const CAPACITY: usize = 512;
 
-/// A line under assembly. Nothing here allocates, locks, or fails: a message too long for the slab
-/// is truncated, because losing the tail of a diagnostic beats refusing to report it.
+/// A line under assembly. Nothing here allocates, locks, or fails: a message too long for the
+/// slab is truncated.
 pub struct Line {
     bytes: [u8; CAPACITY],
     len: usize,
-    /// Whether a piece of the message has been left out, after which nothing more goes in: a line
-    /// that is cut is a prefix of its message.
+    /// Whether a piece was left out. Nothing more goes in: a cut line is a prefix of its message.
     cut: bool,
 }
 

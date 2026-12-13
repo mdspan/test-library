@@ -1,22 +1,15 @@
 //! The reentrancy gate: one claim per thread, held while that thread is inside the hook.
 //!
-//! A hook that wants the faked value of another clock reads that clock the way any program would.
-//! The gate is what keeps that nested read from calling the hook again: the thread's claim is
-//! already there, so the read skips the hook and takes the keeper's answer. Per thread, because the
-//! hook of one thread says nothing about another's.
+//! A clock read made from inside the hook finds the thread's claim, skips the hook, and takes
+//! the keeper's answer.
 //!
-//! A thread is named by [`thread_id`], which reads no thread-local storage. Storage is libc's,
-//! reached through the thread pointer, and a runtime that makes its own threads without libc sets
-//! that pointer to something of its own: the Go runtime does, and a thread-local read on such a
-//! thread reads somebody else's memory. On `x86_64` Linux the name is one register read where the
-//! kernel allows it; elsewhere it is the kernel's thread id. Only a session with a hook ever asks.
+//! A thread is named by [`thread_id`], which reads no thread-local storage: a runtime that makes
+//! its own threads without libc, such as the Go runtime, sets the thread pointer to a value of
+//! its own, and a thread-local read on such a thread reads unrelated memory.
 //!
-//! The claims live in a fixed set of slots walked by linear probing, like every other table this
-//! library keeps for objects it must recognise again. A thread that finds no free slot in its
-//! window runs the keeper alone, which is the answer the gate gives a nested call too: the wrong
-//! answer to give is the hook twice. The keeper's answer is still not the hook's, so the table is
-//! sized for a window to fill only with thousands of threads inside the hook at once, which a
-//! hook that blocks its callers, to step them with a simulator for one, can hold there.
+//! The claims live in a fixed table of slots walked by linear probing. A thread that finds no
+//! free slot in its window runs the keeper alone. The table is sized so that a window fills only
+//! with thousands of threads inside the hook at once.
 //!
 //! A fork copies the table, with the claims of threads the child does not have, so the child
 //! starts by freeing every slot: [`handle_forks`].
@@ -25,9 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::platform::{self, thread_id};
 
-/// How many slots the table has. A thread is refused once the [`PROBES`] slots from the one it
-/// hashes to are all held, which with a thousand threads inside the hook, named at random, is about
-/// one claim in two and a half thousand, and rarer for names that come in runs.
+/// How many slots the table has. With a thousand randomly named threads inside the hook, about
+/// one claim in 2500 finds all [`PROBES`] slots of its window held and fails.
 const SLOTS: usize = 4096;
 
 /// How far a claim walks from the slot a thread hashes to before it gives up.
@@ -36,8 +28,7 @@ const PROBES: usize = 8;
 /// A slot nobody holds. Zero names no thread, so a slot says free by holding it.
 const FREE: u64 = 0;
 
-/// Who is inside the hook. The operations take the gate they work on, so a case can exercise one of
-/// its own rather than the process's.
+/// Who is inside the hook. Each operation takes its gate, so a test can exercise its own.
 #[derive(Debug)]
 pub(super) struct Gate([AtomicU64; SLOTS]);
 
@@ -64,12 +55,10 @@ impl Gate {
     #[inline]
     fn take_as(&self, me: u64) -> Option<Held<'_>> {
         if me == FREE {
-            // A thread we cannot name is one whose nested call we could not tell apart, so it runs
-            // the keeper.
+            // An unnamed thread's nested call is undetectable, so the thread runs the keeper.
             return None;
         }
-        // The whole window first: a claim of this thread's own can only have been written by this
-        // thread, so a scan that missed it would be the one mistake this table must not make.
+        // The whole window first. Only this thread writes its own claim, so the scan is exact.
         for probe in 0..PROBES {
             if self.slot(me, probe)?.load(Ordering::Acquire) == me {
                 return None;
@@ -87,9 +76,8 @@ impl Gate {
         None
     }
 
-    /// The slot a thread's `probe`th try lands in. Multiplicative hashing, because names come in
-    /// runs, kernel ids counting up and FS bases a stack apart, and neighbouring ones would otherwise
-    /// share a window.
+    /// The slot a thread's `probe`th try lands in. Multiplicative hashing spreads names that come
+    /// in runs: kernel ids counting up, FS bases a stack apart.
     fn slot(&self, thread: u64, probe: usize) -> Option<&AtomicU64> {
         let mixed = thread.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let at = usize::try_from(mixed >> 32).ok()?.wrapping_add(probe) % SLOTS;
@@ -117,8 +105,7 @@ impl Gate {
 /// Proof that this thread holds the gate. Dropping it releases the gate.
 ///
 /// A hook that leaves by `longjmp` skips this drop, so the claim stays and that thread runs the
-/// keeper alone from then on. That is accepted rather than prevented: catching it would mean the
-/// clock read hot path writing shared memory, and the hot path writes none.
+/// keeper alone from then on.
 #[derive(Debug)]
 pub(super) struct Held<'gate>(&'gate AtomicU64);
 
@@ -129,8 +116,6 @@ impl Drop for Held<'_> {
 }
 
 /// Takes the gate, or `None` when this thread already holds it or its window is full.
-///
-/// `None` is what makes a nested clock read from inside the hook run the keeper alone.
 #[inline]
 pub(super) fn enter() -> Option<Held<'static>> {
     INSIDE.take()
@@ -139,15 +124,11 @@ pub(super) fn enter() -> Option<Held<'static>> {
 /// Whether the handler that frees the gate in a forked child is in place.
 static FORKS_HANDLED: AtomicBool = AtomicBool::new(false);
 
-/// Has every child forked from this process start with a gate nobody holds. Called where a hook
-/// is loaded, since only a process with a hook ever takes the gate.
+/// Registers a fork handler that frees every slot in the child. Called where a hook is loaded,
+/// since only a process with a hook ever takes the gate.
 ///
-/// The child is the one thread that forked, under an id of its own, and its copy of the table
-/// holds the claims of every thread that was inside the hook when the copy was made. None of
-/// those threads exists in the child to release its claim, so the child frees every slot before
-/// it runs anything else.
-///
-/// A handler that could not be put in place leaves the gate as a fork finds it.
+/// The child's copy of the table holds the claims of threads that do not exist in the child. If
+/// registration fails, a child keeps the claims it inherits.
 pub(super) fn handle_forks() {
     if FORKS_HANDLED.swap(true, Ordering::AcqRel) {
         return;

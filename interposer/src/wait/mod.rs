@@ -1,44 +1,14 @@
-//! Sleeps and timeouts: the bodies behind the names every platform arm exports.
+//! Sleeps and timeouts: the bodies behind the wait symbols each platform arm exports.
 //!
-//! A wait is a promise about faketime: wake when the clock has advanced this far. So every wait
-//! converts once, at the call. A relative duration is divided by the rate of the family the wait
-//! follows. An absolute deadline becomes a remaining fake duration, then a genuine duration, then
-//! a genuine deadline on the wait's own clock. A rate change or a freeze landing afterwards
-//! reaches neither the wait nor what it reports when it is cut short, because nothing re-plans a
-//! wait already under way.
+//! Every wait converts once, at the call. A relative duration is divided by the rate of the
+//! family whose clock the kernel or libc measures the wait on. An absolute deadline becomes a
+//! genuine deadline on the same clock. A rate change or a freeze during the wait changes neither
+//! the wait nor the remainder it reports.
 //!
-//! Which family a wait follows is the clock the kernel or libc would have measured it against:
-//! `nanosleep`, `poll`, `select`, `epoll` and `kevent` are measured against the monotonic clock,
-//! `clock_nanosleep` and the `clockwait` calls against the clock they were handed, a condition
-//! variable against the clock it was built with, and everything with an absolute `CLOCK_REALTIME`
-//! deadline against the wall clock. The monotonic clock is asked for rather than spelled, because
-//! FreeBSD moved the name from one family to the other at 15.0.
-//!
-//! `epoll` and the two `clockwait` calls are Linux's alone, and `kevent` is the BSDs', in three
-//! spellings on macOS, so each carries a `cfg` of its own. So do `thrd_sleep`, `cnd_timedwait`,
-//! `mtx_timedlock` and `recvmmsg`: FreeBSD's libc builds each of them out of one call to a wait we
-//! already take over, and the arm there leaves the wait to that call rather than converting it
-//! twice.
-//!
-//! macOS has fewer of these than either: no `clock_nanosleep`, no `ppoll`, no timed mutex, rwlock,
-//! semaphore, thread join, signal or message queue, and no way to build a condition variable on a
-//! clock other than the wall clock. What it has beyond them is the two wider spellings of
-//! `kevent`.
-//!
-//! Every path here converts and then blocks in the genuine function. Nothing is written to shared
-//! memory, nothing is allocated, and nothing recurses into a symbol we took over.
-//!
-//! What the genuine function is handed stays within what its kernel takes. macOS refuses a
-//! `select` timeout past 10^8 seconds and a `pselect` or `kevent` timeout past `INT32_MAX`, far
-//! short of the longest duration a frozen family converts to, so a conversion past either goes in
-//! as the limit; [`Longest`] has the rule. Every other wait here takes any duration, or cuts one
-//! down itself.
-//!
-//! A timer converts by the same rules when it is armed, so [`crate::timer`] reaches these
-//! conversions through [`genuine_duration`] and [`deadline`] rather than building its own.
+//! Every path converts and then blocks in the genuine function. Nothing is written to shared
+//! memory, nothing is allocated, and no interposed symbol is called.
 
-// Which clock a condition variable was built with, which is a question only where a platform
-// lets one be chosen. macOS reads every deadline of one on the wall clock.
+// macOS reads every condition variable deadline on the wall clock.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) mod cond;
 
@@ -53,7 +23,6 @@ use common::time::Nanos;
 use crate::clocks;
 use crate::{genuine, interpose, state};
 
-/// Milliseconds as nanoseconds, the unit a `poll` or `epoll` timeout arrives in.
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
 /// Microseconds as nanoseconds, the unit `usleep` and a `timeval` count their fractions in.
@@ -62,33 +31,29 @@ pub(crate) const NANOS_PER_MICRO: i64 = 1_000;
 /// The first microsecond a `timeval`'s fraction may not name, in the width the field has.
 pub(crate) const MICROS_PER_SECOND: crate::SusecondsT = 1_000_000;
 
-/// The most whole seconds the kernel takes in one call's relative timeout, or in one field of a
-/// timer, before it refuses the call with `EINVAL`, or `None` for a call that takes any duration
-/// there is.
+/// The most whole seconds the kernel accepts in one relative timeout or one timer field before
+/// failing the call with `EINVAL`, or `None` where any duration is accepted.
 ///
-/// A frozen family converts a wait or an arm to the longest duration there is, and a slow rate or a
-/// hook can carry one past a kernel's limit as well. Such a conversion goes in as the limit, the
-/// longest the call can name, so the call blocks or arms rather than failing. A timeout the program
-/// itself wrote past the limit passes through as written, for the kernel to refuse as it would
-/// without us.
+/// A conversion past the limit is passed as the limit, so the call blocks or arms. A timeout the
+/// program itself wrote past the limit passes through unchanged.
 pub(crate) type Longest = Option<crate::TimeT>;
 
-/// `select`'s: XNU passes the timeout through `itimerfix`, which refuses more than 10^8 seconds.
+/// For `select`: XNU's `itimerfix` rejects more than 10^8 seconds.
 const SELECT_LONGEST: Longest = if cfg!(target_os = "macos") {
     Some(100_000_000)
 } else {
     None
 };
 
-/// `pselect`'s, `kevent`'s and `kevent64`'s: XNU passes the timeout through `timespec_is_valid`,
-/// which refuses more than `INT32_MAX` seconds.
+/// For `pselect`, `kevent`, and `kevent64`: XNU's `timespec_is_valid` rejects more than
+/// `INT32_MAX` seconds.
 const TIMESPEC_LONGEST: Longest = if cfg!(target_os = "macos") {
     Some(i32::MAX as crate::TimeT)
 } else {
     None
 };
 
-/// Whether the kernel takes `secs` whole seconds as a timeout or timer field under `longest`.
+/// Whether the kernel accepts `secs` whole seconds under `longest`.
 pub(crate) const fn takes(longest: Longest, secs: crate::TimeT) -> bool {
     match longest {
         Some(most) => secs <= most,
@@ -96,8 +61,7 @@ pub(crate) const fn takes(longest: Longest, secs: crate::TimeT) -> bool {
     }
 }
 
-/// A converted duration as the kernel takes it under `longest`: itself, or the limit where it
-/// carries more seconds than that.
+/// `genuine` clamped to `longest`.
 pub(crate) const fn within(longest: Longest, genuine: Nanos) -> Nanos {
     match longest {
         Some(most) if genuine.seconds() > most => Nanos(most.saturating_mul(Nanos::SECOND)),
@@ -105,28 +69,22 @@ pub(crate) const fn within(longest: Longest, genuine: Nanos) -> Nanos {
     }
 }
 
-/// One wait's conversion: the fake duration the program asked for, and the genuine duration it
-/// blocks in.
+/// One wait's conversion.
 #[derive(Debug, Clone, Copy)]
 struct Wait {
-    /// What the program asked to wait, in the family's own time.
+    /// The fake duration the program asked for.
     asked: Nanos,
-    /// What that is on the genuine clock.
+    /// The genuine duration the wait blocks for.
     genuine: Nanos,
 }
 
 impl Wait {
-    /// How much of the fake duration is left when the genuine wait was cut short, in the
-    /// proportion this conversion set.
+    /// The fake duration left when the genuine wait was cut short with `genuine_left` to go, in
+    /// the proportion this conversion set.
     ///
-    /// The conversion the call made stands, so a rate change since then reaches neither the wait
-    /// nor the remainder it reports, and a program that sleeps the remainder out waits exactly the
-    /// rest of what it asked for.
-    ///
-    /// A conversion as long as a count of nanoseconds goes, which is what a frozen family owes, is
-    /// one the kernel counts down from the end of its own clock rather than from where the wait
-    /// began, so what it leaves says nothing of how far the wait got, and the whole of the fake
-    /// duration is still owed.
+    /// A conversion of `i64::MAX`, which is what a frozen family converts to, leaves all of
+    /// `asked`: the kernel counts such a wait down from the end of its clock, so `genuine_left`
+    /// carries no progress.
     fn remaining(self, genuine_left: Nanos) -> Nanos {
         if self.genuine.0 <= 0 {
             return Nanos::ZERO;
@@ -139,8 +97,7 @@ impl Wait {
         Nanos(i64::try_from(left).unwrap_or(i64::MAX))
     }
 
-    /// The same conversion with the genuine side as the kernel takes it under `longest`, so a
-    /// remainder is reported in the proportion of what the call actually blocked in.
+    /// The same conversion with the genuine side clamped to `longest`.
     const fn within(self, longest: Longest) -> Self {
         Self {
             asked: self.asked,
@@ -148,9 +105,7 @@ impl Wait {
         }
     }
 
-    /// The same conversion with the genuine side as a `timeval` carries it, rounded up to the
-    /// microsecond, so the wait never ends before the clock has advanced as far as it was asked
-    /// to, and a remainder is reported in the proportion of what the call actually blocked in.
+    /// The same conversion with the genuine side rounded up to a whole microsecond.
     const fn in_micros(self) -> Self {
         Self {
             asked: self.asked,
@@ -170,14 +125,11 @@ pub(crate) const fn up_to_micros(duration: Nanos) -> Nanos {
     )
 }
 
-/// The genuine duration a fake one becomes, or `None` when the wait belongs to the genuine clock:
-/// this process runs on genuine time, or the clock is one the family table leaves alone and no
-/// hook took it.
+/// The genuine duration a fake one becomes, or `None` when the wait is on genuine time: the
+/// process has no session, or the family table excludes the clock and no hook took it.
 ///
-/// The hook goes first, in the fake-to-genuine duration shape, and the keeper answers what it
-/// declines. A hook may answer less than nothing, which no call can be asked to wait: a negative
-/// `timespec` is refused and a negative count of milliseconds waits without end. Such an answer is
-/// a wait of nothing.
+/// The hook converts first, and the keeper converts what the hook declines. A negative hook
+/// answer becomes a wait of zero.
 #[inline]
 fn converted(func: Func, clock: libc::clockid_t, fake: Nanos) -> Option<Wait> {
     let keeper = wait_duration(state::session()?, clock, fake);
@@ -197,34 +149,27 @@ fn converted(func: Func, clock: libc::clockid_t, fake: Nanos) -> Option<Wait> {
     })
 }
 
-/// The genuine duration a fake one becomes, or `None` when it passes through as the program wrote
-/// it, under the rules [`converted`] applies. What a timer arm needs, which carries no remainder.
+/// The genuine side of [`converted`], for callers that report no remainder.
 #[inline]
 pub(crate) fn genuine_duration(func: Func, clock: libc::clockid_t, fake: Nanos) -> Option<Nanos> {
     Some(converted(func, clock, fake)?.genuine)
 }
 
 /// The genuine deadline on `clock` that a fake deadline becomes, or `None` when the wait passes
-/// through as the program wrote it.
+/// through unchanged.
 ///
-/// The fake clock first, so the deadline becomes a duration the hook and the keeper can convert,
-/// and the genuine clock last, so the deadline it is added to is no older than the reading the
-/// duration was measured from. A wait that lands a hair late keeps its promise; one that lands
-/// early breaks it.
+/// The fake clock is read first and the genuine clock last, so the wait never ends early.
 #[inline]
 pub(crate) fn deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> Option<Nanos> {
     let reading = Reading::of(func, clock)?;
     deadline_from(func, clock, at, reading)
 }
 
-/// The genuine deadline on `clock` that a timer's fake absolute expiry becomes, or `None` when the
-/// arm passes through as the program wrote it.
+/// The genuine deadline on `clock` that a timer's fake absolute expiry becomes, or `None` when
+/// the arm passes through unchanged.
 ///
-/// An expiry still ahead becomes one as [`deadline`] has it. One the clock has already passed fires
-/// at once all the same, and it keeps its place as well: the kernel counts the periods a repeating
-/// timer has missed since such an expiry, and fires the later ones on the grid that expiry starts.
-/// So the time the clock has run past it converts as a duration does and is taken back from the
-/// genuine now, though never past the zero of the clock, which an arm may not name.
+/// An expiry already passed keeps its converted distance behind the genuine now, floored at the
+/// clock's zero, because the kernel counts a repeating timer's missed periods from the expiry.
 #[inline]
 pub(crate) fn expiry_deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> Option<Nanos> {
     let reading = Reading::of(func, clock)?;
@@ -237,13 +182,12 @@ pub(crate) fn expiry_deadline(func: Func, clock: libc::clockid_t, at: Nanos) -> 
     Some(Nanos(genuine_now.saturating_sub(genuine_passed).0.max(0)))
 }
 
-/// What a program reads on a clock: the value, and whether the session faked it or it is the
-/// genuine clock's own.
+/// What a program reads on a clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reading {
     /// The value the program would read.
     pub(crate) showing: Nanos,
-    /// Whether the hook or the keeper answered it, rather than the genuine clock.
+    /// Whether the hook or the keeper answered it.
     pub(crate) faked: bool,
 }
 
@@ -263,7 +207,7 @@ impl Reading {
     }
 }
 
-/// The same, from a reading of `clock` the caller already took.
+/// [`deadline`], from a reading of `clock` the caller already took.
 #[inline]
 fn deadline_from(func: Func, clock: libc::clockid_t, at: Nanos, reading: Reading) -> Option<Nanos> {
     let remaining = remaining_until(at, reading.showing)?;
@@ -272,13 +216,11 @@ fn deadline_from(func: Func, clock: libc::clockid_t, at: Nanos, reading: Reading
     Some(genuine_now.saturating_add(genuine))
 }
 
-/// The genuine time a fake one still to run comes to, measured from a reading that was `faked` or
-/// not, or `None` when the wait passes through as the program wrote it.
+/// The genuine duration of `remaining` fake time, or `None` when the wait passes through
+/// unchanged.
 ///
-/// A duration nothing converts is still owed on the genuine clock where the reading it was
-/// measured from was faked: a hook that answers the session's clock reads and declines its
-/// durations, over the null keeper, has said the clock moves at the genuine clock's pace, and a
-/// deadline in the program's own terms means nothing to the kernel.
+/// An unconverted duration measured from a `faked` reading is used as genuine: a hook that
+/// answers reads and declines durations over the null keeper runs the clock at the genuine pace.
 #[inline]
 pub(crate) fn genuine_remaining(
     func: Func,
@@ -290,15 +232,11 @@ pub(crate) fn genuine_remaining(
         .map_or_else(|| faked.then_some(remaining), |wait| Some(wait.genuine))
 }
 
-/// The fake duration a clock showing `showing` still has to advance to reach the deadline `at`,
-/// which is nothing once it has, or `None` when the deadline goes to the genuine function as the
-/// program wrote it.
+/// The fake duration until a clock showing `showing` reaches the deadline `at`, zero when the
+/// deadline has passed, or `None` when the deadline goes to the genuine function unchanged.
 ///
-/// A deadline before the epoch is one no kernel's clock can reach, and each genuine function has
-/// an answer of its own for it: a refusal from some, a timeout on sight from others. A program
-/// whose clock reads at or past the epoch gets that answer. A session may set the wall clock before
-/// 1970, and a program reading that clock writes its deadlines there, so under such a clock they
-/// convert like any other.
+/// A deadline before the epoch goes to the genuine function for its own error or timeout,
+/// unless the clock itself reads before the epoch, which a session can set.
 #[inline]
 pub(crate) fn remaining_until(at: Nanos, showing: Nanos) -> Option<Nanos> {
     if at.0 < 0 && showing.0 >= 0 {
@@ -308,12 +246,10 @@ pub(crate) fn remaining_until(at: Nanos, showing: Nanos) -> Option<Nanos> {
 }
 
 /// The clock among `candidates` whose reading, as the program sees it, lies nearest `at`, with
-/// that reading, or `None` when none of them can be read.
+/// that reading, or `None` when none can be read.
 ///
-/// What a deadline is read on when the object it belongs to has a clock nobody recorded. A program
-/// sets a deadline a short way past a reading of the object's own clock, and the clocks an object
-/// can be built on read far apart, the wall clock decades from the elapsed ones. So the nearest is
-/// the object's own for any deadline that lies nearer it than half the way to another.
+/// Used for a deadline on an object whose clock was not recorded: a program sets a deadline
+/// shortly after a reading of the object's own clock, and the candidate clocks read far apart.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) fn nearest(
     func: Func,
@@ -326,25 +262,22 @@ pub(crate) fn nearest(
         .min_by_key(|&(_, reading)| at.0.abs_diff(reading.showing.0))
 }
 
-/// The instant a deadline's `timespec` names, or `None` when its fraction is one the genuine
-/// function would refuse. The seconds may be negative: [`remaining_until`] is what decides whether
-/// an instant before the epoch is a deadline this session can reach.
+/// The instant a deadline's `timespec` names, or `None` when the genuine function would reject
+/// its fraction. Negative seconds are allowed: [`remaining_until`] handles them.
 pub(crate) fn instant_of(ts: &libc::timespec) -> Option<Nanos> {
     (0..Nanos::SECOND)
         .contains(&ts.tv_nsec)
         .then(|| Nanos::from_timespec(ts))
 }
 
-/// The duration a relative `timespec` names, or `None` when the pair is one the genuine function
-/// would refuse.
+/// The duration a relative `timespec` names, or `None` when the genuine function would reject it.
 pub(crate) fn duration_of(ts: &libc::timespec) -> Option<Nanos> {
     (ts.tv_sec >= 0 && (0..Nanos::SECOND).contains(&ts.tv_nsec)).then(|| Nanos::from_timespec(ts))
 }
 
-/// The genuine timeout a relative `timespec` timeout becomes, or `None` when the call passes
-/// through as the program wrote it: no timeout at all, a pair the genuine function would refuse,
-/// or a wait nothing fakes. `longest` is the call's own limit, which the genuine timeout is kept
-/// within.
+/// The genuine timeout a relative `timespec` timeout becomes, clamped to `longest`, or `None`
+/// when the call passes through unchanged: a null timeout, one the genuine function would
+/// reject, or a wait nothing fakes.
 ///
 /// # Safety
 /// `timeout` must be null or valid for reads of a `timespec`.
@@ -397,18 +330,13 @@ fn relative_millis(
     Some(to_millis(converted(func, clock, fake)?.genuine))
 }
 
-/// Nanoseconds as a count of milliseconds, rounded up so a wait never wakes before the clock has
-/// advanced as far as it was asked to, and clamped to the widest such a timeout holds.
-///
-/// A frozen family reaches here with the longest duration there is, and leaves with the longest a
-/// `poll` timeout can name.
+/// Nanoseconds as milliseconds, rounded up so the wait never ends early, clamped to `c_int::MAX`.
 fn to_millis(genuine: Nanos) -> libc::c_int {
     let millis = genuine.0.saturating_add(NANOS_PER_MILLI - 1) / NANOS_PER_MILLI;
     libc::c_int::try_from(millis).unwrap_or(libc::c_int::MAX)
 }
 
-/// What a call reports when this libc defines no function by that name, which only a program
-/// calling a name its own libc never had can reach. libc's convention.
+/// The result of a call whose genuine function this libc lacks: -1 with `errno` set to `ENOSYS`.
 pub(crate) fn unsupported() -> libc::c_int {
     platform::set_errno(libc::ENOSYS);
     -1
@@ -420,11 +348,8 @@ fn unsupported_size() -> libc::ssize_t {
     libc::ssize_t::try_from(unsupported()).unwrap_or(-1)
 }
 
-/// A buffer for the genuine time a wait did not use, kept only where the program asked for it.
-///
-/// The genuine call fills this one and the program gets the fake duration it stands for, so a
-/// sleep cut short by a signal is owed the rest of what it asked for rather than the rest of what
-/// it blocked in.
+/// A buffer for the genuine remainder of an interrupted wait, which the program receives as the
+/// fake duration it stands for.
 #[derive(Debug)]
 struct Unused {
     /// What the genuine call left, in genuine nanoseconds.
@@ -445,8 +370,7 @@ impl Unused {
         }
     }
 
-    /// What to hand the genuine call: our own buffer where the program asked for a remainder, and
-    /// null where it did not.
+    /// The pointer for the genuine call: this buffer if the program passed one, otherwise null.
     const fn slot(&mut self) -> *mut libc::timespec {
         if self.wanted {
             &raw mut self.left
@@ -486,10 +410,11 @@ unsafe fn genuine_nanosleep(
     unsafe { genuine::nanosleep(req, rem) }
 }
 
-/// The same on macOS, built here. libSystem's own reads the time left on a Mach clock port, and on
-/// `x86_64` that read reaches our `clock_get_time` row and comes back faked. So the genuine call
-/// gets no buffer, and the time left is measured around it on `CLOCK_UPTIME_RAW`, the counter the
-/// kernel times the sleep on and the one libSystem's port reads.
+/// The genuine `nanosleep` on macOS, with the remainder measured here on `CLOCK_UPTIME_RAW`, the
+/// clock the kernel times the sleep on.
+///
+/// libSystem reads the remainder on a Mach clock port, and on `x86_64` that read reaches the
+/// interposed `clock_get_time` and returns a faked value, so the genuine call gets no buffer.
 ///
 /// # Safety
 /// `req` must be null or valid for reads of a `timespec`, and `rem` null or valid for writes of
@@ -560,10 +485,8 @@ pub(crate) unsafe fn nanosleep(
     unsafe { slept(wait, rem) }
 }
 
-/// The same sleep asked for by number through `syscall()`, which ends in the system call itself
-/// and answers as `syscall()` answers: 0, or -1 beside an `errno`. `syscall()` is no cancellation
-/// point and libc's `nanosleep` is one, so a thread with a cancellation pending sleeps through
-/// here and is cancelled where the program next lets it be.
+/// `nanosleep` called by number through `syscall()`: makes the system call itself and returns 0,
+/// or -1 with `errno` set. Like `syscall()`, this is not a cancellation point.
 ///
 /// # Safety
 /// As [`nanosleep`].
@@ -599,8 +522,7 @@ pub(crate) unsafe fn nanosleep_by_number(
     result
 }
 
-/// The conversion behind a relative sleep, or `None` when the call passes through as the program
-/// wrote it.
+/// The conversion behind a relative sleep, or `None` when the call passes through unchanged.
 ///
 /// # Safety
 /// `req` must be null or valid for reads of a `timespec`.
@@ -618,8 +540,8 @@ unsafe fn relative_wait(
     converted(func, clock, fake)
 }
 
-/// A sleep on the clock the program named, relative or absolute as the flags say. Unlike every
-/// other wait here, the answer is the `errno` itself rather than -1 beside it.
+/// A sleep on the clock the program named, relative or absolute as the flags say. The result is
+/// the `errno` value itself.
 ///
 /// # Safety
 /// `req` must be null or valid for reads of a `timespec`, and `rem` null or valid for writes of
@@ -640,9 +562,8 @@ pub(crate) unsafe fn clock_nanosleep(
     unsafe { sleep_on(clock, flags, req, rem, by_name) }
 }
 
-/// The same sleep asked for by number through `syscall()`, which ends in the system call itself
-/// rather than in libc's function: a program that asks by number asked the kernel, and libc's
-/// function answers some clocks with refusals of its own, `CLOCK_THREAD_CPUTIME_ID` among them.
+/// `clock_nanosleep` called by number through `syscall()`. Makes the system call itself, because
+/// libc's function rejects some clocks on its own, `CLOCK_THREAD_CPUTIME_ID` among them.
 ///
 /// # Safety
 /// As [`clock_nanosleep`].
@@ -710,8 +631,7 @@ unsafe fn sleep_on(
         // Safety: `req` is the caller's, read only where it is non-null.
         let converted = unsafe { absolute_deadline(Func::ClockNanosleep, clock, req) };
         let until = converted.as_ref().map_or(req, ptr::from_ref);
-        // The deadline is ours or the caller's, and `rem`, which an absolute sleep never fills,
-        // passes on unchanged.
+        // An absolute sleep never fills `rem`.
         return genuine(clock, flags, until, rem);
     }
     // Safety: `req` is the caller's, read only where it is non-null.
@@ -745,10 +665,8 @@ pub(crate) fn sleep(seconds: libc::c_uint) -> libc::c_uint {
     if unsafe { slept(wait, &raw mut left) } == 0 {
         return 0;
     }
-    // Counted as the platform's libc counts it: glibc and musl answer the whole seconds left,
-    // dropping the fraction, and FreeBSD's libc and libSystem count a fraction as a second. A
-    // program that sleeps what `sleep` answers again, as a loop finishing a sleep that signals keep
-    // cutting short does, only finishes where the count goes down to zero.
+    // Counted as the platform's libc counts it: glibc and musl drop the fraction, and FreeBSD's
+    // libc and libSystem count a fraction as a second.
     let left = Nanos::from_timespec(&left).0;
     let owed = if cfg!(target_os = "linux") {
         left / Nanos::SECOND
@@ -837,10 +755,8 @@ pub(crate) unsafe fn ppoll(
     unsafe { genuine::ppoll(fds, nfds, timeout, sigmask) }.unwrap_or_else(unsupported)
 }
 
-/// `poll` under the name glibc's headers give it in a program compiled with `_FORTIFY_SOURCE`,
-/// with the length of the array beside the count. The wait is the same one, and the check of the
-/// count against the length stays libc's, which ends the program where the count runs past the
-/// length. A libc with no such name checks nothing, so the wait goes to its `poll`.
+/// `poll` under the name glibc's headers give it with `_FORTIFY_SOURCE`, which adds the array's
+/// length. libc keeps the length check. Where libc lacks the name, the wait goes to `poll`.
 ///
 /// # Safety
 /// `fds` must be valid for `nfds` `pollfd`s.
@@ -939,13 +855,11 @@ pub(crate) unsafe fn select(
     // Safety: the sets are the caller's and the timeout is our own live buffer.
     let result = unsafe { spelling(nfds, readfds, writefds, exceptfds, &raw mut request) }
         .unwrap_or_else(unsupported);
-    // glibc leaves the time not waited in the struct it was handed, and ours holds it in genuine
-    // time, so the program gets the fake duration that stands for. musl, FreeBSD and macOS leave
-    // the struct as they found it, which comes back as the duration the program itself wrote.
+    // glibc writes the time not waited into the timeout. musl, FreeBSD and macOS leave the timeout
+    // unchanged, which converts back to `asked`.
     let left = wait.remaining(Nanos::from_timeval(&request));
-    // Written only where libc writes it, glibc, and only where it differs from what is there. A
-    // platform that leaves the timeout as it found it never writes one, a timeout that converted
-    // to nothing included, and a program there may keep its timeout where nothing can be written.
+    // Written only under glibc, and only when changed: on the other platforms a program may keep
+    // its timeout where nothing can be written.
     if cfg!(all(target_os = "linux", target_env = "gnu")) && left != wait.asked {
         // Safety: `timeout` is non-null, so the caller's guarantee makes it valid for this write.
         unsafe { *timeout = left.to_timeval() };
@@ -953,11 +867,9 @@ pub(crate) unsafe fn select(
     result
 }
 
-/// Whether the platform's `select` takes `tv` as a timeout rather than refusing the call.
+/// Whether the platform's `select` accepts `tv` as a timeout.
 ///
-/// Neither field may be negative anywhere. Linux carries microseconds past a second into the
-/// seconds, in the kernel and in glibc and musl ahead of it, so a program there may write a whole
-/// timeout in that field; FreeBSD and macOS refuse one that does not fit inside a second.
+/// Linux carries microseconds past a second into the seconds. FreeBSD and macOS reject them.
 const fn select_takes(tv: &libc::timeval) -> bool {
     let fraction_fits = cfg!(target_os = "linux") || tv.tv_usec < MICROS_PER_SECOND;
     tv.tv_sec >= 0 && tv.tv_usec >= 0 && fraction_fits && takes(SELECT_LONGEST, tv.tv_sec)
@@ -1112,13 +1024,10 @@ pub(crate) unsafe fn kevent64(
         .unwrap_or_else(unsupported)
 }
 
-/// The form that carries a quality-of-service class, which converts nothing: it takes no
-/// deadline at all.
+/// `kevent_qos`, the form with a quality-of-service class, which takes no timeout to convert.
 ///
-/// A caller that wants one arms an `EVFILT_TIMER` in the change list instead, and a change list is
-/// the program's own array of a length we do not know, which nothing on this path may copy. So the
-/// row exists to catch the call rather than to alter it, and the timers a caller arms through it,
-/// libdispatch's among them, run on genuine time.
+/// A caller sets a deadline by arming an `EVFILT_TIMER` in the change list, which passes through
+/// uncopied, so timers armed through this call, libdispatch's among them, run on genuine time.
 ///
 /// # Safety
 /// Every argument must satisfy the contract libSystem gives this function.
@@ -1171,8 +1080,7 @@ pub(crate) unsafe fn pthread_cond_init(
     result
 }
 
-/// The clock an attribute names, or `CLOCK_REALTIME` when it names none. A libc without the call
-/// has no way to ask for another clock either, so the default is the whole answer there.
+/// The clock an attribute names, or `CLOCK_REALTIME` when it names none.
 ///
 /// # Safety
 /// `attr` must be null or valid for reads of a `pthread_condattr_t`.
@@ -1189,14 +1097,12 @@ unsafe fn attribute_clock(attr: *const libc::pthread_condattr_t) -> libc::clocki
     if read == 0 { named } else { clock::REALTIME }
 }
 
-/// Which clock a condition variable built with this attribute reads its deadlines on, as the
-/// FreeBSD binding of libc already declares it.
 #[cfg(target_os = "freebsd")]
 use libc::pthread_condattr_getclock;
 
 #[cfg(target_os = "linux")]
 unsafe extern "C" {
-    /// The same on Linux: libc declares the name, and the crate we bind libc through does not.
+    /// The `libc` crate does not declare this function on Linux.
     fn pthread_condattr_getclock(
         attr: *const libc::pthread_condattr_t,
         clock: *mut libc::clockid_t,
@@ -1205,9 +1111,9 @@ unsafe extern "C" {
 
 /// Forgets the variable's clock once libc has destroyed it, and reads no time.
 ///
-/// Only then: FreeBSD's libthr refuses to destroy a variable threads still wait on, with `EBUSY`,
-/// and the variable lives on with its clock. A refusal can only come back to the thread that asked,
-/// before the program can free the memory, so no other variable is at that address yet.
+/// Only on success: FreeBSD's libthr fails with `EBUSY` for a variable threads still wait on, and
+/// that variable keeps its clock. The record is removed before the call returns to the program,
+/// so no other variable is at that address yet.
 ///
 /// # Safety
 /// `cond` must be valid for writes of a `pthread_cond_t`.
@@ -1231,8 +1137,7 @@ pub(crate) unsafe fn pthread_cond_timedwait(
     mutex: *mut libc::pthread_mutex_t,
     abstime: *const libc::timespec,
 ) -> libc::c_int {
-    // The clock the variable was built with where this process kept one, and the wall clock where
-    // the platform reads every such deadline on it and has no attribute to say otherwise.
+    // The clock recorded for the variable. macOS reads every such deadline on the wall clock.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let Some(on) = cond::clock_of(cond) else {
         // Safety: the caller's contract, passed on whole.
@@ -1247,16 +1152,12 @@ pub(crate) unsafe fn pthread_cond_timedwait(
     unsafe { genuine::pthread_cond_timedwait(cond, mutex, abstime) }.unwrap_or(libc::ENOSYS)
 }
 
-/// A wait on a variable whose clock is unknown, because this process kept none for it: one built on
-/// the default clock, by this process or by the static initializer, one another process built in
-/// memory the two share, or one the table had no room for.
+/// A wait on a variable with no recorded clock: one built on the default clock, one another
+/// process built in shared memory, or one the table had no room for.
 ///
-/// The deadline is read on whichever of [`clocks::LIKELIEST`] reads nearest it, as [`nearest`]
-/// has it, which for a variable on the default clock is that clock for any deadline nearer it than
-/// half the way to the other. Where libc can wait on a clock it is handed, the wait is measured on that
-/// one, whichever the variable was built with. Elsewhere, on FreeBSD, musl and a glibc before 2.30,
-/// it is measured on the variable's own clock, which is that one for every deadline the rule reads
-/// right.
+/// The deadline is read on the clock of [`clocks::LIKELIEST`] that [`nearest`] picks. The wait is
+/// measured on that clock where libc has `pthread_cond_clockwait`, and on the variable's own
+/// clock on FreeBSD, musl, and glibc before 2.30.
 ///
 /// # Safety
 /// As [`pthread_cond_timedwait`].
@@ -1285,8 +1186,8 @@ unsafe fn unrecorded_cond_timedwait(
     unsafe { cond_wait_on(cond, mutex, on, &at) }
 }
 
-/// Waits on `cond` until `on` reaches `at`, through the call that names the clock where libc has
-/// it, and on the variable's own clock where it does not.
+/// Waits on `cond` until `on` reaches `at`: through `pthread_cond_clockwait` where libc has it,
+/// otherwise through `pthread_cond_timedwait` on the variable's own clock.
 ///
 /// # Safety
 /// The variable and the mutex must be the caller's live ones.
@@ -1305,8 +1206,7 @@ unsafe fn cond_wait_on(
     unsafe { genuine::pthread_cond_timedwait(cond, mutex, at) }.unwrap_or(libc::ENOSYS)
 }
 
-/// The same where libc has no call that names the clock, so the wait is measured on the variable's
-/// own.
+/// FreeBSD's libc has no call that names the clock, so the wait is on the variable's own clock.
 ///
 /// # Safety
 /// The variable and the mutex must be the caller's live ones.
@@ -1475,11 +1375,11 @@ pub(crate) unsafe fn pthread_clockjoin_np(
     unsafe { genuine::pthread_clockjoin_np(thread, retval, clock, abstime) }.unwrap_or(libc::ENOSYS)
 }
 
-/// The same, where libthr turns the deadline into a timeout itself, by subtracting what
-/// `clock_gettime(CLOCK_REALTIME)` answers. That call reaches the interposer, so the genuine
-/// deadline goes in as what that call answers now plus the genuine time left. libthr reads the
-/// clock again after an interrupted wait, and on a clock running faster than the genuine one that
-/// times out early, so a timeout before the genuine deadline is waited out again.
+/// `pthread_timedjoin_np` where libthr subtracts the interposed `clock_gettime(CLOCK_REALTIME)`
+/// from the deadline: the deadline passed is that call's answer plus the genuine time left.
+///
+/// libthr reads the clock again after an interrupted wait, which times out early on a clock
+/// faster than the genuine clock, so a timeout before the genuine deadline is waited out again.
 ///
 /// # Safety
 /// `retval` must be null or valid for writes of a pointer, and `abstime` null or valid for reads
@@ -1584,10 +1484,10 @@ pub(crate) unsafe fn aio_suspend(
     unsafe { genuine::aio_suspend(list, nent, timeout) }.unwrap_or_else(unsupported)
 }
 
-/// `aio_suspend` under the name glibc's header gives it where `_FILE_OFFSET_BITS` is 64, as a
-/// build with meson's defaults has it, over a list of the same type on every 64-bit Linux. Where
-/// libc exports no such name, as musl has not since 1.2.4, the genuine function is the plain one,
-/// which is where musl's loader sends the name.
+/// `aio_suspend` under the name glibc's header gives it where `_FILE_OFFSET_BITS` is 64, over a
+/// list of the same type on every 64-bit Linux.
+///
+/// Where libc exports no such name, as in musl since 1.2.4, the genuine function is `aio_suspend`.
 ///
 /// # Safety
 /// As [`aio_suspend`].
@@ -1633,9 +1533,7 @@ pub(crate) unsafe fn recvmmsg(
     // Safety: the messages are the caller's and the timeout is our own live buffer.
     let result = unsafe { genuine::recvmmsg(sockfd, msgvec, vlen, flags, &raw mut request) }
         .unwrap_or_else(unsupported);
-    // The kernel leaves the time not waited in the struct it was given once a message has come,
-    // and nothing in it otherwise, so the program gets the fake duration ours holds where the
-    // kernel wrote one.
+    // The kernel writes the time not waited into the timeout only once a message has come.
     if result > 0 {
         // Safety: `timeout` is non-null, since a null one took the branch above.
         unsafe { *timeout = wait.remaining(Nanos::from_timespec(&request)).to_timespec() };
@@ -1719,17 +1617,11 @@ pub(crate) unsafe fn mq_timedreceive(
         .unwrap_or_else(unsupported_size)
 }
 
-/// The genuine timeout a `futex` call is handed in place of the program's, or `None` when the call
-/// goes to the kernel as the program wrote it: an operation that takes no timeout, a wait with
-/// none, a pair the kernel refuses, or a wait nothing fakes.
+/// The genuine timeout for a `futex` call, or `None` when the call goes to the kernel unchanged:
+/// an operation with no timeout, a null timeout, one the kernel rejects, or a wait nothing fakes.
 ///
-/// libc has no function for this call, so a program makes it by number. The libraries that build
-/// their own locks make it that way: libstdc++ behind `std::future` and the semaphores, Rust's
-/// standard library behind `Condvar`, `park_timeout` and the channels, and Qt and abseil. Each
-/// computes its deadline from the clock the program reads, which is the faked one.
-///
-/// The operation says how the kernel reads the fourth argument. `FUTEX_WAIT` carries a relative
-/// timeout, counted on the monotonic clock. `FUTEX_WAIT_BITSET`, `FUTEX_WAIT_REQUEUE_PI` and
+/// The operation selects how the kernel reads the fourth argument. `FUTEX_WAIT` carries a
+/// relative timeout on the monotonic clock. `FUTEX_WAIT_BITSET`, `FUTEX_WAIT_REQUEUE_PI` and
 /// `FUTEX_LOCK_PI2` carry an absolute deadline, on the monotonic clock or with
 /// `FUTEX_CLOCK_REALTIME` on the wall clock, and `FUTEX_LOCK_PI` one on the wall clock always.
 /// Every other operation carries a number there, which is never read as a pointer here.
@@ -1762,10 +1654,10 @@ pub(crate) unsafe fn futex_timeout(
     }
 }
 
-/// The genuine deadline a `futex_waitv` call is handed in place of the program's, under the rules
-/// [`futex_timeout`] applies. Its deadline is always absolute, on the clock the call names, and the
-/// kernel takes the monotonic clock and the wall clock there and refuses every other before it
-/// reads the deadline.
+/// The genuine deadline for a `futex_waitv` call, under the rules [`futex_timeout`] applies.
+///
+/// The deadline is always absolute, on the clock the call names. The kernel accepts the monotonic
+/// clock and the wall clock there, and rejects every other clock before it reads the deadline.
 ///
 /// # Safety
 /// `timeout` must be null or valid for reads of a `timespec`.
@@ -1784,14 +1676,11 @@ pub(crate) unsafe fn futex_waitv_timeout(
 
 /// FreeBSD's `_umtx_op`, with the timeout of a wait on a word converted.
 ///
-/// libc has no futex, and this is the call a program that builds locks of its own waits in:
-/// Rust's standard library, behind `Condvar`, `park_timeout` and the channels, hands it a deadline
-/// taken from the clock the program reads. `UMTX_OP_WAIT`, `UMTX_OP_WAIT_UINT` and
-/// `UMTX_OP_WAIT_UINT_PRIVATE` carry their timeout in `uaddr2`, in the shape the size in `uaddr`
-/// says: a relative `timespec`, counted on the wall clock, or a `_umtx_time`, which names its
-/// clock and says whether the pair is a deadline or a duration. Every other operation goes to the
-/// kernel as the program wrote it: libc's semaphores wait in one of them, with a deadline
-/// `sem_timedwait` has already converted.
+/// `UMTX_OP_WAIT`, `UMTX_OP_WAIT_UINT` and `UMTX_OP_WAIT_UINT_PRIVATE` carry their timeout in
+/// `uaddr2`, in the shape the size in `uaddr` says: a relative `timespec`, counted on the wall
+/// clock, or a `_umtx_time`, which names its clock and says whether the pair is a deadline or a
+/// duration. Every other operation goes to the kernel unchanged: libc's semaphores wait in one of
+/// them, with a deadline `sem_timedwait` has already converted.
 ///
 /// # Safety
 /// The arguments must satisfy the contract the kernel gives this call.
@@ -1928,8 +1817,7 @@ mod tests {
         assert_eq!(to_millis(Nanos(1)), 1, "a wait of nothing would wake early");
         assert_eq!(to_millis(Nanos(NANOS_PER_MILLI)), 1);
         assert_eq!(to_millis(Nanos(NANOS_PER_MILLI + 1)), 2);
-        // A frozen family arrives with the longest duration there is and leaves with the longest
-        // such a timeout can name.
+        // A frozen family's `i64::MAX` clamps to the longest such a timeout can name.
         assert_eq!(to_millis(Nanos(i64::MAX)), libc::c_int::MAX);
     }
 
@@ -1978,8 +1866,7 @@ mod tests {
         // count of microseconds names.
         let wait = converting(Nanos::SECOND, Nanos::SECOND / 3).in_micros();
         assert_eq!(wait.genuine, Nanos(333_334 * NANOS_PER_MICRO));
-        // A kernel that leaves the timeout as it found it leaves all of it there, and all of it
-        // is all of what the program asked for.
+        // A timeout the kernel leaves unchanged reports all of what the program asked for.
         let untouched = Nanos::from_timeval(&wait.genuine.to_timeval());
         assert_eq!(wait.remaining(untouched), Nanos(Nanos::SECOND));
         assert_eq!(wait.remaining(Nanos::ZERO), Nanos::ZERO);
@@ -2004,8 +1891,7 @@ mod tests {
         let longest = Some(100_000_000);
         let wait = converting(Nanos::SECOND, i64::MAX).within(longest);
         assert_eq!(wait.genuine, Nanos(100_000_000 * Nanos::SECOND));
-        // A kernel that leaves the timeout as it found it leaves the limit there, which is all of
-        // what the program asked for, and half of it is half.
+        // The whole limit left reports all of what the program asked for, and half reports half.
         assert_eq!(wait.remaining(wait.genuine), Nanos(Nanos::SECOND));
         assert_eq!(
             wait.remaining(Nanos(wait.genuine.0 / 2)),

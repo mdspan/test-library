@@ -1,12 +1,12 @@
-/* A condition variable one process builds on CLOCK_MONOTONIC in a shared file, and another waits
-   on with a deadline, so a case can see the wait read that deadline on the variable's own clock
-   though the process waiting never built it.
+/* A condition variable that one process builds on CLOCK_MONOTONIC in a shared file and another
+   waits on with a deadline, so a case can check that the wait reads the deadline on the
+   variable's own clock in a process that never built it.
 
-   `init PATH` builds a process-shared mutex and variable at the start of PATH, says so, and keeps
-   PATH mapped until its standard input ends: by default FreeBSD drops a process-shared object
-   once no process maps the file it lives in. `wait PATH MILLIS` waits on them until
-   CLOCK_MONOTONIC, as the program reads it, has advanced MILLIS past its reading, and reports what
-   the wait answered and how far that clock advanced meanwhile, in nanoseconds. */
+   `init PATH` builds a process-shared mutex and variable at the start of PATH, prints `init=1`,
+   and keeps PATH mapped until its standard input ends: by default FreeBSD drops a process-shared
+   object once no process maps its file. `wait PATH MILLIS` waits on them until CLOCK_MONOTONIC,
+   as the program reads it, has advanced MILLIS, and reports the wait's return value and how far
+   that clock advanced, in nanoseconds. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>

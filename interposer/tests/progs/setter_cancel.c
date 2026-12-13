@@ -1,16 +1,15 @@
-/* A thread with a cancellation pending sets the clock three times, through `clock_settime`,
-   `adjtime` and `settimeofday`. None of the three is a cancellation point, so the thread runs past
-   all of them, and is cancelled at the `pthread_testcancel` after them.
+/* A thread with a cancellation pending sets the clock through `clock_settime`, `adjtime`, and
+   `settimeofday`. None is a cancellation point, so the thread runs past all three and is cancelled
+   at the `pthread_testcancel` after them.
 
    argv[1] is the instant the first set asks for, in nanoseconds; the last asks for `LAST_S`
-   seconds past it, which is where a clock that followed all three reads afterwards.
-   `set.reached=1` says the thread ran past the sets, and `set.canceled=1` that the cancellation
-   then landed. A set the thread never returned from reports a result of -2.
+   seconds past it, which a clock that followed all three reads afterwards. `set.reached=1` says
+   the thread ran past the sets, and `set.canceled=1` that the cancellation then landed. A set the
+   thread never returned from reports a result of -2.
 
-   The thread is cancelled while it spins with cancellation let in, and sets the clock only once
-   the main thread says the request is made. A request made of a thread that holds cancellation
-   off is one macOS never tells its kernel about, and it is the kernel there that ends a thread
-   inside `open`. */
+   The thread is cancelled while it spins with cancellation enabled, and sets the clock only once
+   the main thread says the request is made. On macOS a request made of a thread that holds
+   cancellation off never reaches the kernel, and there the kernel ends a thread inside `open`. */
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>

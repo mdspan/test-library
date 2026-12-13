@@ -47,8 +47,7 @@ pub(crate) enum Command {
     Info,
     /// `get <family>`.
     Get { family: String },
-    /// `shift`, `set-time`, or `set-rate`, then any further operations, staged in order on one
-    /// transaction.
+    /// `shift`, `set-time`, or `set-rate` and any further operations, in order on one transaction.
     Change(Vec<Operation>),
     /// `freeze [<family>...]`.
     Freeze { families: Vec<String> },

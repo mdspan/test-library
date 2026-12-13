@@ -1,13 +1,13 @@
 /* Many threads reading the wall clock at once, under a hook that answers every such read with one
    instant and keeps each caller inside it for a while.
 
-   argv[1] is how many threads read, and argv[2] the whole second the hook answers with. Each
-   thread reads ten times. `crowd.reads` is how many reads were made and `crowd.missed` how many of
-   them came back as anything but the hook's answer.
+   argv[1] is the thread count and argv[2] the whole second the hook answers with. Each thread
+   reads ten times. `crowd.reads` counts the reads and `crowd.missed` the reads that differed from
+   the hook's answer.
 
-   With a third argument the main thread also forks while the others are inside the hook, forty
-   times over. Each child reads the wall clock a few times and leaves, and `crowd.children_missed`
-   is how many children had a read come back as anything but the hook's answer. */
+   With a third argument the main thread also forks forty times while the others are inside the
+   hook. Each child reads the wall clock three times, and `crowd.children_missed` counts the
+   children in which a read differed from the hook's answer. */
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,8 +50,7 @@ static void *reader(void *arg) {
     return NULL;
 }
 
-/* Forks while the readers are inside the hook, and counts the children in which a read came back
-   as anything but the hook's answer. */
+/* Forks while the readers are inside the hook, and counts the children with a missed read. */
 static int children_missed(void) {
     int missed_in = 0;
     int index;

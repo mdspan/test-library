@@ -1,18 +1,16 @@
-/* Deadlines either side of the epoch: what an absolute sleep, a timed condition wait and an
-   absolute timer arm make of a deadline a little ahead of the wall clock, and of one a second
-   before 1970.
+/* An absolute sleep, a timed condition wait, and an absolute timer arm, each given a deadline a
+   little ahead of the wall clock and a deadline one second before 1970.
 
-   Preloaded rather than linked against the library, so the same program runs without it. What a
-   wait blocked is measured on the monotonic clock, which every case that runs this leaves at the
-   genuine clock's pace.
+   Preloaded, so the same program runs without the library. Waits are measured on the monotonic
+   clock, which every case that runs this leaves at the genuine clock's pace.
 
    argv[1] is how far ahead of the wall clock the first deadlines lie, in milliseconds.
 
-   `wall` is what the wall clock shows. Each call reports `<key>.rc`, what it answered, and where
-   the call reports through `errno`, `<key>.errno` beside it. A wait also reports `<key>.blocked`,
-   the nanoseconds it took, and an armed timer `<key>.left`, the nanoseconds a query says it has
-   left. The sleep to a deadline before the epoch is made only under a clock that has passed it:
-   a clock set before 1970 has that deadline ahead of it. */
+   Reports `wall`, the wall clock reading. Each call reports `<key>.rc` and, where it reports
+   through `errno`, `<key>.errno`. A wait also reports `<key>.blocked`, the nanoseconds it took,
+   and an armed timer `<key>.left`, the nanoseconds a query returns. The sleep to the deadline
+   before the epoch runs only when the wall clock is past the epoch: a clock set before 1970 has
+   that deadline ahead of it. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -40,8 +38,7 @@ static long long reading(clockid_t id) {
     return nanos(&ts);
 }
 
-/* A count of nanoseconds as a timespec whose fraction lies inside its second, on either side of
-   the epoch. */
+/* Nanoseconds as a normalized timespec, on either side of the epoch. */
 static struct timespec spec_of(long long ns) {
     struct timespec ts;
     ts.tv_sec = (time_t)(ns / NS_PER_S);

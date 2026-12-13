@@ -1,15 +1,13 @@
-/* Calls each spelling of `select` and `pselect` that macOS keeps on this architecture, by its own
-   name, with one descriptor more than FD_SETSIZE and a zero timeout, and reports what each
-   answered.
+/* Calls each spelling of `select` and `pselect` that macOS keeps on this architecture, with one
+   descriptor more than FD_SETSIZE and a zero timeout.
 
-   The headers pick the spelling a program calls. The Darwin extensions give the `$DARWIN_EXTSN`
-   pair, which takes sets of any width. Otherwise `x86_64` gives the conforming `$1050` pair and
-   aarch64 the plain names, which are the conforming ones there; both refuse more than FD_SETSIZE
-   descriptors. The plain names on `x86_64` are the ones of 10.4, which refuse no count. Each is
-   named here with an asm label instead, so one program reaches all of them.
+   The Darwin extensions give the `$DARWIN_EXTSN` pair, which takes sets of any width. The
+   conforming pair, `$1050` on `x86_64` and the plain names on aarch64, fails for more than
+   FD_SETSIZE descriptors. The plain names on `x86_64` are the ones of 10.4, which accept any
+   count. Each is named here with an asm label, so one program reaches all of them.
 
-   Each set is two `fd_set`s wide, so a spelling that takes sets of any width reads and writes inside
-   the program's buffers. Each spelling reports `<key>.rc` and `<key>.errno`, under `conforming`,
+   Each set is two `fd_set`s wide, so a spelling that takes sets of any width stays inside the
+   program's buffers. Each spelling reports `<key>.rc` and `<key>.errno`, under `conforming`,
    `extsn` and, on `x86_64`, `legacy`. */
 #include <errno.h>
 #include <signal.h>

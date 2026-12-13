@@ -1,10 +1,8 @@
 /*
- * A hook that builds its answer out of the two readings the library offers it.
+ * Answers a monotonic clock read with a nested wall clock read, and declines every other call.
  *
- * Asked for the monotonic clock, it reads the wall clock twice: once the ordinary way, which reaches
- * the timekeeper rather than this hook again, and once through the library's genuine-clock symbol.
- * It leaves both in the arena for whoever wants to read them afterwards, and answers with the faked
- * one. Every other call is declined.
+ * It writes two wall clock readings to the arena, one from `clock_gettime` and one from the
+ * library's genuine-clock symbol, and answers with the first.
  */
 #include <stdint.h>
 #include <string.h>

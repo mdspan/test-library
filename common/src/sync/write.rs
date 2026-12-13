@@ -14,10 +14,9 @@ use crate::time::Nanos;
 /// How far the genuine clock must advance between the counter going odd and the anchor being
 /// sampled.
 ///
-/// Two small slips let a reader compute from the old parameters for a moment after the counter
-/// goes odd: the store takes time to become visible on another core, and the hardware can run a
-/// reader's sample out of order. Both are a few hundred nanoseconds, and this is larger than
-/// either, so every value the old line ever produced sits at or below the anchor.
+/// Longer than the few hundred nanoseconds for which a reader can still compute from the old
+/// parameters (the odd counter not yet visible on its core, or its sample run out of order), so
+/// every value the old line produced sits at or below the anchor.
 pub const WRITE_SETTLE_NS: i64 = 50_000;
 
 /// The settle's own bound, so a stuck clock proceeds instead of hanging every reader.
@@ -25,13 +24,10 @@ const SETTLE_SPINS: u32 = 1 << 20;
 
 /// **W1**: takes the write lock, and repairs a seqlock a dead predecessor left open.
 ///
-/// Acquiring the lock does not say whether the previous owner died; the seqlock does. A counter
-/// left odd means the predecessor died inside a write section, and this repairs it before the
-/// caller writes anything of its own. An owner pid still recorded under an even counter means it
-/// died between the lock and W3, with nothing to repair.
-///
-/// The counter is even when this returns, so readers keep reading while the lock is held and only
-/// other writers wait.
+/// A counter left odd means the predecessor died inside a write section, which is repaired here.
+/// An owner pid still recorded under an even counter means it died between the lock and W3, with
+/// nothing to repair. The counter is even when this returns, so readers keep reading while the
+/// lock is held.
 ///
 /// # Errors
 /// [`io::Error`] when the lock file cannot be opened, is not ours, or cannot be locked.
@@ -49,10 +45,8 @@ fn repair(header: &Header) {
     if counter & 1 == 0 {
         return;
     }
-    // A section is open across everything below, and this thread is the only one that can close
-    // it, so it runs under the mask a write section runs under and for the same reason: a handler
-    // that read the clock here would spin on a counter only this thread moves, behind a lock only
-    // this thread releases.
+    // Signals are blocked while the section is open, as in a write section: a handler that read
+    // the clock here would spin on a counter only this thread moves.
     let _masked = SignalMask::block_all();
 
     let state = WriterState::from_word(seq.writer_state.load(Ordering::Acquire));
@@ -71,14 +65,12 @@ fn repair(header: &Header) {
 impl WriteLock {
     /// **W2** through **W11**: one write section, published whole or not at all.
     ///
-    /// `compute` is **W6**. It receives the anchor sampled at **W5** and the parameters that are
-    /// live at that instant, and returns the copy to publish. Returning an error aborts: nothing
-    /// has been written, the shadow-complete flag is still clear, and the section closes looking
-    /// to a reader exactly like a writer that died between W3 and W7.
+    /// `compute` is **W6**. It receives the anchor sampled at **W5** and the parameters live at
+    /// that instant, and returns the copy to publish. An error aborts: nothing has been written,
+    /// and the section closes with the shadow-complete flag still clear.
     ///
-    /// Every maskable signal is blocked across the section. A handler that ran inside it and read
-    /// the clock would spin on a counter only the interrupted section can move, hanging the thread
-    /// and every reader in the session with it.
+    /// Every maskable signal is blocked across the section: a handler that read the clock inside
+    /// it would spin on a counter only the interrupted section can move.
     ///
     /// # Errors
     /// Whatever `compute` refused with, or an [`io::Error`] in a child forked while the lock was
@@ -162,11 +154,8 @@ fn settle() {
 ///
 /// Sampled inside the section, so the old and new lines agree at the sampled instant and the time
 /// readers observe is continuous across the change. Two families sharing a timebase share its
-/// instant, so one publish re-anchors them against the same point.
-///
-/// The readings are genuine: they go through the platform seam rather than through anything this
-/// library fakes, so a controller running inside a target it has preloaded still samples the
-/// operating system's own clock.
+/// instant. The readings go through `platform::genuine_nanos`, so a controller running inside a
+/// target it has preloaded still samples the genuine clock.
 #[derive(Debug, Clone, Copy)]
 pub struct Anchor {
     timebases: [libc::clockid_t; Self::MOST],
@@ -218,8 +207,8 @@ impl Anchor {
 
 /// Every maskable signal blocked, restored when this is dropped.
 ///
-/// `SIGSTOP` and `SIGKILL` cannot be masked; a writer stopped inside the section is the
-/// stopped-writer case the design accepts, and a killed one is the death the repair handles.
+/// `SIGSTOP` and `SIGKILL` cannot be masked: readers wait out a writer stopped inside the section,
+/// and the repair handles a killed one.
 struct SignalMask {
     previous: libc::sigset_t,
 }

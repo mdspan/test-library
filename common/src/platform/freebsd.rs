@@ -11,10 +11,9 @@ pub const OS_TAG: u32 = 2;
 
 /// The clock ids of the families, by the names the family table gives them.
 ///
-/// Two of these ids are one clock under two names, because the headers spell the Linux names as
-/// aliases: `CLOCK_REALTIME_COARSE` is `CLOCK_REALTIME_FAST` and `CLOCK_MONOTONIC_COARSE` is
-/// `CLOCK_MONOTONIC_FAST`. `CLOCK_BOOTTIME` is an alias too, of a clock that changed at 15.0, so
-/// it is the one name whose id [`named`](clock::named) answers from the running kernel.
+/// `CLOCK_REALTIME_COARSE` and `CLOCK_MONOTONIC_COARSE` are header aliases of the `_FAST` clocks.
+/// `CLOCK_BOOTTIME` is an alias of a clock that changed at 15.0, so [`named`](clock::named)
+/// selects its id by the running kernel.
 pub mod clock {
     use libc::clockid_t;
 
@@ -55,9 +54,8 @@ pub mod clock {
     /// Process CPU time in user and kernel mode together.
     pub const PROF: clockid_t = libc::CLOCK_PROF;
 
-    /// Every clock a family holds through 14.x, by the name a user writes for a timebase.
-    ///
-    /// `CLOCK_BOOTTIME` is `CLOCK_UPTIME` here, and there is no TAI clock to name.
+    /// Every clock a family holds through 14.x, by the name a user writes for a timebase:
+    /// `CLOCK_BOOTTIME` is `CLOCK_UPTIME`, and there is no TAI clock.
     const THROUGH_14: &[(&str, clockid_t)] = &[
         ("CLOCK_REALTIME", REALTIME),
         ("CLOCK_REALTIME_PRECISE", REALTIME_PRECISE),
@@ -113,12 +111,10 @@ pub mod clock {
 
     /// The family a clock id belongs to, or `None` when the id is left on genuine time.
     ///
-    /// The names crossed over at 15.0: through 14.x nothing counts suspended time and
-    /// `CLOCK_MONOTONIC` is the Monotonic family's; from 15.0 it counts suspended time and belongs
-    /// to Boottime, with `CLOCK_UPTIME` taking its place. Ids from `clock_getcpuclockid` and
-    /// `pthread_getcpuclockid` fall through, this process's own included: a reading through one
-    /// is a measurement of one particular process or thread, and the honest answer is the
-    /// genuine one.
+    /// Through 14.x `CLOCK_MONOTONIC` belongs to Monotonic. From 15.0 it counts suspended time and
+    /// belongs to Boottime, and `CLOCK_UPTIME` belongs to Monotonic. Ids from
+    /// `clock_getcpuclockid` and `pthread_getcpuclockid` are left on genuine time: the CPU-time
+    /// clocks of one process or thread.
     #[must_use]
     pub fn family_of(clock: clockid_t) -> Option<Family> {
         let counting = counts_suspended();
@@ -147,11 +143,10 @@ pub mod clock {
     }
 }
 
-/// The first clock in the family's column of the family table.
+/// The first clock in the family's column of the family table: the source of the family's zero
+/// and, with no override, its timebase. Cpu has none.
 ///
-/// A family's zero always comes from it, and with no override it is the timebase too. Cpu has
-/// none, because each of its clocks tracks passage through its own reading. Which column applies
-/// is the running kernel's to say; see [`counts_suspended`].
+/// [`counts_suspended`] selects the column.
 #[must_use]
 pub fn default_timebase(family: Family) -> Option<libc::clockid_t> {
     let counting = counts_suspended();
@@ -183,10 +178,8 @@ pub fn counts_suspended() -> bool {
     osreldate() >= CROSSOVER
 }
 
-/// `kern.osreldate`, read once per process.
-///
-/// Relaxed throughout: two threads racing here both ask the kernel and store the same answer, and
-/// nothing else is published alongside it.
+/// `kern.osreldate`, read once per process. `Relaxed` suffices: racing threads store the same
+/// value, and nothing else is published alongside it.
 fn osreldate() -> i32 {
     let known = OSRELDATE.load(Ordering::Relaxed);
     if known != 0 {
@@ -222,10 +215,8 @@ pub fn hold_signals<R>(cold: impl FnOnce() -> R) -> R {
     cold()
 }
 
-/// The id the kernel gives this thread.
-///
-/// What names a thread where thread-local storage cannot: a runtime that makes its own threads
-/// without libc leaves the thread pointer holding something of its own.
+/// A number naming the calling thread among the live threads of this process: its kernel thread
+/// id, read without thread-local storage, or zero when the thread cannot be named.
 #[must_use]
 pub fn thread_id() -> u64 {
     let mut id: libc::c_long = 0;
@@ -285,15 +276,13 @@ mod sys {
     pub(super) const FSTAT: i64 = 551;
 }
 
-/// A pointer as a system call argument. `*mut` coerces, so one spelling serves both directions.
+/// A pointer as a system call argument.
 fn as_arg<T>(ptr: *const T) -> libc::c_long {
     libc::c_long::try_from(ptr.addr().cast_signed()).unwrap_or(0)
 }
 
-/// What the kernel answered: the value, and whether the call was refused.
-///
-/// FreeBSD reports a refusal in the carry flag and puts the error number where the value would go,
-/// rather than returning the negative of it the way Linux does, so the two come back together.
+/// What the kernel answered: the value, and whether the call was refused. FreeBSD reports an
+/// error in the carry flag, with the error number in place of the value.
 struct Answer {
     value: libc::c_long,
     refused: bool,
@@ -312,16 +301,14 @@ impl Answer {
     }
 }
 
-/// Makes a system call, returning exactly what the kernel returned.
+/// Makes a system call and returns the kernel's raw result.
 ///
-/// The instruction rather than libc's, because the interposer exports these names too: a call
-/// through libc from inside the interposer would come back to its own definition. It takes no lock,
-/// allocates nothing, and touches no shared state, so it is async-signal-safe wherever the program
-/// is.
+/// Uses the instruction directly, because the interposer exports libc's names for these calls.
+/// Async-signal-safe: no lock, no allocation, no shared state.
 ///
 /// # Safety
-/// The number and the arguments must be a call the kernel will accept, with every pointer among
-/// them valid for what that call does with it.
+/// The number and arguments must form a call the kernel accepts, with every pointer valid for
+/// the call's use of it.
 #[inline]
 unsafe fn raw_syscall(number: libc::c_long, args: [libc::c_long; SYSCALL_ARGS]) -> Answer {
     let [a0, a1, a2, a3, a4, a5] = args;
@@ -378,11 +365,11 @@ unsafe fn raw_syscall(number: libc::c_long, args: [libc::c_long; SYSCALL_ARGS]) 
     }
 }
 
-/// Makes a system call the way libc's own stubs do: the kernel's answer, or -1 with `errno` set to
-/// what it refused with.
+/// Makes a system call with the convention of libc's stubs: the kernel's result, or -1 with
+/// `errno` set.
 ///
 /// # Safety
-/// As [`raw_syscall`]: the number and the arguments must be a call the kernel will accept.
+/// As [`raw_syscall`]: the number and arguments must form a call the kernel accepts.
 #[must_use]
 #[inline]
 unsafe fn genuine_syscall(
@@ -401,24 +388,18 @@ unsafe fn genuine_syscall(
 /// libc's `clock_gettime`, the definition past ours, or null until [`prime_genuine`] has found it.
 static LIBC_CLOCK: AtomicPtr<libc::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-/// What libc's `clock_gettime` is called through.
 type LibcClockGettime = unsafe extern "C" fn(libc::clockid_t, *mut libc::timespec) -> libc::c_int;
 
-/// Finds libc's `clock_gettime`, and ties it to the kernel's own timekeep page before the auxiliary
-/// vector entry naming that page is withheld.
-///
-/// libc computes the time from the page the auxiliary vector names, taking its copy of that entry
-/// the first time anybody asks and keeping the page it found for good. The read below is that
-/// first time wherever nothing earlier was, so a session that withholds the entry afterwards leaves
-/// libc on the kernel's page. Until this has run, and in a process that never runs it, the clock
-/// is read through the system call.
-///
-/// Nothing to do: a program that is not the library never primes, so its genuine clock is the
-/// system call, which no library loaded beside it can answer.
+/// Nothing to do: a program that is not the library never primes, so it reads the genuine clock
+/// through the system call.
 pub const fn read_past_library() {}
 
-/// A lookup takes the loader's lock, which is why this belongs to the constructor rather than to
-/// the first read.
+/// Finds libc's `clock_gettime` and has libc read its clock once, which ties libc to the kernel's
+/// timekeep page before a session withholds the auxiliary vector entry naming that page.
+///
+/// libc copies that entry at its first read and keeps the page it found for good. Before this
+/// runs, the genuine clock is read through the system call. Runs in the constructor, because a
+/// lookup takes the loader's lock.
 pub fn prime_genuine() {
     // Safety: the name is NUL-terminated.
     let Some(found) = (unsafe { super::genuine_symbol(b"clock_gettime\0") }) else {
@@ -438,13 +419,12 @@ pub fn prime_genuine() {
 
 /// Reads a genuine clock, libc's convention.
 ///
-/// Through libc once [`prime_genuine`] has found it, which reads the kernel's timekeep page without
-/// entering the kernel and makes the system call itself where the page cannot answer. Through the
-/// system call before then, and for a null `ts`, which the system call refuses with `EFAULT` where
-/// libc would write through it.
+/// Reads through libc once [`prime_genuine`] has found it: libc reads the kernel's timekeep page
+/// without entering the kernel where the page can serve the clock. Before then, and for a null
+/// `ts`, makes the system call, which fails a null `ts` with `EFAULT`.
 ///
-/// Relaxed, for the reason a genuine function's slot is: the answer names a function in a library
-/// mapped before this process ran a line, and reaching its code is an address dependency.
+/// `Relaxed` suffices: the slot names a function in a library mapped before this process ran,
+/// and reaching its code is an address dependency.
 ///
 /// # Safety
 /// `ts` must be null or valid for writes of a `timespec`.
@@ -471,10 +451,8 @@ pub unsafe fn genuine_clock_gettime(
     libc::c_int::try_from(result).unwrap_or(-1)
 }
 
-/// How many clock ticks a second holds in the units `times(2)` counts in.
-///
-/// FreeBSD fixes `CLK_TCK` at 128, and `sysconf(_SC_CLK_TCK)` answers that same constant, so the
-/// scaling done here and the scaling done above the seam agree.
+/// Clock ticks per second in the units `times(2)` counts in. FreeBSD fixes `CLK_TCK` at 128, and
+/// `sysconf(_SC_CLK_TCK)` returns the same constant.
 const TICKS_PER_SECOND: i64 = 128;
 
 /// The genuine resource usage of `who`, or `None` with `errno` set when the kernel refuses it.
@@ -533,8 +511,7 @@ pub unsafe fn genuine_getrusage(who: libc::c_int, usage: *mut libc::rusage) -> l
 
 /// Sets the genuine wall clock, libc's convention, for a process this library is not faking.
 ///
-/// A null `tv` leaves the clock where it is and a null `tz` leaves the obsolete timezone alone,
-/// which is what the kernel makes of each, so both pass through as the program wrote them.
+/// A null `tv` or `tz` passes through: the kernel leaves the clock or the timezone unchanged.
 ///
 /// # Safety
 /// `tv` must be null or valid for reads of a `timeval`, and `tz` null or valid for reads of a
@@ -589,9 +566,8 @@ pub unsafe fn genuine_adjtime(
 /// The microseconds the platform's own `adjtime` moves the clock by for `delta`, or `None` when the
 /// delta lies past the range an instant holds.
 ///
-/// `adjtime` is a system call of its own here, taking the `timeval` as it comes, so that range is
-/// the only bound rather than anything libc imposes. Whole seconds carry out of the microseconds
-/// before the seconds are measured.
+/// `adjtime` is a system call here and takes the `timeval` unchanged, so that range is the only
+/// bound. Whole seconds carry out of the microseconds before the seconds are checked.
 #[must_use]
 pub const fn adjtime_micros(delta: &libc::timeval) -> Option<i64> {
     const MICROS_PER_SECOND: i64 = 1_000_000;
@@ -619,11 +595,8 @@ pub const fn settimeofday_takes_one() -> bool {
     false
 }
 
-/// The order the kernel checks a set of the clock in.
-///
-/// It copies the value in, then asks for privilege, and only then looks at the clock id and at the
-/// value. A process without privilege hears `EPERM` for any set it can name, a clock that cannot be
-/// set included.
+/// The order the kernel checks a set of the clock in. A process without privilege gets `EPERM`
+/// for any set with a readable value, a clock that cannot be set included.
 pub const SET_ORDER: [super::SetCheck; 4] = [
     super::SetCheck::Pointer,
     super::SetCheck::Privilege,
@@ -639,13 +612,12 @@ pub const ADJTIME_NULL_ASKS: bool = true;
 /// than at the million an XSI system names, and which libc's own `clock` counts in.
 pub const CLOCKS_PER_SEC: i64 = 128;
 
-/// Whether the kernel would let this process set the clock, which only the kernel can answer.
+/// Whether the kernel would let this process set the clock.
 ///
-/// `clock_settime` asks for `PRIV_CLOCK_SETTIME` before it looks at the clock or the value, so a
-/// set of a clock that cannot be set, to a value no clock can hold, is `EPERM` without the
-/// privilege and `EINVAL` with it, and changes nothing either way. That is the answer a jail
-/// gives its root, which has the privilege only under `allow.settime`, and a MAC policy gives a
-/// user it grants the privilege to. Nothing is written to `errno`.
+/// Probes with a `clock_settime` of a clock that cannot be set, to a value no clock can hold. The
+/// kernel checks `PRIV_CLOCK_SETTIME` before the clock and the value, so the call fails with
+/// `EPERM` without the privilege and `EINVAL` with it, and sets nothing. The result follows a
+/// jail's `allow.settime` and any MAC policy. Nothing is written to `errno`.
 #[must_use]
 pub fn may_set_the_clock() -> bool {
     let nowhere = libc::timespec {
@@ -672,9 +644,8 @@ pub fn may_set_the_clock() -> bool {
 /// Takes the write lock on `fd`: an exclusive `flock` over the whole file, blocking until the
 /// current holder releases it. libc's convention, so a caller retries `EINTR` itself.
 ///
-/// `flock` rather than the `fcntl` locks Linux and macOS use, because FreeBSD has no
-/// description-owned `fcntl` lock and these are description-owned. The kernel keeps both kinds in
-/// one table per file, so [`probe_write_lock`] sees this holder.
+/// FreeBSD has no description-owned `fcntl` lock, and `flock` locks are description-owned. The
+/// kernel keeps both kinds in one table per file, so [`probe_write_lock`] sees this holder.
 ///
 /// # Safety
 /// `fd` must be an open descriptor on the lock file, opened for writing.
@@ -697,11 +668,9 @@ pub unsafe fn drop_write_lock(fd: libc::c_int) -> libc::c_int {
 
 /// Asks the kernel whether the write lock on `fd` is held, taking nothing.
 ///
-/// Fills `request`, which the caller has zeroed and filled with the question, and answers zero, or
-/// the negative of what refused it, with `errno` left alone, for the reason [`open_quietly`] gives.
-///
-/// The answer covers the `flock` holder as well as any `fcntl` one, because the kernel keeps the
-/// two in one table per file.
+/// Fills `request`, which the caller has zeroed and filled with the question. Returns zero, or a
+/// negated errno, with `errno` left alone. The result covers the `flock` holder as well as any
+/// `fcntl` one, because the kernel keeps the two in one table per file.
 ///
 /// # Safety
 /// `fd` must be an open descriptor on the lock file and `request` a live `flock`.
@@ -724,11 +693,10 @@ pub unsafe fn probe_write_lock(fd: libc::c_int, request: *mut libc::flock) -> li
     answered.value_or_negative()
 }
 
-/// Opens `path` for a reader: the descriptor, or the negative of what refused it, with `errno` left
-/// alone.
+/// Opens `path` for a reader: the descriptor, or a negated errno, with `errno` left alone.
 ///
-/// The system call itself: a clock read is no cancellation point and writes no `errno`, and one
-/// that falls back to this stays so.
+/// Uses the raw system call, so a clock read that falls back to this is still no cancellation
+/// point and writes no `errno`.
 ///
 /// # Safety
 /// `path` must be NUL-terminated.
@@ -752,8 +720,7 @@ pub fn close_quietly(fd: libc::c_int) {
 
 /// What the kernel says of the file `fd` is open on, in the shape `fstat(2)` fills.
 ///
-/// Asked of the kernel by number, so the answer is the file's own and passes through no session
-/// and no hook: by name, `fstat` inside the interposer is the interposer's own export.
+/// Through the raw system call, because the interposer exports `fstat`.
 ///
 /// # Errors
 /// What the kernel refused the call with.
@@ -789,17 +756,15 @@ const SIZE_BIT: u32 = 1 << (libc::SIGXFSZ - 1);
 
 /// Writes `bytes` to `fd` in one call, retried only when a signal cut it off before anything left.
 ///
-/// With `errno` left alone and at no cancellation point, for the reason [`open_quietly`] gives: a
-/// log line can be written in the middle of a read.
+/// Leaves `errno` alone and is no cancellation point, because a log line can be written in the
+/// middle of a read.
 ///
-/// With `SIGPIPE` and `SIGXFSZ` held back across the call as well. A write to a pipe whose reader
-/// has gone raises the first in the writing thread, and one to a file already at the process's
-/// file-size limit raises the second for the process, and the default action of either ends the
-/// process, which would be the program dying of a line the library wrote. The signal this write
-/// raised is taken back before the thread's mask is put back, so the program sees none of it. One
-/// that was pending before the write is the program's own, and stays. The process takes `SIGXFSZ`
-/// on whichever thread lets it through, so holding it back here keeps it from a process that has
-/// one thread, as a process has while the constructor writes its lines.
+/// Holds `SIGPIPE` and `SIGXFSZ` back across the call, because the default action of either ends
+/// the process, and takes back the signal this write raised before restoring the mask. A signal
+/// that was pending before the write stays pending. The kernel raises `SIGPIPE` in the writing
+/// thread but `SIGXFSZ` for the process, which takes it on whichever thread lets it through, so
+/// holding `SIGXFSZ` back protects only a process with one thread, which is the case while the
+/// constructor writes its lines.
 pub fn write_quietly(fd: libc::c_int, bytes: &[u8]) {
     let raisable: SignalSet = [PIPE_BIT | SIZE_BIT, 0, 0, 0];
     let mut before: SignalSet = [0; 4];
@@ -879,10 +844,8 @@ fn pending_signals() -> u32 {
     if asked.refused { 0 } else { low }
 }
 
-/// Takes the pending signal of `set` off this thread or its process, waiting for none.
-///
-/// The kernel sends the call back with `EINTR`, and the signal still pending, when another signal
-/// is there to deliver first, so the call is made again until it has answered for this one.
+/// Takes the pending signal of `set` off this thread or its process, waiting for none. Retried on
+/// `EINTR`, which the kernel returns when another signal is there to deliver first.
 fn take_back(set: &SignalSet) {
     let at_once = libc::timespec {
         tv_sec: 0,

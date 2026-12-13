@@ -1,12 +1,12 @@
-/* Objects whose clock is learned when they are made, made in the numbers and the ways that test
-   whether it still is when they are armed or waited on: POSIX timers created and deleted over and
-   over, more live timers and condition variables than the library keeps a clock for, and timerfds
-   reached through numbers `timerfd_create` never handed out.
+/* Objects whose clock the library records when they are made, in numbers and arrangements that
+   test whether the record still holds when they are armed or waited on: POSIX timers created and
+   deleted repeatedly, more live timers and condition variables than the library keeps a clock for,
+   and timerfds reached through numbers `timerfd_create` never returned.
 
-   Every arm and every wait is for argv[3] milliseconds of faketime, as an absolute deadline on the
+   Every arm and wait is for argv[3] milliseconds of faketime, as an absolute deadline on the
    object's own clock unless its key says otherwise. Each reports `<key>.fired`, 1 when it fired or
-   timed out and 0 when it had not after a guard many times as long, `<key>.genuine`, the genuine
-   nanoseconds that took, and for a condition variable `<key>.rc`, what the wait answered.
+   timed out and 0 when it had not after GUARD times as long, `<key>.genuine`, the genuine
+   nanoseconds that took, and for a condition variable `<key>.rc`, the wait's return value.
 
    argv[1] names the case and argv[2] how many objects it makes before the one it arms:
 
@@ -18,16 +18,14 @@
      moved onto a number a monotonic one had. The count is unused.
    - `cond_crowd`: keeps that many monotonic condition variables alive, then waits on a new one and
      on one built by the static initialiser, which reads the wall clock.
-   - `cond_reinit`: builds that many monotonic condition variables, initialises all but the last
-     `REST` again with the wall clock, the last `REST` again with the monotonic clock and then the
-     wall clock, each without destroying it first, as a program does that reuses the memory of a
-     variable it never destroyed, and waits on each of the last for an eighth of argv[3] on the
-     wall clock. In place of the keys above it reports `cond_reinit.waits`, how many it meant to
-     wait on, and `cond_reinit.on_time`, how many timed out no sooner than half that before the
-     first that did not.
+   - `cond_reinit`: builds that many monotonic condition variables, then initialises each again
+     without destroying it: all but the last `REST` with the wall clock, and the last `REST` with
+     the monotonic clock and then the wall clock. It waits on each of the last `REST` for an eighth
+     of argv[3] on the wall clock. In place of the keys above it reports `cond_reinit.waits`, how
+     many it meant to wait on, and `cond_reinit.on_time`, how many in a row timed out after at
+     least half that wait.
 
-   Linked against the library rather than preloading it, so the genuine clock comes from the
-   library's own symbol. */
+   Linked against the library, so the genuine clock comes from the library's own symbol. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -97,8 +95,7 @@ static void done(const char *key, int fired) {
 /* The longest a case waits for something that should have come long before. */
 static struct timespec guard(void) { return spec_of(GUARD * base_ns); }
 
-/* The POSIX timers every timer case arms, each delivering this signal, which stays blocked so it
-   is waited for rather than handled. */
+/* The signal every armed POSIX timer delivers, kept blocked and waited for with `sigtimedwait`. */
 #define FIRED SIGUSR1
 
 static void block_fired(void) {

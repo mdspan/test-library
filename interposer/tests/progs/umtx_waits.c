@@ -1,12 +1,11 @@
-/* The wait FreeBSD's own locks are built on, asked for by name, as a program that builds locks of
-   its own asks for it: Rust's standard library waits here with a deadline on the monotonic clock.
+/* `_umtx_op`, the wait FreeBSD's own locks are built on, called by name. Rust's standard library
+   waits here with a deadline on the monotonic clock.
 
-   Linked against the library, whose own symbol gives the genuine clock each wait is measured
-   against.
+   Linked against the library, so the genuine clock comes from the library's own symbol.
 
-   argv[1] is the fake duration, in milliseconds, each wait is asked for, on a word nothing changes
-   and nothing wakes. Each reports `<key>.fake`, the nanoseconds of faketime it asked for,
-   `<key>.genuine`, the nanoseconds of genuine time it blocked, and `<key>.rc`, what it answered. */
+   argv[1] is the fake duration in milliseconds of each wait, on a word nothing changes and nothing
+   wakes. Each reports `<key>.fake`, the nanoseconds of faketime requested, `<key>.genuine`, the
+   nanoseconds of genuine time blocked, and `<key>.rc`, the return value. */
 #include <sys/types.h>
 #include <sys/umtx.h>
 #include <stdint.h>

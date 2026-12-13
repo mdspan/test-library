@@ -1,6 +1,5 @@
-/* Sets CPU clocks clock_getcpuclockid hands out, which no family holds, to a nanosecond count a
-   second long, so a case can hold the answer against the one libc gives without the library: glibc
-   refuses the value before the kernel refuses the clock. */
+/* Sets the CPU clocks clock_getcpuclockid returns, which no family holds, to a nanosecond count of
+   one second. Without the library, glibc rejects the value before the kernel rejects the clock. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>

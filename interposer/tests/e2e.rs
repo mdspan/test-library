@@ -164,8 +164,7 @@ fn main_starts_with_errno_at_zero_whatever_the_constructor_ran_into() {
         "with a session directory that exists"
     );
 
-    // No session directory named, and a temporary directory that is not there, so no session can
-    // be made and the constructor gives up on one.
+    // No session directory named and a missing temporary directory, so no session can be made.
     let none = Run::prog("errno_at_start")
         .env("TMPDIR", dir.path().join("missing").to_string_lossy())
         .run();
@@ -315,9 +314,8 @@ fn an_unusable_inherited_path_leaves_the_program_on_genuine_time() {
     );
 }
 
-/// bash defines a `setenv` of its own, and the call the library makes to name the session for the
-/// shell's children reaches it unless the library calls libc's. The settings the shell was started
-/// with then stay in its own environment, and so in its children's.
+/// bash defines a `setenv` of its own. The library's call that names the session for the shell's
+/// children must reach libc's, so the settings the shell was started with stay in its environment.
 #[cfg(target_os = "linux")]
 #[test]
 fn bash_keeps_the_settings_it_was_started_with() {
@@ -336,8 +334,8 @@ fn bash_keeps_the_settings_it_was_started_with() {
     assert_eq!(report.get("child.has_time"), "1");
 }
 
-/// A umask that takes the owner's own write bit passes through every mode a creator names, so the
-/// session file and its lock file would come out read-only and nothing could attach to them.
+/// A umask that clears the owner's write bit applies to the mode of the session file and of its
+/// lock file, and children must still attach to both.
 #[test]
 fn a_umask_without_the_owners_write_bit_still_makes_a_session_children_join() {
     use std::os::unix::process::CommandExt as _;
@@ -363,8 +361,7 @@ fn a_umask_without_the_owners_write_bit_still_makes_a_session_children_join() {
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
 
-    // The creator made the session, and the program it became opened it again by its path, as
-    // every child does, so both read the session's year.
+    // The creator and the program it became, which attaches by path, both read the session's year.
     let stdout = String::from_utf8_lossy(&output.stdout);
     let fact = |key: &str| {
         stdout
@@ -388,7 +385,7 @@ fn a_umask_without_the_owners_write_bit_still_makes_a_session_children_join() {
 /// and a mount namespace of its own, or `None` where this machine will not make one for this user.
 ///
 /// After the target it reports `status`, what the target ended with, and `left`, how many entries
-/// the session directory holds, since nothing outside the namespace can look inside the mount.
+/// the session directory holds.
 #[cfg(target_os = "linux")]
 fn on_a_filesystem_of(size: &str, dir: &Path) -> Option<Vec<String>> {
     let mount = format!("mount -t tmpfs -o size={size} tmpfs \"$0\"");
@@ -487,16 +484,9 @@ fn the_session_directory_follows_xdg_runtime_dir_when_no_dir_is_named() {
     );
 }
 
-/// Every name the clock group, the sleeps, the timeouts, the timers, the file timestamps and the
-/// setters take over, the two names glibc's headers give a fortified `poll`
-/// and `ppoll` and the eight it routed `stat` through until 2.33 among them, the three calls that
-/// learn which clock an object of the program's was built with, and the one symbol of our own that
-/// a hook or a controller calls. Nothing else: a name here that the interposition table does not
-/// list would be a name we answer for by accident.
-///
-/// macOS defines none of these: dyld would bind a second definition of a libc name to libc all the
-/// same, so a replacement there carries a private name and reaches the program through a table.
-/// The cases for that table are `tests/interpose.rs`.
+/// Every name the library exports: the interposed calls, with glibc's fortified `poll` and `ppoll`
+/// and the eight names it routed `stat` through until 2.33 among them, and the one symbol of our
+/// own that a hook or a controller calls.
 #[cfg(target_os = "linux")]
 const INTERPOSED: &[&str] = &[
     "__fxstat",
@@ -583,11 +573,9 @@ const INTERPOSED: &[&str] = &[
     "utimes",
 ];
 
-/// The same for FreeBSD. Five names Linux has are absent because this platform has no such call,
-/// and five more because its libc reaches them through a call we already take over: `utime`,
-/// `recvmmsg`, `thrd_sleep`, `cnd_timedwait` and `mtx_timedlock` are thin wrappers over `utimes`,
-/// `ppoll`, `nanosleep`, `pthread_cond_timedwait` and `pthread_mutex_timedlock`, so defining them
-/// too would convert the call twice. `kevent` and `_umtx_op` are here and on no other list.
+/// `utime`, `recvmmsg`, `thrd_sleep`, `cnd_timedwait` and `mtx_timedlock` are absent: in this libc
+/// they are thin wrappers over `utimes`, `ppoll`, `nanosleep`, `pthread_cond_timedwait` and
+/// `pthread_mutex_timedlock`.
 #[cfg(target_os = "freebsd")]
 const INTERPOSED: &[&str] = &[
     "_umtx_op",
@@ -670,8 +658,7 @@ fn the_library_exports_the_interposed_names_and_nothing_else() {
 
     assert_eq!(exported, interposed_names());
 
-    // And the pass-through list is not there at all: the way these stay genuine is that we never
-    // define the name, so the program's call reaches libc as it would without us.
+    // The pass-through names are not defined, so the program's call reaches libc.
     for absent in ["clock_getres", "adjtimex", "ntp_adjtime", "stime"] {
         assert!(
             !exported.iter().any(|name| name == absent),
@@ -680,9 +667,8 @@ fn the_library_exports_the_interposed_names_and_nothing_else() {
     }
 }
 
-/// A caller of the `stat` and the `kevent` FreeBSD keeps for programs built before 12, whose
-/// structs are narrower than the ones the library's definitions fill in. Each reaches libc's own
-/// function of that shape, and nothing is written past the narrower struct.
+/// The `stat` and `kevent` FreeBSD keeps for programs built before 12 take narrower structs. Each
+/// reaches libc's own function of that shape, and nothing is written past the narrower struct.
 #[cfg(target_os = "freebsd")]
 #[test]
 fn a_caller_of_the_older_stat_and_kevent_is_left_to_libc() {
@@ -729,8 +715,7 @@ fn the_genuine_clock_stays_reachable_through_our_own_symbol() {
 }
 
 /// A read that finds a writer dead inside its section asks the kernel about the write lock and
-/// writes a line to the log, and stays what the program called: a clock read is no cancellation
-/// point.
+/// writes a line to the log, and is still no cancellation point.
 #[test]
 fn a_read_past_a_writer_that_died_cancels_no_thread() {
     let dir = tempfile::tempdir().unwrap();
@@ -800,8 +785,7 @@ fn assert_rate(report: &harness::Report, clock: &str, rate: i64) {
 
 #[test]
 fn each_family_carries_its_own_line() {
-    // The wall clock frozen while the monotonic clocks run at ten times speed, which is the
-    // combination a single line could not express.
+    // A frozen wall clock beside running monotonic clocks, which a single line cannot express.
     let report = families(&[
         ("LIBTIMEWARP_REALTIME_RATE", "0"),
         ("LIBTIMEWARP_MONOTONIC_RATE", "10"),
@@ -825,11 +809,8 @@ fn a_bare_rate_covers_elapsed_time_and_leaves_consumption_alone() {
     assert_rate(&report, "process_cpu", 1);
 }
 
-/// The clocks the target read, grouped by the family the library's own table puts each in.
-///
-/// The target reports the id behind every name it read, so the grouping is this platform's, and on
-/// FreeBSD the running kernel's. TAI is left out: it reads the Realtime line plus an offset, which
-/// a case of its own covers.
+/// The clocks the target read, grouped by the family the library's own table puts each in. TAI
+/// is left out: it reads the Realtime line plus an offset.
 fn by_family(report: &harness::Report) -> Vec<(Family, Vec<String>)> {
     Family::ALL
         .into_iter()
@@ -872,8 +853,6 @@ fn every_clock_of_a_family_reads_the_family_value() {
 fn the_cpu_family_scales_each_clock_on_its_own() {
     let report = families(&[("LIBTIMEWARP_CPU_RATE", "8")]);
 
-    // Every clock of the family this platform has, which on FreeBSD includes the two slices of
-    // process CPU time that exist nowhere else.
     let (_, group) = by_family(&report)
         .into_iter()
         .find(|(family, _)| *family == Family::Cpu)
@@ -886,8 +865,7 @@ fn the_cpu_family_scales_each_clock_on_its_own() {
         assert!(before > 10_000_000, "{clock} consumed only {before} ns");
         // Eight times a genuine reading taken between the two around it. The span can be wide:
         // FreeBSD splits `CLOCK_VIRTUAL` and `CLOCK_PROF` out of the precise total by statclock
-        // ticks and keeps each slice from falling, so one tick between two readings can step them
-        // by a share of everything consumed so far.
+        // ticks, so one tick can step them by a share of everything consumed so far.
         assert!(
             (8 * before..=8 * after).contains(&faked),
             "{clock} read {faked}, outside eight times {before}..={after}"
@@ -899,8 +877,7 @@ fn the_cpu_family_scales_each_clock_on_its_own() {
 fn the_tai_clock_keeps_its_offset_from_the_wall_clock() {
     let report = families(&[("LIBTIMEWARP_TIME", "1990-01-01T00:00:00Z")]);
     if !clock::is_tai(report.nanos("id.tai").try_into().unwrap()) {
-        // FreeBSD grew a TAI clock at 15.0, so a kernel below that has none to read, and macOS
-        // keeps none at all.
+        // FreeBSD has a TAI clock from 15.0, and macOS has none.
         eprintln!("this platform has no TAI clock, so that case went unexercised");
         return;
     }
@@ -979,8 +956,7 @@ fn a_monotonic_family_can_be_moved_as_long_as_it_stays_above_zero() {
     );
 }
 
-/// The ids `clock_getcpuclockid` hands out, which macOS has none of: a CPU clock is asked for
-/// through Mach there rather than named by an id a program can hand to `clock_gettime`.
+/// The ids `clock_getcpuclockid` hands out, which macOS has none of.
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn the_clocks_the_family_table_leaves_alone_read_genuine() {
@@ -994,7 +970,6 @@ fn the_clocks_the_family_table_leaves_alone_read_genuine() {
     );
 }
 
-/// Every bad value this ticket can produce leaves the program on genuine time.
 #[test]
 fn a_setting_the_library_cannot_honour_leaves_every_family_genuine() {
     for env in [

@@ -1,9 +1,9 @@
 //! The Mach clocks: every counter, the two clock ports, the nanosecond read and the sleep measured
 //! in ticks, each against the `clock_gettime` id that reads the same thing.
 //!
-//! macOS's alone. The target reads the pair inside one process, so a case here compares our round
-//! trip through `mach_timebase_info` against the conversion the program itself makes, at whichever
-//! ratio the machine running the suite has: 1:1 on Intel, 125:3 on Apple silicon.
+//! The target reads each pair inside one process, so a case compares the library's round trip
+//! through `mach_timebase_info` against the program's own conversion, at the machine's ratio: 1:1
+//! on Intel, 125:3 on Apple silicon.
 #![cfg(target_os = "macos")]
 #![expect(
     clippy::unwrap_used,
@@ -35,9 +35,8 @@ const PAIRS: &[(&str, &str)] = &[
 
 /// How far apart two readings of one counter may be and still be the same reading.
 ///
-/// The two calls of a pair are adjacent, so what separates them is a `printf` and the rate the
-/// family runs at. A tenth of a second covers both, and is far below the shifts and the advances
-/// the cases below are about.
+/// The two calls of a pair are separated by a `printf`, scaled by the family's rate. A tenth of a
+/// second covers that and is far below the shifts and advances the cases measure.
 const SLACK: i64 = 100_000_000;
 
 /// One run of `mach_clocks`, preloaded, which is how a program meets the library here.
@@ -122,10 +121,9 @@ fn a_shift_moves_every_mach_clock_with_the_id_beside_it() {
 
     assert_pairs_agree(&report, "a", SLACK);
     assert_pairs_agree(&report, "b", SLACK);
-    // And each family moved by the shift it was given, which is what leaves the pairs somewhere
-    // the genuine counter is not. A family's shift is measured from the clock its zero comes from:
-    // for Boottime that is `CLOCK_MONOTONIC`, which libSystem builds from the wall clock rather
-    // than from the counter `CLOCK_MONOTONIC_RAW` reads.
+    // Each family moved by its own shift, measured from the clock its zero comes from. For Boottime
+    // that is `CLOCK_MONOTONIC`, which libSystem builds from the wall clock, not from the counter
+    // `CLOCK_MONOTONIC_RAW` reads.
     for (key, zero, shift) in [
         ("a.realtime", "a.realtime.genuine", -2 * HOUR),
         ("a.uptime_raw", "a.uptime_raw.genuine", HOUR),
@@ -144,8 +142,7 @@ fn a_rate_carries_every_mach_clock_with_the_id_beside_it() {
     let dir = tempfile::tempdir().unwrap();
     let report = mach_clocks(dir.path(), &[("LIBTIMEWARP_RATE", "10")], None);
 
-    // A pair is read one call apart, which is ten times as far apart on a clock ten times as fast:
-    // the slack is the genuine one every other case allows, at the rate this one reads at.
+    // A pair is read one call apart, which is ten times as far on a clock ten times as fast.
     assert_pairs_agree(&report, "a", SLACK * 10);
     assert_pairs_agree(&report, "b", SLACK * 10);
     // Ten times the genuine counter, read through the ticks and through the id alike.
@@ -180,8 +177,7 @@ fn a_frozen_family_freezes_the_mach_clocks_in_it() {
 #[test]
 fn the_counter_that_stops_across_sleep_follows_monotonic_and_the_other_follows_boottime() {
     let dir = tempfile::tempdir().unwrap();
-    // The two elapsed families at rates of their own, which is the one arrangement that tells
-    // which family a counter is in rather than which counter it reads.
+    // Distinct rates for the two elapsed families show which family each counter is in.
     let report = mach_clocks(
         dir.path(),
         &[
@@ -329,9 +325,8 @@ fn every_mach_clock_reaches_the_hook_with_its_own_func() {
         );
     }
 
-    // Nothing else reached the hook. The one other function this target calls is `clock_gettime`
-    // itself, and `host_get_clock_service` reached the hook as nothing at all: what it hands out is
-    // a name, and the read on that name is the call above that converts.
+    // Nothing else reached the hook: the target's one other function is `clock_gettime`, and
+    // `host_get_clock_service` hands out a name whose read, `clock_get_time`, is what converts.
     let named: &[i64] = &[1, 9, 10, 11, 12, 13, 14, 105];
     for call in &seen {
         assert!(

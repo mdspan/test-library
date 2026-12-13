@@ -2,21 +2,19 @@
 //! rewriting each entry to jump into the library.
 //!
 //! `runtime.fallback_nanotime` and `runtime.fallback_walltime` are hand-written, relocation-free
-//! assembly, the same source from Go 1.21 through 1.27 but not the same bytes: the assembler of
-//! one release encodes an instruction of it differently from another's. So each routine is matched,
-//! whole body, against every encoding a release in that span gives it, never by a symbol a stripped
-//! binary drops nor a struct offset a release moves. A whole body, anchored on the `clock_gettime`
-//! number and the clock id, does not collide elsewhere in a text section, and a match fixes the
-//! frame and the result slots the shims in [`crate::go_shim`] are written for. Exactly one hit
-//! across every encoding is demanded for each routine; zero or more than one is treated as not
+//! assembly, the same source from Go 1.21 through 1.27, but the assembler of one release encodes
+//! an instruction of it differently from another's. So each routine is matched, whole body,
+//! against every encoding a release in that span gives it. A whole body, anchored on the
+//! `clock_gettime` number and the clock id, does not collide elsewhere in a text section, and a
+//! match fixes the frame and the result slots the shims in [`crate::go_shim`] are written for.
+//! Each routine must hit exactly once across every encoding. Any other count is treated as not
 //! found, and the target reads genuine time.
 //!
 //! The rewrite overwrites the entry with a far absolute jump to the matching shim: on amd64 a
 //! 14-byte `jmp [rip+0]` and the address, clobbering nothing; on arm64 a 16-byte `ldr x16`/`br x16`
-//! veneer, clobbering only the scratch register a call entry leaves dead. The text is made
-//! writable, written, and set back to execute without ever being both at once, so a kernel refusing
-//! simultaneous write and execute is handled; the original bytes are saved first so a later
-//! failure restores them.
+//! veneer, clobbering only the scratch register a call entry leaves dead. The text is never
+//! writable and executable at once, and the original bytes are saved first so a later failure
+//! restores them.
 //!
 //! A program whose routines are not recognised may still be Go's, built by a release that encodes
 //! them some other way. The build information the Go linker writes into every program says so, and
@@ -25,8 +23,7 @@
 /// One architecture's encodings of the two routines, each the whole body through its `RET`.
 #[derive(Debug)]
 struct Routines {
-    /// How far a scan steps between candidate offsets, so a match lands on an instruction
-    /// boundary.
+    /// The scan's step between candidate offsets, so a match lands on an instruction boundary.
     step: usize,
     /// Every encoding of `runtime.fallback_nanotime`.
     nanotime: &'static [&'static [u8]],
@@ -380,8 +377,7 @@ pub(crate) mod freebsd {
     use super::ARM64 as HOST;
     use super::{BUILD_INFO_ALIGN, Found, GoRelease, Hits, VENEER_LEN, build_veneer, release_in};
 
-    /// The bytes a routine's entry held before a veneer overwrote them, kept so a later failure can
-    /// put them back.
+    /// The bytes a routine's entry held before a veneer overwrote them.
     #[derive(Clone, Copy)]
     struct Saved {
         /// The entry the bytes came from.
@@ -402,8 +398,7 @@ pub(crate) mod freebsd {
     /// Recognises both Go fallback routines in `image` and rewrites each entry to jump to the
     /// matching handler, remapping the text under W^X.
     ///
-    /// All-or-nothing: on any failure every veneer already written is restored and the reason is
-    /// returned, so the caller leaves the timekeep entry alone and the target reads genuine time.
+    /// All-or-nothing: any failure restores every veneer already written and returns the reason.
     ///
     /// # Safety
     /// `image`'s executable ranges must be this process's own mapped code, and `nanotime` and
@@ -506,8 +501,8 @@ pub(crate) mod freebsd {
     /// Makes the pages spanning the veneers writable, writes them, and sets the pages back to
     /// execute, never writable and executable at once.
     ///
-    /// The in-place path first; on the refusal a kernel with simultaneous write-execute forbidden
-    /// gives, a fresh anonymous page holding the same bytes replaces each page instead.
+    /// Tries in place first. On the `EACCES` of a kernel that forbids simultaneous write and
+    /// execute, a fresh anonymous page holding the same bytes replaces each page.
     ///
     /// # Safety
     /// Every address in `patches` must be in this process's own text.
@@ -526,9 +521,8 @@ pub(crate) mod freebsd {
         if last_errno() != libc::EACCES {
             return None;
         }
-        // A replaced page is the program's text only once it is set to execute, and nothing puts
-        // the mapping it replaced back. So a kernel that sets no memory to execute once it has
-        // been writable is found out on a page of nobody's, before any text is touched.
+        // Replacing a text page cannot be undone, so whether the kernel sets once-writable
+        // anonymous memory to execute is probed on a scratch page before any text is touched.
         if !anonymous_code_allowed(page) {
             return None;
         }
@@ -816,8 +810,7 @@ mod tests {
     }
 
     /// Every encoding is a `clock_gettime` body as memory holds it: the frame set up, system call
-    /// 232 made, and a return at the end. On arm64 each word reads little-endian, the order the
-    /// instructions are fetched in.
+    /// 232 made, and a return at the end. On arm64 each word reads little-endian.
     #[test]
     fn every_encoding_is_a_clock_gettime_body_in_memory_order() {
         for &body in AMD64.nanotime.iter().chain(AMD64.walltime) {
@@ -912,9 +905,8 @@ mod tests {
     /// which each routine turns up exactly once in an encoding of the table, and whose build
     /// information names that release.
     ///
-    /// The routines carry no relocations, so a program cross-compiled here holds the bytes one
-    /// built on FreeBSD holds. A machine with no Go checks nothing, unless `GO` or the list names
-    /// one.
+    /// The routines carry no relocations, so a program cross-compiled here holds the same bytes. A
+    /// machine with no Go checks nothing, unless `GO` or the list names one.
     #[test]
     #[cfg(target_os = "linux")]
     fn every_go_release_assembles_each_routine_to_one_encoding_of_the_table() {

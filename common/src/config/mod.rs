@@ -16,9 +16,8 @@ pub const ENV_SHARED_FILE: &str = "LIBTIMEWARP__SHARED_FILE";
 
 /// The loader's variable for a library to put ahead of libc.
 ///
-/// Ours is the value a target runs under, and the one place a controller inside a faked tree can
-/// read our own path from. dyld spells it differently, and prunes it from a restricted process's
-/// environment besides.
+/// A target runs with the library's path in it, which is the only place a controller inside a
+/// faked tree can read that path from. dyld prunes it from a restricted process's environment.
 pub const ENV_PRELOAD: &str = if cfg!(target_os = "macos") {
     "DYLD_INSERT_LIBRARIES"
 } else {
@@ -79,8 +78,7 @@ pub const ENV_MONOTONIC_TIMEBASE: &str = "LIBTIMEWARP_MONOTONIC_TIMEBASE";
 /// Which genuine clock the Boottime family tracks passage against, by name.
 pub const ENV_BOOTTIME_TIMEBASE: &str = "LIBTIMEWARP_BOOTTIME_TIMEBASE";
 
-/// The variables that configure one family. Cpu has a rate alone: it takes no timebase, and an
-/// offset there would say "this process has already burned N seconds", which no test wants.
+/// The variables that configure one family. Cpu has a rate alone: no shift and no timebase.
 #[derive(Debug, Clone, Copy)]
 pub struct FamilyVars {
     /// Moves the family, or `None` when the family takes no shift.
@@ -179,8 +177,7 @@ where
 pub enum ParseError {
     /// Not in the shape the parser accepts, or a number its variable has no use for.
     Invalid,
-    /// A duration or an instant in the right shape, too far out for the nanoseconds either is
-    /// counted in.
+    /// A well-formed duration or instant that does not fit an `i64` of nanoseconds.
     OutOfRange,
 }
 
@@ -304,16 +301,12 @@ pub fn flag_var(env: &impl EnvLookup, name: &str, default: bool) -> bool {
 /// Whether [`ENV_SKIP_CMDS`] or [`ENV_ONLY_CMDS`] excludes a process from faking, given the names
 /// its command goes by.
 ///
-/// The names are the basename of the file it runs, and the basename of the path it was executed
-/// as, which a symbolic link keeps. A shell started as `sh` whose file is `dash` goes by both, and
-/// a list naming either one matches it.
-///
-/// `names` is empty when a process could learn neither; such a process matches neither list, so it
-/// stays off [`ENV_ONLY_CMDS`] and clear of [`ENV_SKIP_CMDS`] alike.
+/// The names are the basename of the file it runs and the basename of the path it was executed
+/// as, which a symbolic link keeps: a shell started as `sh` whose file is `dash` matches a list
+/// naming either. An empty `names` matches neither list.
 ///
 /// # Errors
-/// [`BadValue`] when both are set: "fake only these" and "fake everything but these" cannot both
-/// be honoured.
+/// [`BadValue`] when both are set.
 pub fn excluded(env: &impl EnvLookup, names: &[&str]) -> Result<bool, BadValue> {
     let skip = env.nonempty(ENV_SKIP_CMDS);
     let only = env.nonempty(ENV_ONLY_CMDS);
@@ -362,8 +355,8 @@ const FRACTION_DIGITS: usize = 24;
 /// out of `ns`, `us`, `ms`, `s`, `m`, `h`, `d`. A bare number means seconds.
 ///
 /// # Errors
-/// [`ParseError::Invalid`] when the text is not that shape, and [`ParseError::OutOfRange`] when it
-/// is and the value does not fit an `i64` of nanoseconds.
+/// [`ParseError::Invalid`] when the text is not that shape, and [`ParseError::OutOfRange`] when
+/// the value does not fit an `i64` of nanoseconds.
 pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
     let text = text.trim();
     let negative = text.starts_with('-');
@@ -430,9 +423,6 @@ pub fn parse_duration(text: &str) -> Result<i64, ParseError> {
 
 /// Parses a rate: how many fake seconds pass in one second of the timebase. `10` is ten times real
 /// speed and `0` freezes.
-///
-/// The decimal goes through a `double`, the same width the controller takes at its own edge, and
-/// lands in the library's 32.32 fixed point from there.
 ///
 /// # Errors
 /// [`ParseError::Invalid`] when the text is not a number, or when it is negative, not finite, or at

@@ -1,14 +1,9 @@
 //! A target that sets the time: the clock moves for every process of the session, and a program
-//! that probes for privilege by calling a setter sees exactly what it would have seen without us.
+//! that probes for privilege by calling a setter sees what it sees without the library.
 //!
-//! A case runs its target with or without the privilege the kernel asks for, and no target may
-//! ever move the machine's clock. A privileged target runs behind a guard that refuses every
-//! genuine set: on Linux a seccomp filter around this process's own privilege or `CAP_SYS_TIME`
-//! that `sudo` hands over, and on macOS a sandbox around root. FreeBSD has no such guard, so a
-//! target there never holds the privilege, and a process that does runs its targets in a jail.
-//! Where a case cannot have the target it wants it says so on stderr and checks the refusal, and
-//! `TIMEWARP_TEST_SETTERS=require` makes that a failure instead.
-//!
+//! No target may move the machine's clock. A privileged target runs behind a guard that rejects
+//! every genuine set. Where a machine cannot provide the target of a case, the case reports that
+//! on stderr and checks the refusal; `TIMEWARP_TEST_SETTERS=require` makes that a failure.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -45,8 +40,7 @@ const TARGET: i64 = 1_577_836_800 * SECOND;
 const ADJUST_S: i64 = 600;
 const LAST_S: i64 = 7_200;
 
-/// How close a reading has to be to count as the same instant. A second, which is longer than any
-/// of these runs.
+/// How close a reading has to be to count as the same instant: longer than any of these runs.
 const SLACK: i64 = SECOND;
 
 /// The arena a hook logging every call is given, and how many words each of its entries takes.
@@ -57,16 +51,13 @@ const DECLINED_ENTRY: usize = 3;
 /// What a case runs its target under: the command that execs it, if any, and what that hands the
 /// target.
 ///
-/// No target here may set the machine's clock, even where the library under test fails to take a
-/// setter over. A target the kernel lets set the clock therefore runs behind a guard that refuses
-/// every genuine set before the kernel looks at it, and is used only once a check made through the
-/// same command has seen that guard refuse.
+/// A target the kernel lets set the clock runs behind a guard that rejects every genuine set, and
+/// is used only after a check through the same command shows the guard rejecting a set.
 #[derive(Debug, Clone)]
 struct Target {
     /// The command and its arguments, which the target's own command line follows.
     wrapper: Vec<String>,
-    /// Whether the command runs what it execs with an environment of its own, `sudo` for one, so
-    /// the target's environment has to follow the command as arguments.
+    /// Whether the command, `sudo` for one, resets the environment of what it execs.
     resets_env: bool,
     /// Whether the kernel lets the target set the clock.
     privileged: bool,
@@ -133,12 +124,10 @@ impl Drop for SessionDir {
     }
 }
 
-/// The variable that makes a case fail rather than fall back when this machine cannot give its
-/// target what the case wants. CI sets it to `require` on the machines that can.
+/// The variable that makes a case fail where it would fall back; CI sets it to `require`.
 const STRICT: &str = "TIMEWARP_TEST_SETTERS";
 
-/// Whether this platform has a guard that lets a target hold the privilege at all; see
-/// [`guarded_privilege`].
+/// Whether this platform has a guard; see [`guarded_privilege`].
 const GUARD_EXISTS: bool = !cfg!(target_os = "freebsd");
 
 /// Says that a case runs `what` as an unprivileged process, because `why`, or fails the case where
@@ -213,10 +202,8 @@ fn privileged() -> Result<&'static Target, &'static str> {
 /// The command that would hand a target genuine privilege behind a guard, still to be checked.
 ///
 /// On Linux the guard is `clock_guard`'s seccomp filter, and the privilege is this process's own
-/// or `CAP_SYS_TIME` that `sudo` and `setpriv` hand a target running as this same user. On macOS
-/// the guard is a sandbox that denies `system-set-time`, and the privilege is root, this
-/// process's own or `sudo`'s. FreeBSD has nothing that refuses a genuine set to a process the
-/// kernel lets set the clock, so a target there never holds the privilege.
+/// or `CAP_SYS_TIME` handed over by `sudo` and `setpriv`. On macOS the guard is a sandbox that
+/// denies `system-set-time`, and the privilege is root. FreeBSD has no such guard.
 fn guarded_privilege() -> Result<Target, String> {
     #[cfg(target_os = "linux")]
     {
@@ -305,9 +292,8 @@ fn unprivileged() -> Result<&'static Target, &'static str> {
 }
 
 /// A target running as root of a confinement the kernel does not let set the clock, or why this
-/// machine has none: a user namespace of its own on Linux, which hands it every capability inside
-/// and none the kernel checks a set against, and a jail on FreeBSD, whose root has no privilege to
-/// set the clock unless the jail is made with `allow.settime`. macOS has neither.
+/// machine has none: a user namespace on Linux, which holds no capability the kernel checks a set
+/// against, and a jail on FreeBSD, whose root may set the clock only with `allow.settime`.
 fn confined() -> Result<&'static Target, &'static str> {
     static FOUND: OnceLock<Result<Target, String>> = OnceLock::new();
     FOUND
@@ -422,15 +408,11 @@ fn every_target() -> Vec<&'static Target> {
 
 /// Whether a run that reaches the platform's own setters may pass a null pointer to them.
 ///
-/// Linux and FreeBSD make each of these a call into the kernel, which answers `EFAULT` for a
-/// pointer it cannot read and takes a null delta as the question it is. macOS builds
-/// `clock_settime` out of `settimeofday` inside libc and reads the pointer on the way, so a
-/// genuine run there would fault where the other two are refused. Under the library the answer is
-/// ours on all three, so every faked run makes them.
+/// macOS builds `clock_settime` out of `settimeofday` inside libc and reads the pointer on the
+/// way, so a genuine run there faults. On Linux and FreeBSD the kernel answers `EFAULT`.
 const GENUINE_NULLS: bool = !cfg!(target_os = "macos");
 
-/// One run of the program that tries every setter, under whatever target and environment a case
-/// wants. The library answers the calls that pass a null pointer, so a faked run makes them.
+/// One run of the program that tries every setter, the calls that pass a null pointer included.
 fn setters(target: &Target, dir: &SessionDir, env: &[(&str, &str)]) -> Report {
     run_setters(target, dir, env, true)
 }
@@ -488,8 +470,7 @@ fn assert_near(what: &str, value: i64, wanted: i64) {
     );
 }
 
-/// Asserts that the machine's own clock is where it was, which is what proves a setter never
-/// reached the genuine function.
+/// Asserts that the machine's own clock is where it was: no setter reached the genuine function.
 fn assert_the_machine_is_untouched(report: &Report) {
     assert!(
         report.after - report.before < 60 * SECOND,
@@ -502,13 +483,12 @@ fn assert_the_machine_is_untouched(report: &Report) {
     );
 }
 
-/// Whether the kernel asks for privilege before it looks at the value a set carries. Linux looks
-/// at the value first; macOS and FreeBSD ask first, so a process that may not set the clock hears
-/// `EPERM` for a malformed value.
+/// Whether the kernel checks privilege before the value a set carries, so that a process that may
+/// not set the clock gets `EPERM` for a malformed value. Linux checks the value first.
 const PRIVILEGE_BEFORE_VALUE: bool = !cfg!(target_os = "linux");
 
-/// Whether it asks before it looks at the clock id too, which FreeBSD alone does: macOS's libc
-/// refuses a clock it cannot set before it calls the kernel at all.
+/// Whether the kernel checks privilege before the clock id too. macOS's libc rejects a clock it
+/// cannot set before it calls the kernel.
 const PRIVILEGE_BEFORE_CLOCK: bool = cfg!(target_os = "freebsd");
 
 /// What a malformed call is refused with in a run that may or may not set the clock: `EINVAL`, or
@@ -539,8 +519,7 @@ fn assert_libc_refuses_a_time_with_a_timezone(report: &Report) {
 /// The malformed calls the kernel is the one to refuse.
 fn assert_the_kernel_refuses_the_malformed_calls(report: &Report) {
     let privileged = allowed(report);
-    // A clock the kernel keeps but will not set, and one it has never heard of. A platform with no
-    // TAI clock has no such id to name, which the target says rather than passing quietly.
+    // The clocks the kernel keeps but does not set.
     for tag in settable_refusals(report) {
         assert_refused(report, tag, malformed(PRIVILEGE_BEFORE_CLOCK, privileged));
     }
@@ -556,11 +535,10 @@ fn assert_the_kernel_refuses_the_malformed_calls(report: &Report) {
             assert_refused(report, tag, malformed(PRIVILEGE_BEFORE_VALUE, privileged));
         }
     }
-    // A pointer the call cannot read, and the question a null delta asks. Linux and macOS look at
-    // the clock before the pointer and FreeBSD reads the pointer first; macOS asks for privilege
-    // before it reads one. A null delta needs no privilege where it is a question, on Linux and
-    // FreeBSD: an adjustment there lands at once rather than slewed, so there is never one still
-    // under way to report. macOS reads the delta, after asking for privilege.
+    // A pointer the call cannot read, and a null delta. Linux and macOS check the clock before the
+    // pointer and FreeBSD reads the pointer first; macOS checks privilege before it reads one. On
+    // Linux and FreeBSD a null delta is a query that requires no privilege. macOS reads the delta,
+    // after checking privilege.
     if report.nanos("nulls.available") == 1 {
         let unread = if cfg!(target_os = "macos") && !privileged {
             libc::EPERM
@@ -586,9 +564,8 @@ fn assert_the_kernel_refuses_the_malformed_calls(report: &Report) {
 }
 
 /// Whether a set of the clock made on this machine reaches the kernel. A seccomp filter such as
-/// the one Docker and Podman install by default answers every such call with `EPERM` before the
-/// kernel reads it, where the kernel refuses a set of the monotonic clock with `EINVAL` whatever
-/// the caller holds.
+/// the default of Docker and Podman answers every such call with `EPERM`, where the kernel rejects
+/// a set of the monotonic clock with `EINVAL` whatever the caller holds.
 #[cfg(target_os = "linux")]
 fn a_set_reaches_the_kernel() -> bool {
     let ts = libc::timespec {
@@ -606,8 +583,6 @@ fn a_set_reaches_the_kernel() -> bool {
     result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL)
 }
 
-/// Whether a set of the clock made on this machine reaches the kernel, which it does wherever
-/// nothing like a seccomp filter can answer for the kernel.
 #[cfg(not(target_os = "linux"))]
 const fn a_set_reaches_the_kernel() -> bool {
     true
@@ -625,9 +600,8 @@ fn settable_refusals(report: &Report) -> Vec<&'static str> {
     tags
 }
 
-/// Every clock the target named that no family holds, by the tag it reports it under: an id no
-/// kernel has heard of, and where the platform has them, another process's CPU clock and a dynamic
-/// clock.
+/// Every clock the target named that no family holds, by the tag it reports it under: a bogus id
+/// and, where the platform has them, another process's CPU clock and a dynamic clock.
 fn unfaked_clocks(report: &Report) -> Vec<&'static str> {
     let mut tags = vec!["bogus"];
     for tag in ["other_cpu", "dynamic"] {
@@ -647,11 +621,10 @@ fn answer(report: &Report, tag: &str) -> (i64, i64) {
 }
 
 /// Asserts that every set of a clock no family holds got the kernel's own answer, which the target
-/// asked for a second time through `syscall()`, past libc and the library. macOS has no such call,
-/// and its libc refuses any clock but the wall clock before the kernel sees the set.
+/// asked for a second time through `syscall()`.
 ///
-/// The kernel lets nobody set another process's CPU clock: Linux finds the clock and then answers
-/// `EPERM`, whatever the caller holds.
+/// macOS has no such call, and its libc rejects any clock but the wall clock. Linux answers
+/// `EPERM` for another process's CPU clock, whatever the caller holds.
 fn assert_passed_through(report: &Report) {
     for tag in unfaked_clocks(report) {
         if report.nanos("kernel.available") == 1 {
@@ -670,8 +643,7 @@ fn assert_passed_through(report: &Report) {
 }
 
 /// A nanosecond count a second long, on CPU clocks no family holds: the program gets the answer
-/// its libc gives without the library, which for glibc refuses the value before the kernel refuses
-/// the clock.
+/// of its libc, and glibc rejects the value before the kernel rejects the clock.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_malformed_set_of_a_clock_no_family_holds_is_refused_as_libc_refuses_it() {
@@ -716,9 +688,8 @@ fn an_excluded_command_reaches_the_genuine_setters() {
         return;
     };
     let dir = SessionDir::for_target(target);
-    // A command on the skip list never touches a session, so every setter it makes is the
-    // platform's own and answers exactly what it would have without us. The commands that confine
-    // a target are on it too, so none of them makes a session for the target to join.
+    // A command on the skip list touches no session, so every setter it makes is the platform's
+    // own. The commands that confine a target are on it too, so none of them makes a session.
     let report = run_setters(
         target,
         &dir,
@@ -981,8 +952,7 @@ fn setters_seen_by(session: &Session, entry: usize) -> Vec<Vec<i64>> {
         .collect()
 }
 
-/// The entry a logging hook recorded for `func` naming `clock`. Both halves matter: one program
-/// sets several clocks, so the function alone names more than one call.
+/// The entry a logging hook recorded for `func` naming `clock`.
 fn entry_for(seen: &[Vec<i64>], func: Func, clock: libc::clockid_t) -> &[i64] {
     seen.iter()
         .map(Vec::as_slice)
@@ -1029,8 +999,7 @@ fn a_handled_setter_means_success_and_the_keeper_never_moves() {
         assert_succeeded(&report, tag);
     }
     // A clock the kernel will not read never reaches the hook, and neither does a call with no
-    // instant to hand it: a malformed one, or a bare probe for privilege. Each is refused as it
-    // would be without a hook, and one no family holds the way the kernel refuses it.
+    // instant to hand it: a malformed one, or a bare probe for privilege.
     let privileged = target.privileged;
     for tag in unread {
         assert_refused(&report, tag, malformed(PRIVILEGE_BEFORE_CLOCK, privileged));
@@ -1077,9 +1046,8 @@ fn a_handled_setter_means_success_and_the_keeper_never_moves() {
         entry_for(&seen, Func::ClockSettime, clock::REALTIME)[3],
         TARGET
     );
-    // A clock the keeper would refuse reaches the hook all the same, carrying the id the call
-    // named, so a hook that wants it can have it, and so does one no family holds, which the
-    // genuine function would have answered had the hook declined it.
+    // A clock the keeper rejects reaches the hook too, carrying the id the call named, and so
+    // does a clock no family holds.
     assert_eq!(
         entry_for(&seen, Func::ClockSettime, clock::MONOTONIC)[3],
         TARGET
@@ -1119,10 +1087,9 @@ fn a_declined_setter_goes_to_the_keeper_and_never_to_the_genuine_function() {
         let entry = entry_for(&seen, func, clock::REALTIME);
         assert_eq!(entry[1], i64::from(Kind::InstantToGenuine as u32));
     }
-    // And no `fstat`, which nothing here calls: the look the keeper takes at its lock file on the
-    // way to a set is the library's own, and no read of a file's dates by the program. Only a
-    // target that may set the clock gets as far as the lock, and on macOS the program's `printf`
-    // has libSystem ask about its output through an `fstat` a hook can hear of.
+    // And no `fstat`: the keeper's look at its lock file on the way to a set is the library's own.
+    // Only a target that may set the clock reaches the lock, and on macOS the program's `printf`
+    // makes libSystem call an `fstat` that reaches the hook.
     if target.privileged && !cfg!(target_os = "macos") {
         let fstats = logged(&session, DECLINED_ENTRY)
             .iter()

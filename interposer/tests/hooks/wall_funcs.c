@@ -1,9 +1,8 @@
 /*
- * Records which functions a wall-clock read arrived as, and declines every call, so the program's
- * own readings stay the keeper's.
+ * Records which functions a wall-clock read arrived as, and declines every call.
  *
  * The first word of the arena is the record: bit N is set once the function the ABI numbers N has
- * carried a reading of CLOCK_REALTIME towards the program.
+ * carried a reading of CLOCK_REALTIME.
  */
 #include <stdint.h>
 #include <time.h>

@@ -1,22 +1,17 @@
 /* Arms one timer for a fake duration and blocks until it fires, reporting the genuine time it
-   took, so a suite case can change the session while the timer is already armed, or hold it under
-   a frozen clock and see that nothing releases it.
+   took, so a suite case can change the session while the timer is armed, or hold it under a
+   frozen clock.
 
-   A timerfd where the platform has one, a POSIX timer on the monotonic clock where it does not,
-   and the wall-clock interval timer on macOS, which has neither. Either way the timer is armed
-   with a relative duration, unless argv[2] is `past`, and the suite sets the rate of whichever
-   family it follows.
+   The timer is a timerfd on Linux, the wall-clock interval timer on macOS, and a POSIX timer on
+   the monotonic clock elsewhere. The three share one interface in nanoseconds, because a platform
+   without POSIX timers does not declare `struct itimerspec`.
 
-   The three are reached through one interface in nanoseconds, because `struct itimerspec` is a
-   POSIX timers type and a platform without those timers does not declare it.
-
-   Linked against the library rather than preloading it, so the genuine clock comes from the
-   library's own symbol. argv[1] is the fake duration in milliseconds. `past` as argv[2] arms the
-   timer for an absolute expiry one nanosecond after its clock's epoch instead, a deadline already
-   gone, which macOS, with no absolute form, refuses. `disarmed=` goes out first, carrying what a
-   timer disarmed on this session reports it has left, and `armed=1` after the conversion, so a
-   case knows exactly when to make its change. An arm the call refuses ends the program with
-   `refused=` and the errno instead. */
+   Linked against the library, so the genuine clock comes from the library's own symbol. argv[1] is
+   the fake duration in milliseconds, armed as a relative duration. `past` as argv[2] arms an
+   absolute expiry one nanosecond after the clock's epoch, which fails on macOS, where no absolute
+   form exists. `disarmed=` is written first, with what a timer disarmed on this session reports as
+   left, and `armed=1` after the conversion, which tells a case when to make its change. An arm
+   that fails ends the program with `refused=` and the errno. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>

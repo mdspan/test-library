@@ -1,18 +1,13 @@
 /* Every function of the clock group, faked and genuine, in one process.
 
-   Linked against the library rather than preloading it, so the genuine reading of a clock comes
-   from the library's own symbol and the two can be compared here. The genuine `getrusage` comes
-   through `syscall()`, which hands that number to the kernel untouched on every platform. The
-   genuine `times` does too where the kernel has a call for it, and elsewhere is built out of the
-   genuine `getrusage` and a genuine clock read, the way that libc builds it.
-
-   What only Linux has is behind `__linux__`: the numbers a program can ask `syscall()` for,
-   dynamic clock ids, and `adjtimex`. `ftime`, which FreeBSD has not, is behind
-   `__linux__` or `__APPLE__`. What macOS has not is behind `__APPLE__`: `ntp_adjtime`, the ids
-   `clock_getcpuclockid` hands out, and a `getrusage` that can be asked about one thread.
+   Linked against the library, so the genuine reading of a clock comes from the library's own
+   symbol. The genuine `getrusage` goes through `syscall()`, which passes that number to the kernel
+   untouched on every platform. The genuine `times` goes the same way where the kernel has the
+   call, and elsewhere is built from the genuine `getrusage` and a genuine clock read, the way libc
+   builds it.
 
    argv[1], when given, names a file of two pages whose second page this maps through `syscall()`,
-   so a system call using all six argument registers proves they are forwarded. */
+   a system call that uses all six argument registers. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -152,9 +147,8 @@ static int genuine_elapsed(struct timespec *ts) {
 }
 #endif
 
-/* The genuine `times`. Linux has a system call for it. FreeBSD and macOS have none: their libc
-   builds the answer out of two `getrusage` calls and one clock read, and so does this, out of the
-   genuine ones. */
+/* The genuine `times`: the system call on Linux. FreeBSD and macOS have none, so this builds the
+   answer from two genuine `getrusage` calls and one genuine clock read, as their libc builds it. */
 static clock_t genuine_times(struct tms *out) {
 #if defined(SYS_times)
     return (clock_t)syscall(SYS_times, out);
@@ -178,8 +172,7 @@ static clock_t genuine_times(struct tms *out) {
 }
 
 /* `clock`, `times` and `getrusage`: consumption follows the Cpu family, and `times`' elapsed return
-   follows Monotonic. The genuine side of each comes from a system call the library passes through,
-   or is built out of genuine readings. */
+   follows Monotonic. */
 static void cpu_group(const char *tag) {
     struct tms faked_tms, real_tms;
     struct rusage faked_ru, real_ru, faked_thread, real_thread;
@@ -263,9 +256,8 @@ static void passed_through(void) {
     say("getres.process_cpu", nanos(&res));
 
 #ifndef __APPLE__
-    /* `ntp_adjtime` reads the kernel's own clock, which our shift never reaches. macOS has no such
-       call, and no ids from `clock_getcpuclockid` either: a CPU clock is asked for through Mach
-       there rather than named by an id a program can hand to `clock_gettime`. */
+    /* `ntp_adjtime` reads the kernel's own clock, which our shift never reaches. macOS has neither
+       this call nor ids from `clock_getcpuclockid`. */
     {
         struct timex tx;
         clockid_t own = 0;

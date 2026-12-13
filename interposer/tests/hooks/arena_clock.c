@@ -1,9 +1,8 @@
 /*
  * The worked example: a simulator keeps its own time in the arena, and the wall clock reads it.
  *
- * `init` puts the simulation's starting instant in the arena, once, before any process of the
- * session can see it. Every wall-clock read then answers with the word in the arena, whichever
- * process asks, and everything else is declined so the timekeeper answers it as usual.
+ * `init` writes the simulation's starting instant to the arena. The hook answers every wall-clock
+ * read with the word in the arena and declines everything else.
  */
 #include <stdint.h>
 #include <string.h>

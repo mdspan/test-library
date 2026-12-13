@@ -1,12 +1,9 @@
-//! The slots and the walk, written once over whichever atomics the module above brings: the
-//! standard ones for the tables the process keeps, and loom's where a test drives every
-//! interleaving of them.
+//! The slots and the walk, written once over whichever atomics the parent module imports: the
+//! standard ones for the tables the process keeps, and loom's under a model test.
 //!
-//! A table is a fixed set of slots walked by linear probing. An insert walks as far as it must to
-//! find a free slot, so it comes away empty only when every slot holds an object. The farthest any
-//! insert has walked is as far as a lookup walks, so a table that was never crowded keeps its
-//! lookups short. A lookup also stops at a slot nothing was ever put in, because nothing past it
-//! was reached from this key.
+//! A table is a fixed set of slots walked by linear probing. An insert fails only when every slot
+//! holds an object. A lookup walks as far as the farthest insert has walked, and stops early at a
+//! slot nothing was ever put in.
 //!
 //! Once the keeps and forgets of a key have returned, one slot at most holds it. A keep writes its
 //! clock into the first slot on the key's walk that holds the key, frees any later one, and claims
@@ -14,19 +11,17 @@
 //! claimer walks the key's slots again behind a sequentially consistent fence, which makes at
 //! least one of any two claimers see the other. The slot nearest home wins: a claimer that finds
 //! the key nearer home writes its clock there and frees its own, and one that finds it farther out
-//! frees that slot. A forget frees every slot holding the key. No call waits on another, so a
-//! signal handler can make any of them whatever it interrupted.
+//! frees that slot. A forget frees every slot holding the key. No call waits on another, so each
+//! is safe to make from a signal handler.
 //!
-//! A key is whatever number names the object, and every number is one: a condition variable's
-//! address, a descriptor, a `timer_t`, which glibc counts up from zero, and a port. So a slot says
-//! whether it is occupied in a word of its own rather than by a key no object could have.
+//! Every number is a valid key, zero included: glibc counts `timer_t` up from zero. So a slot
+//! records whether it is occupied in its state word.
 
 use common::platform::{clock, clock_id};
 
 use super::{AtomicU64, AtomicUsize, Ordering, fence};
 
-/// A slot nothing was ever put in, whose whole word is this. A lookup stops at one, because
-/// nothing past it was reached from this key.
+/// A slot nothing was ever put in, whose whole word is this. A lookup stops at one.
 pub(super) const EMPTY: u64 = 0;
 
 /// A slot whose object was forgotten. A lookup walks past one; an insert reuses it.
@@ -48,8 +43,7 @@ const PHASE: u64 = 0b111;
 /// The low half of a [`Word`], the phase and the generation, below the clock.
 const TENURE: u64 = 0xFFFF_FFFF;
 
-/// The multiplier a key is mixed with, Fibonacci hashing, because these objects come in arrays and
-/// the low bits of neighbouring addresses differ by one stride.
+/// The Fibonacci hashing multiplier: these objects come in arrays, one stride apart.
 const PHI: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// A slot's state: the phase in the low three bits, above it the generation, which counts the
@@ -187,15 +181,13 @@ impl Slot {
     }
 }
 
-/// `N` slots, and what a lookup needs to know about the inserts into them. The operations take the
-/// table they work on so a case can exercise one of its own rather than the process's.
+/// `N` slots, and how far inserts have walked them.
 #[derive(Debug)]
 pub(crate) struct Table<const N: usize> {
     /// Where the objects are.
     pub(super) slots: [Slot; N],
-    /// How many slots, its own first, the farthest insert has walked from a key's own slot. Only
-    /// ever raised, and raised before the insert publishes, so a lookup made after an insert walks
-    /// at least as far as that insert went.
+    /// How many slots the farthest insert has walked, counting the key's home. Raised only, and
+    /// before the insert publishes, so a lookup made after an insert walks at least as far.
     pub(super) reach: AtomicUsize,
 }
 
@@ -219,9 +211,8 @@ impl<const N: usize> Table<N> {
         self.reach.load(Ordering::Relaxed).min(N)
     }
 
-    /// Remembers that the object at `key` was built with `clock`, or forgets it when that is the
-    /// default, which is what a deadline on an object with nothing kept is read on wherever the
-    /// deadline lies nearer it than the monotonic clock's reading.
+    /// Records that the object at `key` was built with `clock`, or frees the key's slots when
+    /// `clock` is the default.
     pub(crate) fn record(&self, key: usize, clock: libc::clockid_t) {
         if clock == clock::REALTIME {
             self.forget(key);
@@ -230,10 +221,7 @@ impl<const N: usize> Table<N> {
         }
     }
 
-    /// Remembers that the object at `key` was built with `clock`, whichever clock that is.
-    ///
-    /// What a caller needs when every clock is worth a slot: a clock port, whose two Mach clocks
-    /// are the wall clock and an elapsed one, and a timer, which nothing builds without asking.
+    /// Records that the object at `key` was built with `clock`, the default included.
     ///
     /// A key already held takes `clock` in the slot that holds it. A table with every slot taken
     /// leaves the object unrecorded, so its clock is unknown.

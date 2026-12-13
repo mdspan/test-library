@@ -1,30 +1,18 @@
 //! The functions past ours: what the loader would have bound the program to had we never loaded.
 //!
-//! The clock group's genuine side is the platform seam's, which each platform reaches its own way.
-//! A wait has no such side: `pthread_cond_timedwait` and its neighbours are libc's own
-//! constructions over futexes, so the genuine side comes from the loader, by name. A timer is the
-//! same: `timer_create` and its neighbours carry libc state of their own. Every name below is one
-//! we export ourselves on Linux and FreeBSD, which is why calling it directly there would come
-//! straight back to us.
+//! The clock group's genuine side is the platform seam's. Waits, timers, and file timestamps
+//! carry libc state or fill a buffer of libc's own shape, so their genuine side is the definition
+//! the loader would have bound. On Linux and FreeBSD the interposer exports every name below, so
+//! each is looked up through the loader by name. On macOS each is called directly: dyld binds the
+//! imports of the image that carries the interpose table to the functions the table replaces.
 //!
 //! Adding a function is one entry in `genuine!`: the slot, the lookup, and the wrapper all come
 //! from there, and `prime` finds it with the rest at load.
 //!
-//! The file timestamps come by name too. `stat` has no one system call across the architectures
-//! we support, and the buffer libc fills is libc's own shape rather than the kernel's, so the
-//! honest way past ours is the definition the loader would have bound.
-//!
-//! One list for all three platforms. The names only some of them have carry a `#[cfg]` of their
-//! own: a name this libc never defined would be a lookup that can only fail, and a type it never
-//! declared would not compile.
-//!
-//! macOS calls each name directly, the Mach clocks and the sleep measured in their ticks among
-//! them. We export none of them there, and dyld binds the imports of the image that carries the
-//! interpose table to the functions the table replaces, so the import is libSystem's definition and
-//! there is nothing to look up. macOS also keeps more than one spelling of some functions on
-//! `x86_64`, the suffix naming the ABI a program was compiled against, so an entry that calls one
-//! names it with a `cfg_attr` setting the import's `link_name`. Which spellings the image actually
-//! exports is a question for the build rather than an assumption; `build.rs` asks the linker.
+//! One list serves all three platforms, and a name only some of them have carries a `#[cfg]`.
+//! macOS keeps more than one spelling of some functions on `x86_64`, the suffix naming the ABI a
+//! program was compiled against, so an entry that calls one sets the import's `link_name` with a
+//! `cfg_attr`. `build.rs` asks the linker which spellings the image exports.
 
 use std::ffi::c_void;
 #[cfg(not(target_os = "macos"))]
@@ -38,10 +26,9 @@ use common::platform::genuine_symbol;
 /// Declares the genuine side of an interposed function, and a wrapper that calls it: through a
 /// slot for the loader's answer on Linux and FreeBSD, and through an import on macOS.
 ///
-/// `None` back means this libc defines no such function, which only a program calling a name its
-/// own libc never had can reach. The caller reports that the way its own function reports a
-/// failure. An import macOS lacks is a library dyld refuses to load instead, so there the answer
-/// is always `Some`.
+/// The wrapper returns `None` when this libc defines no such function, which the caller reports
+/// the way its own function reports a failure. On macOS it always returns `Some`, because dyld
+/// does not load a library with an import macOS lacks.
 macro_rules! genuine {
     ($(
         $(#[doc = $doc:expr])*
@@ -108,8 +95,7 @@ macro_rules! genuine {
         /// Finds every one of them now, from the constructor.
         ///
         /// A lookup takes the loader's own lock, and the first call to an interposed wait can come
-        /// from anywhere, a library's constructor included. Doing them all here leaves nothing for
-        /// such a call to find missing.
+        /// from anywhere, a library's constructor included.
         #[cfg(not(target_os = "macos"))]
         pub(crate) fn prime() {
             $( $(#[cfg($on)])? $name::prime(); )*
@@ -119,10 +105,9 @@ macro_rules! genuine {
 
 /// The definition past ours, remembered after the first lookup.
 ///
-/// Relaxed both ways: the answer names a function in a library the loader mapped and relocated
-/// before this process ran a line of its own, so there is nothing for an acquire to order against,
-/// and reaching the code through the pointer is an address dependency. Two threads racing here
-/// find the same address and store it twice.
+/// `Relaxed` both ways: the address names a function in a library the loader mapped and relocated
+/// before this process ran any code of its own, so an acquire has nothing to order against, and
+/// the call through the pointer is an address dependency. Racing threads store the same address.
 #[cfg(not(target_os = "macos"))]
 #[inline]
 fn resolve(slot: &AtomicPtr<c_void>, name: &[u8]) -> Option<NonNull<c_void>> {
@@ -136,10 +121,10 @@ fn resolve(slot: &AtomicPtr<c_void>, name: &[u8]) -> Option<NonNull<c_void>> {
 }
 
 genuine! {
-    /// libc's own `setenv`, past any the program defines. bash exports one of its own, which takes
-    /// a call made by name before the shell has started and keeps the variable in a table of the
-    /// shell's, while libc's environment stays the array the kernel laid out. On macOS the import
-    /// is bound to libSystem's whatever the program defines, so nothing needs looking up there.
+    /// libc's own `setenv`, past any the program defines.
+    ///
+    /// bash exports one of its own, which keeps the variable in a table of the shell's and leaves
+    /// libc's environment unchanged. On macOS the import binds to libSystem's `setenv` regardless.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn setenv(
         name: *const libc::c_char,
@@ -191,9 +176,8 @@ genuine! {
         sigmask: *const libc::sigset_t,
     ) -> libc::c_int;
 
-    /// The genuine `__poll_chk`, the name glibc's headers turn a `poll` into under
-    /// `_FORTIFY_SOURCE` where the size of the array is a compile-time constant and the count is a
-    /// run-time value. It takes that size last and ends the program when the count runs past it.
+    /// The genuine `__poll_chk`, which glibc's headers turn a `poll` into under `_FORTIFY_SOURCE`.
+    /// It takes the size of the array last and ends the program when the count runs past it.
     #[cfg(target_os = "linux")]
     fn __poll_chk(
         fds: *mut libc::pollfd,
@@ -212,9 +196,8 @@ genuine! {
         fdslen: libc::size_t,
     ) -> libc::c_int;
 
-    /// The genuine `select`, under its plain name. macOS keeps more than one spelling, and each
-    /// differs in what it refuses and how it waits, so each row there reaches the genuine function
-    /// of its own spelling: this one, or one of the two below.
+    /// The genuine `select`, under its plain name. The spellings macOS keeps differ in what they
+    /// reject and how they wait, so each row there calls the genuine function of its own spelling.
     fn select(
         nfds: libc::c_int,
         readfds: *mut libc::fd_set,
@@ -438,8 +421,7 @@ genuine! {
     ) -> libc::c_int;
 
     /// The genuine `_umtx_op`, the call FreeBSD's locks are built on. libthr reaches the kernel
-    /// past this name, so what comes through it is a call made by name: Rust's standard library
-    /// waits here.
+    /// past this name, so a call through it is made by name, as in Rust's standard library.
     #[cfg(target_os = "freebsd")]
     fn _umtx_op(
         obj: *mut c_void,
@@ -492,9 +474,8 @@ genuine! {
     #[cfg(darwin_mach_continuous_approximate_time)]
     fn mach_continuous_approximate_time() -> u64;
 
-    /// The genuine `clock_gettime_nsec_np`, a clock read in nanoseconds rather than a `timespec`.
-    /// Zero is its refusal, with the reason in `errno`, which is why a clock nothing fakes comes
-    /// here rather than being answered as nothing.
+    /// The genuine `clock_gettime_nsec_np`, a clock read in nanoseconds. Zero is its failure, with
+    /// the reason in `errno`, so a read of a clock nothing fakes is passed here.
     #[cfg(target_os = "macos")]
     fn clock_gettime_nsec_np(clock: libc::clockid_t) -> u64;
 
@@ -529,9 +510,8 @@ genuine! {
         timeout: *mut libc::timespec,
     ) -> libc::c_int;
 
-    /// The genuine `cnd_timedwait`. C11 spells its condition variable and mutex with types of its
-    /// own, which we only ever pass along, so they travel as the opaque pointers they are. Linux's
-    /// alone, for the reason `thrd_sleep` is: FreeBSD builds the call out of the public
+    /// The genuine `cnd_timedwait`. C11's condition variable and mutex types are only passed along,
+    /// so they are opaque pointers here. Linux's alone: FreeBSD builds the call out of the public
     /// `pthread_cond_timedwait`.
     #[cfg(target_os = "linux")]
     fn cnd_timedwait(
@@ -540,9 +520,8 @@ genuine! {
         deadline: *const libc::timespec,
     ) -> libc::c_int;
 
-    /// The genuine `mtx_timedlock`, whose mutex is opaque for the reason `cnd_timedwait`'s is, and
-    /// Linux's alone for the reason it is: FreeBSD builds the call out of the public
-    /// `pthread_mutex_timedlock`.
+    /// The genuine `mtx_timedlock`, with an opaque mutex as in `cnd_timedwait`. Linux's alone:
+    /// FreeBSD builds the call out of the public `pthread_mutex_timedlock`.
     #[cfg(target_os = "linux")]
     fn mtx_timedlock(mutex: *mut c_void, deadline: *const libc::timespec) -> libc::c_int;
 
@@ -620,10 +599,9 @@ genuine! {
     #[cfg(target_os = "linux")]
     fn timerfd_gettime(fd: libc::c_int, curr_value: *mut libc::itimerspec) -> libc::c_int;
 
-    /// The genuine `stat`, which glibc exports under this name only from 2.33 and the BSDs' libc
-    /// has always exported. macOS on `x86_64` spells the buffer this libc declares under a suffix,
-    /// and the unsuffixed name there fills a narrower buffer of another shape; the three below
-    /// follow it.
+    /// The genuine `stat`, which glibc exports under this name only from 2.33. On macOS `x86_64`
+    /// the suffixed name fills the buffer this libc declares and the unsuffixed name fills a
+    /// narrower buffer of another shape; `fstat`, `lstat`, and `fstatat` are suffixed the same way.
     #[cfg_attr(darwin_inode64, link_name = "stat$INODE64")]
     fn stat(path: *const libc::c_char, buf: *mut libc::stat) -> libc::c_int;
 
@@ -676,9 +654,8 @@ genuine! {
         buf: *mut c_void,
     ) -> libc::c_int;
 
-    /// The genuine `__xstat`, the name glibc before 2.33 routes `stat` through. Still exported by
-    /// a newer one, for the programs built against an older one, which is what makes it the way
-    /// back to the genuine call on both.
+    /// The genuine `__xstat`, the name glibc before 2.33 routes `stat` through. A newer glibc
+    /// still exports it, so it reaches the genuine call on both.
     #[cfg(target_os = "linux")]
     fn __xstat(
         version: libc::c_int,

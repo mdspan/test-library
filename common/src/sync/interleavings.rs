@@ -1,12 +1,9 @@
-//! The write lock's fork registry under every interleaving `loom` drives: an acquire racing a fork
-//! for the moment between its `open` and its entry, with the fork copying the descriptors before
-//! the memory and after it, two entries racing for one free slot, and what a child's handler
-//! leaves of the parent's entries.
+//! `loom` models of the write lock's fork registry, over the registry source mounted a second
+//! time with loom's atomics.
 //!
-//! The source is the process's own registry, mounted a second time over loom's atomics. A fork is
-//! the thread that runs the parent's handler before it, copies what the child inherits, and runs
-//! the parent's handler after. The kernel makes each copy inside the syscall, so each sits behind
-//! a full barrier, and so does the `open` that puts a descriptor in the table.
+//! A fork is a thread that runs the parent's handler before it, copies what the child inherits,
+//! and runs the parent's handler after. The kernel makes each copy inside the syscall, so each
+//! copy, and the `open` that puts a descriptor in the table, sits behind a full barrier.
 
 use std::os::raw::c_int;
 use std::ptr;
@@ -56,10 +53,8 @@ enum First {
     Memory,
 }
 
-/// One acquire, which opens and enters until no fork started in between, against one fork. Fails
-/// if the acquire keeps a descriptor the fork handed its child with nothing in the child's memory
-/// naming it, which is the copy the child's handler cannot close, or if no execution sends the
-/// acquire round again, which would leave the check with nothing to check.
+/// One acquire against one fork. Fails if the acquire keeps a descriptor the fork gave its child
+/// with nothing in the child's memory naming it, or if no execution makes the acquire retry.
 fn acquire_against_a_fork(first: First, went_round: &'static std::sync::atomic::AtomicBool) {
     loom::model(move || {
         let held = Arc::new(registry());

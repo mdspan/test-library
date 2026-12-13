@@ -1,9 +1,8 @@
 //! The session reaching the programs a target starts with the environment the target started
-//! with, rather than the one libc keeps: every child of a Go program, whose runtime copies the
-//! array the kernel laid out, and a C program's exec with `main`'s third argument, which is that
-//! array on musl, FreeBSD, and macOS.
+//! with: every child of a Go program, whose runtime copies the array the kernel laid out, and a C
+//! program's exec with `main`'s third argument, which is that array on musl, FreeBSD, and macOS.
 //!
-//! A machine with no Go toolchain builds no Go target, and those cases say so rather than failing.
+//! A machine with no Go toolchain builds no Go target, and those cases say so.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -78,7 +77,7 @@ const STAGES: [&str; 4] = [
 ];
 
 /// Kills a run's process group once [`PATIENCE`] has passed, so a run that blocks fails its case
-/// and names the stage it stopped in, rather than holding the suite until the job's own limit.
+/// and names the stage it stopped in.
 struct Watchdog {
     stage: Arc<AtomicUsize>,
     done: mpsc::Sender<()>,
@@ -99,8 +98,7 @@ impl Watchdog {
                 .get(watched.load(Ordering::SeqCst))
                 .copied()
                 .unwrap_or("running");
-            // Written to the descriptor itself rather than to the case's captured output, so the
-            // line reaches the log even if the case never returns.
+            // Written to the descriptor itself, so the line appears even if the case never returns.
             let line = format!("a go_spawner run was still {at} after {PATIENCE:?}; killing it\n");
             drop(std::io::stderr().write_all(line.as_bytes()));
             if let Ok(group) = libc::pid_t::try_from(group) {
@@ -230,9 +228,8 @@ impl<'a> Spawn<'a> {
     }
 }
 
-/// The child every case but one has the Go program start: a shell that runs `probe`, the way a
-/// program runs a command. macOS strips the library from its own shell, so there the probe is
-/// started directly.
+/// The child a run starts by default: a shell that runs `probe`. macOS strips the library from its
+/// own shell, so there the probe is started directly.
 fn shell_running_the_probe() -> Vec<String> {
     let probe = harness::program("probe").to_string_lossy().into_owned();
     if cfg!(target_os = "macos") {
@@ -278,10 +275,9 @@ fn canonical(path: &str) -> PathBuf {
     Path::new(path).canonicalize().unwrap()
 }
 
-/// A Go program under `library` that creates a session, has it moved, and then starts a shell:
-/// the shell and what it runs join that session, see the move, and leave no session of their own.
-/// The Go program's own environment names the session in place of one setup variable and keeps
-/// everything else.
+/// A Go program under `library` creates a session, has it moved, and then starts a shell: the
+/// shell and what it runs join that session and see the move. The Go program's own environment
+/// names the session in place of one setup variable and keeps everything else.
 fn a_go_program_s_children_join_its_session(program: &Path, library: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let mut spawn = Spawn::new(program, dir.path()).env(&FROZEN);

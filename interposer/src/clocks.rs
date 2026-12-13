@@ -1,23 +1,15 @@
 //! Which clock an object of the program's was built with.
 //!
-//! Several calls name no clock of their own: a `pthread_cond_timedwait` reads its deadline on
-//! whichever clock the variable was built with, and a `timer_settime` or a `timerfd_settime` arms
-//! against whichever clock the timer was created on. So the clock is learned where it is chosen,
-//! at the call that creates the object, and looked up again at the call that waits or arms.
+//! A `pthread_cond_timedwait`, a `timer_settime`, and a `timerfd_settime` name no clock, so the
+//! clock is recorded at the call that creates the object and looked up at the call that waits or
+//! arms. On macOS the object is a Mach clock port: its clock is recorded at
+//! `host_get_clock_service` and looked up at `clock_get_time`, and [`Table::kept`] returns `None`
+//! for a port that named neither Mach clock.
 //!
-//! A table is static in the caller, because a wait or an arm may be reached from anywhere the
-//! program can call one, and nothing here may allocate. [`table`] has the slots and the walk. A
-//! condition variable built with `CLOCK_REALTIME` is not kept: that is the default, and a variable
-//! nothing was kept for has its deadline read on whichever of [`LIKELIEST`] reads nearer it, which
-//! for one on the default clock is that clock.
-//!
-//! macOS reaches for the same slots for something else: a Mach clock port is a name the kernel
-//! hands out and `clock_get_time` reads, so the clock it stands for is learned at
-//! `host_get_clock_service` and looked up again at the read. A port that named neither Mach clock
-//! has no answer of ours at all, which is what [`Table::kept`] answers for it.
+//! A table is static in the caller, and nothing here allocates. [`table`] has the slots and the
+//! walk. A condition variable built with `CLOCK_REALTIME`, the default, is not kept: a variable
+//! with nothing kept has its deadline read on whichever of [`LIKELIEST`] reads nearer it.
 
-// The condition variables and the timers are Linux's and FreeBSD's, and the clock ports are
-// macOS's, so no one platform reaches for the whole of this.
 #![cfg_attr(
     target_os = "macos",
     allow(
@@ -37,22 +29,20 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use common::platform::clock;
 use table::{EMPTY, Slot};
 
-/// The clocks an object whose clock is unknown is looked for among: the wall clock, which is the
-/// default, and the monotonic clock, which is the usual choice of a program that makes one, and
-/// the only other clock glibc lets a condition variable have. An object on any other clock has its
-/// deadlines read on whichever of these two lies nearer.
+/// The candidate clocks for an object whose clock is unknown: the wall clock, which is the
+/// default, and the monotonic clock, the only other clock glibc lets a condition variable have.
+///
+/// A deadline on such an object is read on whichever of the two reads nearer it.
 pub(crate) const LIKELIEST: [libc::clockid_t; 2] = [clock::REALTIME, clock::MONOTONIC];
 
 /// How many objects one table holds at once: 64 KiB of zeroes per table, which the system pages in
 /// only as slots are used.
 ///
-/// A table with every slot taken leaves a later object unrecorded, and its clock unknown, as the
-/// clock of an object nothing recorded is. Such an object's absolute deadline is read on whichever
-/// of [`LIKELIEST`] reads nearer it: its own clock where it
-/// is one of the two and the deadline lies less than half the way to the other's reading, and
-/// otherwise the nearer of the two, which puts a `CLOCK_BOOTTIME` deadline off by the time the
-/// machine has spent suspended. A relative arm or a query of such a timer runs on genuine time. A
-/// table that has once been full also makes every lookup that finds nothing walk all of it.
+/// A full table leaves a later object unrecorded and its clock unknown. An absolute deadline on
+/// such an object is read on whichever of [`LIKELIEST`] reads nearer it, which puts a
+/// `CLOCK_BOOTTIME` deadline off by the time the machine has spent suspended. A relative arm or a
+/// query of such a timer runs on genuine time. A table that has once been full also makes every
+/// lookup that finds nothing walk all of it.
 const SLOTS: usize = 4096;
 
 /// Every table the process keeps.
@@ -87,8 +77,7 @@ mod tests {
         0x1_0000 + which * 48
     }
 
-    /// A third clock, apart from the default and the monotonic one, under whatever name this
-    /// platform gives it: the first clock of the Boottime family's column.
+    /// A clock other than the default and the monotonic one: the Boottime family's timebase.
     fn boottime() -> libc::clockid_t {
         common::platform::default_timebase(common::time::Family::Boottime)
             .expect("every family but Cpu tracks a clock")
@@ -112,8 +101,7 @@ mod tests {
 
     #[test]
     fn every_number_is_a_key_a_slot_can_hold() {
-        // Zero is what glibc's first `timer_create` hands back, and the whole range's ends are what
-        // a table that spelled an empty slot with a key would have refused.
+        // Zero is what glibc's first `timer_create` returns, and both ends of the range are keys.
         let table = Table::new();
         for key in [0, 1, usize::MAX, usize::MAX - 1] {
             table.record(key, clock::MONOTONIC);
@@ -210,8 +198,7 @@ mod tests {
     #[test]
     fn a_kept_object_is_told_apart_from_one_nobody_recorded() {
         let table = Table::new();
-        // The default clock too, which `record` would have forgotten: a clock port naming the wall
-        // clock is a port we answer for, and one nobody handed out is not.
+        // `keep` holds the default clock too: we answer for a clock port naming the wall clock.
         table.keep(key(6), clock::REALTIME);
         table.keep(key(7), clock::MONOTONIC);
         assert_eq!(table.kept(key(6)), Some(clock::REALTIME));

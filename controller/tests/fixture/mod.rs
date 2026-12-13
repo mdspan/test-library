@@ -19,24 +19,21 @@ use controller::Controller;
 pub(crate) const SECOND: i64 = Nanos::SECOND;
 pub(crate) const HOUR: i64 = 3_600 * SECOND;
 
-/// The clock a family tracks by default here. FreeBSD picks between two columns of the family
-/// table by the running kernel's version, so a case that names a family's clock asks for it rather
-/// than spelling it.
+/// The clock a family tracks by default here, which on FreeBSD depends on the running kernel's
+/// version.
 pub(crate) fn timebase_of(family: Family) -> libc::clockid_t {
     default_timebase(family).unwrap_or(clock::REALTIME)
 }
 
-/// Every case takes this. Some cases fork a child that goes on to run library code, which needs no
-/// lock to be held by a thread the child does not have, and taking turns keeps every other case's
-/// threads waiting here rather than inside the library.
+/// Every case takes this. Some cases fork a child that runs library code, so at the fork no other
+/// thread may hold a lock inside the library.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 pub(crate) fn one_at_a_time() -> MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A session of our own, and a controller attached to it by its path the way any other process
-/// would attach.
+/// A session of our own, and a controller attached to it by its path.
 pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
     pub(crate) session: Session,
@@ -91,8 +88,7 @@ impl Fixture {
             .to_path_buf()
     }
 
-    /// How many times this session has been published: the sequence counter, which one write
-    /// section moves by exactly two.
+    /// The sequence counter, which one write section advances by exactly two.
     pub(crate) fn counter(&self) -> u64 {
         self.header().seqlock.sequence.load(Ordering::Acquire)
     }

@@ -1,10 +1,8 @@
 //! The table dyld reads, checked back out of the library that was built.
 //!
-//! A replacement with no row in `__DATA,__interpose` is never called, so a library that compiles
-//! proves nothing: the row could have been left out, or dead-stripped by a linker that was told to
-//! strip what nothing keeps. These cases parse the section out of the built file and check that
-//! every replacement is in it, and that what the library exports is private names alone, since
-//! exporting a libc name would make the pair self-referential.
+//! A replacement with no row in `__DATA,__interpose` is never called. These cases parse the section
+//! out of the built file and check that every replacement has a row, and that the library exports
+//! private names only, since exporting a libc name would make its row self-referential.
 #![cfg(target_os = "macos")]
 #![expect(
     clippy::unwrap_used,
@@ -19,11 +17,8 @@ mod harness;
 
 use std::collections::BTreeMap;
 
-/// Every replacement the library carries, by the private name it exports and the libc name that
-/// name stands in for. Every group, the Mach clocks included.
-///
-/// The libc name is the one the library must never export, so a spelling that varies by
-/// architecture is written here as the plain one: we export neither.
+/// Every replacement the library carries: the private name it exports and the libc name it
+/// replaces, in the plain spelling where the spelling varies by architecture.
 const REPLACEMENTS: &[(&str, &str)] = &[
     ("libtimewarp_adjtime", "adjtime"),
     ("libtimewarp_aio_suspend", "aio_suspend"),
@@ -72,10 +67,8 @@ const REPLACEMENTS: &[(&str, &str)] = &[
     ("libtimewarp_utimes", "utimes"),
 ];
 
-/// The rows a build has only where libSystem has the name behind them: the suffixed spellings of
-/// `select` and `pselect` that `x86_64` keeps, the private form of `kevent`, and the three Mach
-/// counters that arrived after the one every release has had. `build.rs` asks the linker for each,
-/// and sets the `cfg` this reads.
+/// The rows a build has only where libSystem has the name behind them. `build.rs` asks the linker
+/// for each and sets the `cfg` this reads.
 const VARIANTS: &[(&str, &str)] = &[
     #[cfg(darwin_select_1050)]
     ("libtimewarp_select_1050", "select$1050"),
@@ -119,10 +112,9 @@ const LC_SYMTAB: u32 = 0x2;
 /// How wide one row of the table is: the replacement and the replacee, one pointer each.
 const ROW: usize = 16;
 
-/// Which bits of a chained-fixup rebase carry the address it was written for. A linker writes the
-/// section either as plain addresses or as a chain of these, so a row is read as both and matches
-/// under whichever it was written as. The address is an offset from the image's base, which for a
-/// library the loader may place anywhere is what the symbol table carries too.
+/// The bits of a chained-fixup rebase that carry its target address. A linker writes the section
+/// as plain addresses or as a chain of rebases, so a row is compared both ways. The address is an
+/// offset from the image's base, which is what the symbol table of a library carries too.
 const CHAINED_TARGET: u64 = (1 << 36) - 1;
 
 fn word32(image: &[u8], at: usize) -> u32 {

@@ -191,8 +191,7 @@ fn the_hook_reaches_every_process_of_the_session() {
         .env("LIBTIMEWARP_HOOK", hook_value("arena_clock", Some(4096)))
         .run();
 
-    // The child loaded the library the session names, from the path in the header, and read the
-    // arena the creator's `init` filled.
+    // The child loaded the hook from the path in the header and read the arena the creator filled.
     assert_eq!(report.nanos("before.clock_gettime"), START_NS);
     assert_eq!(report.nanos("after.clock_gettime"), START_NS);
     assert_eq!(report.get("before.shared"), report.get("after.shared"));
