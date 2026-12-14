@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Changing a live session: operations staged on a transaction and published at once."
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [lints]
 workspace = true

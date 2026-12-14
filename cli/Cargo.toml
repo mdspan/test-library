@@ -5,6 +5,7 @@ edition.workspace = true
 description = "The libtimewarp tool: reads and changes a live session from the shell."
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 
 [[bin]]
 name = "libtimewarp"
